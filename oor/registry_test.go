@@ -229,6 +229,44 @@ func upsertRegistryRowContext(ctx context.Context, t *testing.T,
 	require.NoError(t, store.UpsertSession(ctx, rec))
 }
 
+// TestOORRegistryGetStateReadsCommittedSnapshot checks both sides of the
+// gap between a terminal commit and removal of the child from the registry.
+func TestOORRegistryGetStateReadsCommittedSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeRegistryStore()
+	id := oorSessionID(0x7a)
+	record, err := outgoingRegistryRecord(id, &Completed{
+		IdempotencyKey: "ark-channel:test",
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertSession(ctx, record))
+
+	registry, recorder := newTestRegistryBehavior(store)
+	_, err = registry.ensureChild(id, record.Direction)
+	require.NoError(t, err)
+	recorder.askErr = errors.New("terminal child stopped")
+
+	for _, reaped := range []bool{false, true} {
+		if reaped {
+			delete(registry.active, id)
+		}
+
+		result := registry.Receive(ctx, &GetStateRequest{
+			SessionID: id,
+		}, nil)
+		require.True(t, result.IsOk(), result.Err())
+		require.Equal(t, 1, recorder.spawns)
+
+		response, ok := result.UnwrapOr(nil).(*GetStateResponse)
+		require.True(t, ok)
+		completed, ok := response.State.(*Completed)
+		require.True(t, ok)
+		require.Equal(t, "ark-channel:test", completed.IdempotencyKey)
+	}
+}
+
 // TestOORRegistryRestoreNonTerminal verifies restore spawns one child per
 // non-terminal row and skips terminal ones.
 func TestOORRegistryRestoreNonTerminal(t *testing.T) {
@@ -1297,7 +1335,7 @@ func TestOORRegistryDurableEndToEnd(t *testing.T) {
 			record.Phase == string(IncomingPhaseResolvePending)
 	}, 5*time.Second, 20*time.Millisecond)
 
-	// A state probe Asks through the registry into the resident child.
+	// A resident session is visible once its first snapshot commits.
 	res := registry.Ref().Ask(ctx, &GetStateRequest{
 		SessionID: sid,
 	}).Await(ctx)

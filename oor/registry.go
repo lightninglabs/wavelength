@@ -14,6 +14,7 @@ import (
 	"github.com/lightninglabs/wavelength/build"
 	clientdb "github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/ledger"
+	"github.com/lightninglabs/wavelength/rpc/oorpb"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightninglabs/wavelength/timeout"
 	"github.com/lightninglabs/wavelength/vtxo"
@@ -621,7 +622,17 @@ func (r *oorRegistryBehavior) Receive(ctx context.Context, msg OORDurableMsg,
 		return fn.Ok[ActorResp](&DriveEventResponse{})
 
 	case *GetStateRequest:
-		return r.routeAsk(ctx, m.SessionID, m)
+		state, found, err := r.persistedState(ctx, m.SessionID)
+		if err != nil {
+			return fn.Err[ActorResp](err)
+		}
+		if !found {
+			return fn.Err[ActorResp](
+				fmt.Errorf("unknown session: %s", m.SessionID),
+			)
+		}
+
+		return fn.Ok[ActorResp](&GetStateResponse{State: state})
 
 	case *ListSessionsRequest:
 		return r.handleListSessions(ctx, m)
@@ -791,7 +802,8 @@ func (r *oorRegistryBehavior) handleStartTransfer(ctx context.Context,
 	// daemon's lifetime (one leak per outgoing admission otherwise).
 	session, _, err := newSessionWithDispatchRequest(
 		ctx, req.Policy, req.Inputs, req.Recipients, req.PreparedSubmit,
-		req.IdempotencyKey, req.DispatchRequestData, r.envConfig(),
+		req.IdempotencyKey, req.DispatchRequestData, req.PrepareOnly,
+		r.envConfig(),
 	)
 	if err != nil {
 		return fn.Err[ActorResp](err)
@@ -1793,54 +1805,58 @@ func FillOutgoingSummary(summary *SessionSummary,
 	return nil
 }
 
-// routeAsk forwards a request to a session's child. With a detachable caller
-// the child's result settles the promise directly so the registry goroutine
-// never parks on the child's turn; otherwise the response is awaited inline.
-//
-// wait context is intentionally rooted in CallerCtx, not the turn ctx, which is
-// cancelled when the turn returns.
-//
-//nolint:contextcheck // the detached continuation outlives the turn ctx; its
-func (r *oorRegistryBehavior) routeAsk(ctx context.Context, sessionID SessionID,
-	msg OORDurableMsg) fn.Result[ActorResp] {
+// persistedState reads the last committed snapshot even for resident
+// sessions. A child can stop after its terminal commit but before the
+// registry reaps it, stranding a state probe in the child's mailbox.
+func (r *oorRegistryBehavior) persistedState(ctx context.Context,
+	sessionID SessionID) (SessionState, bool, error) {
 
-	child, err := r.lookupOrRestore(ctx, sessionID)
-	if err != nil {
-		return fn.Err[ActorResp](err)
+	record, err := r.cfg.RegistryStore.GetSession(
+		ctx, chainHashOf(sessionID),
+	)
+	switch {
+	case errors.Is(err, clientdb.ErrOORSessionNotFound):
+		return nil, false, nil
+
+	case err != nil:
+		return nil, false, err
 	}
-	if child == nil {
-		return fn.Err[ActorResp](
-			fmt.Errorf("unknown session: %s", sessionID),
+
+	if err := oorpb.ValidateFlowVersion(record.FlowVersion); err != nil {
+		return nil, false, err
+	}
+	if len(record.SnapshotData) == 0 {
+		return nil, false, fmt.Errorf("session %s has no snapshot",
+			sessionID)
+	}
+
+	switch record.Direction {
+	case clientdb.OORSessionDirectionOutgoing:
+		snapshot, err := decodeOutgoingSnapshot(record.SnapshotData)
+		if err != nil {
+			return nil, false, err
+		}
+
+		state, err := OutgoingStateFromSnapshot(snapshot)
+
+		return state, true, err
+
+	case clientdb.OORSessionDirectionIncoming:
+		snapshot, err := decodeIncomingSnapshotWithLimits(
+			record.SnapshotData, r.cfg.Limits,
 		)
+		if err != nil {
+			return nil, false, err
+		}
+
+		state, err := IncomingStateFromSnapshot(snapshot)
+
+		return state, true, err
+
+	default:
+		return nil, false, fmt.Errorf("unknown session direction: %d",
+			record.Direction)
 	}
-
-	future := child.Ref().Ask(ctx, msg)
-
-	detachedAsk, ok := actor.DetachAskPromise[ActorResp](ctx)
-	if !ok {
-		return future.Await(ctx)
-	}
-
-	// Bound the continuation wait so a wedged child turn cannot leak this
-	// goroutine: the caller may pass an uncancellable context (the read
-	// probe shares the StartTransfer call site's context.WithoutCancel
-	// derivation), so the detachedWaitTimeout cancellation is the only
-	// non-child unblock that always fires. The wait is intentionally rooted
-	// in CallerCtx, not the turn ctx, which is cancelled the instant this
-	// turn returns.
-	waitCtx, waitCancel := context.WithTimeout(
-		detachedAsk.CallerCtx, r.detachWaitTimeout(),
-	)
-
-	future.OnComplete(
-		waitCtx, func(res fn.Result[ActorResp]) {
-			defer waitCancel()
-
-			detachedAsk.Promise.Complete(res)
-		},
-	)
-
-	return fn.Ok[ActorResp](&DriveEventResponse{})
 }
 
 // sessionIsTerminal reports whether the durable row for a session exists and

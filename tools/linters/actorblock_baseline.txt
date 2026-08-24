@@ -17,7 +17,6 @@ github.com/lightninglabs/wavelength/fraud.WatcherActor.registerSpendWatch await=
 github.com/lightninglabs/wavelength/fraud.WatcherActor.unregisterSpendWatchPoint await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/oor.newSessionWithDispatchRequest await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/oor.oorRegistryBehavior.completeAdmissionHandoff await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
-github.com/lightninglabs/wavelength/oor.oorRegistryBehavior.routeAsk await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/oor.sessionBehavior.apply await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/round.RoundClientActor.askEventAndProcessOutbox await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/round.RoundClientActor.processConfirmationRequest await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
