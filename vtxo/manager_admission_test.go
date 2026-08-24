@@ -1427,6 +1427,62 @@ func TestReleaseSpend(t *testing.T) {
 	require.True(t, ok, "expected LiveState, got %T", ref.state)
 }
 
+// TestReleaseSpendRecoveryOnlyWithoutActor ensures a prepared abort drops
+// the reservation without admitting the output to ordinary wallet spending.
+func TestReleaseSpendRecoveryOnlyWithoutActor(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	desc := makeDescriptor(t, 50000, 0)
+	desc.Status = VTXOStatusRecoveryOnly
+	op := desc.Outpoint
+	mgr, store := newTestManager(t, nil)
+	epoch := mgr.markReserved(op)
+	req := &ReleaseSpendRequest{
+		Outpoints: []wire.OutPoint{
+			op,
+		},
+		ReserveEpochs: map[wire.OutPoint]uint64{
+			op: epoch + 1,
+		},
+	}
+
+	// A stale abort must not touch the new owner's durable reservation.
+	resp, err := mgr.Receive(ctx, req).Unpack()
+	require.NoError(t, err)
+	result, ok := resp.(*ReleaseSpendResponse)
+	require.True(t, ok)
+	require.Zero(t, result.ReleasedCount)
+	require.Equal(t, epoch, mgr.reserved[op])
+
+	// A failed write must not drop the in-memory ownership guard.
+	req.ReserveEpochs[op] = epoch
+	store.On("GetVTXO", ctx, op).Return(desc, nil).Times(3)
+	writeErr := errors.New("reservation write failed")
+	store.On(
+		"UpdateVTXOStatusReleasingReservation", ctx, op,
+		VTXOStatusRecoveryOnly,
+	).Return(writeErr).Once()
+	_, err = mgr.Receive(ctx, req).Unpack()
+	require.ErrorIs(t, err, writeErr)
+	require.Equal(t, epoch, mgr.reserved[op])
+
+	// A replay after the first successful release must be safe too.
+	store.On(
+		"UpdateVTXOStatusReleasingReservation", ctx, op,
+		VTXOStatusRecoveryOnly,
+	).Return(nil).Twice()
+	for range 2 {
+		resp, err = mgr.Receive(ctx, req).Unpack()
+		require.NoError(t, err)
+		result, ok := resp.(*ReleaseSpendResponse)
+		require.True(t, ok)
+		require.Equal(t, 1, result.ReleasedCount)
+		require.NotContains(t, mgr.reserved, op)
+	}
+	store.AssertExpectations(t)
+}
+
 // TestCompleteSpend verifies that completing a spend transitions the VTXO
 // to terminal SpentState.
 func TestCompleteSpend(t *testing.T) {
@@ -1520,6 +1576,62 @@ func TestCompleteSpendAlreadyPersistedSpentIsIdempotent(t *testing.T) {
 	store.AssertExpectations(t)
 }
 
+// TestCompleteSpendRecoveryOnlyWithoutActor verifies that an application-owned
+// VTXO can complete an admitted OOR spend even though it deliberately has no
+// ordinary VTXO actor. The status transition and reservation release use the
+// store's atomic operation.
+func TestCompleteSpendRecoveryOnlyWithoutActor(t *testing.T) {
+	t.Parallel()
+
+	vtxo := makeDescriptor(t, 50000, 0)
+	vtxo.Status = VTXOStatusRecoveryOnly
+
+	mgr, store := newTestManager(t, nil)
+	store.On(
+		"GetVTXO", t.Context(), vtxo.Outpoint,
+	).Return(vtxo, nil).Once()
+	store.On(
+		"UpdateVTXOStatusReleasingReservation", t.Context(),
+		vtxo.Outpoint, VTXOStatusSpent,
+	).Return(nil).Once()
+
+	result := mgr.Receive(t.Context(), &CompleteSpendRequest{
+		Outpoints: []wire.OutPoint{vtxo.Outpoint},
+	})
+	resp, err := result.Unpack()
+	require.NoError(t, err)
+
+	completeResp, ok := resp.(*CompleteSpendResponse)
+	require.True(t, ok, "expected *CompleteSpendResponse")
+	require.Equal(t, 1, completeResp.CompletedCount)
+
+	store.AssertExpectations(t)
+}
+
+// TestCompleteSpendActorlessLiveVTXOReturnsNoActor verifies that the
+// recovery-only exception cannot retire a normal VTXO whose actor is missing.
+func TestCompleteSpendActorlessLiveVTXOReturnsNoActor(t *testing.T) {
+	t.Parallel()
+
+	vtxo := makeDescriptor(t, 50000, 0)
+	vtxo.Status = VTXOStatusLive
+
+	mgr, store := newTestManager(t, nil)
+	store.On(
+		"GetVTXO", t.Context(), vtxo.Outpoint,
+	).Return(vtxo, nil).Once()
+
+	result := mgr.Receive(t.Context(), &CompleteSpendRequest{
+		Outpoints: []wire.OutPoint{vtxo.Outpoint},
+	})
+	_, err := result.Unpack()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no actor for outpoint")
+
+	store.AssertNotCalled(t, "UpdateVTXOStatusReleasingReservation")
+	store.AssertExpectations(t)
+}
+
 // TestCompleteSpendMissingPersistedVTXOReturnsNoActor verifies that a missing
 // persisted VTXO remains a normal unknown-outpoint error.
 func TestCompleteSpendMissingPersistedVTXOReturnsNoActor(t *testing.T) {
@@ -1560,7 +1672,7 @@ func TestCompleteSpendPersistedSpentCheckError(t *testing.T) {
 	})
 	_, err := result.Unpack()
 	require.ErrorIs(t, err, storeErr)
-	require.Contains(t, err.Error(), "load vtxo for spent check")
+	require.Contains(t, err.Error(), "load vtxo for completion")
 
 	store.AssertExpectations(t)
 }
@@ -1839,9 +1951,12 @@ func TestReleaseForfeit(t *testing.T) {
 func TestUnknownOutpointRejected(t *testing.T) {
 	t.Parallel()
 
-	mgr, _ := newTestManager(t, nil)
+	mgr, store := newTestManager(t, nil)
 
 	unknownOP := wire.OutPoint{Index: 99}
+	store.On(
+		"GetVTXO", t.Context(), unknownOP,
+	).Return(nil, ErrVTXONotFound).Once()
 
 	// ReleaseSpend with unknown outpoint.
 	result := mgr.Receive(t.Context(), &ReleaseSpendRequest{

@@ -1529,16 +1529,24 @@ func (m *Manager) confirmExitedVTXO(ctx context.Context,
 	}
 
 	// No live actor: persist the terminal spent status directly so a
-	// restarted daemon still records the on-chain spend. Only act on a VTXO
-	// still in the exit state so a re-delivered confirmation cannot stomp a
-	// VTXO that has since been reissued or recovered to live.
+	// restarted daemon still records the on-chain spend. Recovery-only
+	// descriptors are also eligible when a non-standard policy completed;
+	// they deliberately have no VTXO actor because their owning application
+	// FSM controls admission. The policy check prevents an ordinary timeout
+	// job from retiring an application-owned row.
 	descriptor, err := m.cfg.Store.GetVTXO(ctx, req.Outpoint)
 	if err != nil {
 		return fn.Err[ManagerResp](
 			fmt.Errorf("load vtxo for confirm: %w", err),
 		)
 	}
-	if descriptor == nil || descriptor.Status != VTXOStatusUnilateralExit {
+	if descriptor == nil {
+		return fn.Ok[ManagerResp](&ExitOutcomeResp{})
+	}
+	isOrdinaryExit := descriptor.Status == VTXOStatusUnilateralExit
+	isRecoveryOnly := descriptor.Status == VTXOStatusRecoveryOnly &&
+		req.ExitPolicyKind.Valid()
+	if !isOrdinaryExit && !isRecoveryOnly {
 		return fn.Ok[ManagerResp](&ExitOutcomeResp{})
 	}
 
@@ -2567,7 +2575,7 @@ func (m *Manager) exactSpendUnavailableError(ctx context.Context,
 
 	case VTXOStatusForfeited, VTXOStatusSpent,
 		VTXOStatusUnilateralExit, VTXOStatusFailed,
-		VTXOStatusExpired:
+		VTXOStatusExpired, VTXOStatusRecoveryOnly:
 		return fmt.Errorf("%w: exact spend outpoint %s has status %s",
 			ErrInsufficientSpendableFunds, op, desc.Status)
 	}
@@ -3008,8 +3016,8 @@ func (m *Manager) markDescriptorLive(op wire.OutPoint) {
 	}
 }
 
-// handleReleaseSpend releases VTXOs from spend reservation back to
-// LiveState. Release is best-effort: all outpoints are attempted even
+// handleReleaseSpend releases ordinary VTXOs back to LiveState and leaves
+// application-owned outputs recovery-only. All outpoints are attempted even
 // if some fail, and errors are aggregated. This prevents a single
 // failure from leaving the remaining VTXOs permanently locked.
 func (m *Manager) handleReleaseSpend(ctx context.Context,
@@ -3059,10 +3067,16 @@ func (m *Manager) handleReleaseSpend(ctx context.Context,
 
 		ref, ok := m.actors[op]
 		if !ok {
-			errs = append(
-				errs, fmt.Errorf("no actor for outpoint %s",
-					op),
+			err := m.finishPersistedSpend(
+				ctx, op, VTXOStatusRecoveryOnly,
 			)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+
+			m.dropReserved(op)
+			released++
 
 			continue
 		}
@@ -3113,20 +3127,15 @@ func (m *Manager) handleCompleteSpend(ctx context.Context,
 	for _, op := range outpoints {
 		ref, ok := m.actors[op]
 		if !ok {
-			spent, err := m.isPersistedSpent(ctx, op)
+			err := m.finishPersistedSpend(ctx, op, VTXOStatusSpent)
 			if err != nil {
 				return fn.Err[ManagerResp](err)
 			}
-			if spent {
-				m.dropReserved(op)
-				completed++
 
-				continue
-			}
+			m.dropReserved(op)
+			completed++
 
-			return fn.Err[ManagerResp](
-				fmt.Errorf("no actor for outpoint %s", op),
-			)
+			continue
 		}
 
 		result := m.askVTXOActor(ctx, ref, &SpendCompletedEvent{})
@@ -3154,35 +3163,50 @@ func (m *Manager) handleCompleteSpend(ctx context.Context,
 	})
 }
 
-// isPersistedSpent returns true when an actor was already cleaned up after
-// the spend status reached durable storage. It returns false with no error
-// when the VTXO is absent, and returns an error when the store cannot give a
-// definitive answer.
-//
-// This makes CompleteSpend idempotent across crashes that happen after the
-// VTXO status commit but before the OOR session checkpoints Completed.
-func (m *Manager) isPersistedSpent(ctx context.Context, op wire.OutPoint) (bool,
-	error) {
+// finishPersistedSpend handles application-owned outputs without an actor.
+// An abort preserves RecoveryOnly while completion retires the output. Both
+// remove the reservation atomically, and neither can revive a spent output.
+func (m *Manager) finishPersistedSpend(ctx context.Context, op wire.OutPoint,
+	next VTXOStatus) error {
 
+	noActor := fmt.Errorf("no actor for outpoint %s", op)
 	if m.cfg.Store == nil {
-		return false, nil
+		return noActor
 	}
 
 	desc, err := m.cfg.Store.GetVTXO(ctx, op)
 	if err != nil {
 		if errors.Is(err, ErrVTXONotFound) {
-			return false, nil
+			return noActor
 		}
 
-		return false, fmt.Errorf("load vtxo for spent check %s: %w", op,
-			err)
+		action := "completion"
+		if next == VTXOStatusRecoveryOnly {
+			action = "release"
+		}
+
+		return fmt.Errorf("load vtxo for %s %s: %w", action, op, err)
 	}
 
 	if desc == nil {
-		return false, nil
+		return noActor
 	}
 
-	return desc.Status == VTXOStatusSpent, nil
+	// Completion may replay after the status commit but before the OOR
+	// session checkpoints Completed.
+	if desc.Status == VTXOStatusSpent && next == VTXOStatusSpent {
+		return nil
+	}
+	if desc.Status != VTXOStatusRecoveryOnly {
+		return noActor
+	}
+
+	err = m.cfg.Store.UpdateVTXOStatusReleasingReservation(ctx, op, next)
+	if err != nil {
+		return fmt.Errorf("finish recovery-only spend %s: %w", op, err)
+	}
+
+	return nil
 }
 
 // =============================================================================

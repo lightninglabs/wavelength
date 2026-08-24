@@ -12,6 +12,7 @@ import (
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/ledger"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -606,6 +607,21 @@ func insertBoardingIntent(t *testing.T, store *db.Store, hash []byte,
 		status, 1, 1,
 	)
 	require.NoError(t, err)
+}
+
+// TestCheckRecoveryOnlyInventory ensures application-owned outputs are
+// named reconciling items, not ordinary live wallet inventory.
+func TestCheckRecoveryOnlyInventory(t *testing.T) {
+	store, cfg := newCheckStore(t)
+	hash := bytes.Repeat([]byte{0xa4}, 32)
+	insertVTXO(
+		t, store, hash, 0, 5_000, int(vtxo.VTXOStatusRecoveryOnly),
+		false,
+	)
+
+	result := runChecks(t, store, cfg)[checkVTXOInventory]
+	require.True(t, result.Passed)
+	require.Contains(t, result.Note, "recovery_only=5000 sat")
 }
 
 // TestCheckVTXOInventoryToleratesAnInFlightExit proves the inventory check
