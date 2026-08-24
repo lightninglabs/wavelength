@@ -192,7 +192,7 @@ func decodeOutgoingSnapshotWithLimits(raw []byte,
 		idempotencyKeyRaw   []byte
 		firstRejectNanos    uint64
 		dispatchRequestData []byte
-		failedPrePONR       uint8
+		failureRaw          []byte
 		recipientsRaw       []byte
 		assetTransferRaw    []byte
 	)
@@ -227,7 +227,7 @@ func decodeOutgoingSnapshotWithLimits(raw []byte,
 			&dispatchRequestData,
 		),
 		tlv.MakePrimitiveRecord(
-			snapshotFailedPrePONRRecordType, &failedPrePONR,
+			snapshotFailedPrePONRRecordType, &failureRaw,
 		),
 		tlv.MakePrimitiveRecord(
 			snapshotRecipientOutputsRecordType, &recipientsRaw,
@@ -238,10 +238,41 @@ func decodeOutgoingSnapshotWithLimits(raw []byte,
 		),
 	}
 
-	if _, err := decodeBoundedRecords(
-		raw, records...,
-	); err != nil {
+	seen, err := decodeBoundedRecords(raw, records...)
+	if err != nil {
 		return nil, err
+	}
+
+	// Released v7 writes failure, recipients and the asset container at
+	// types 27, 29 and 31. The preview v7 wrote recipients then failure;
+	// v8 wrote failure, a reserved byte, then recipients. New snapshots
+	// use v9 with the released layout. Never treat a list as failure proof.
+	_, hasAssetRecord := seen[snapshotTaprootAssetTransferRecordType]
+	switch {
+	case version == 8:
+		if len(recipientsRaw) != 1 || recipientsRaw[0] != 0 {
+			return nil, fmt.Errorf("invalid v8 reserved failure " +
+				"marker")
+		}
+		recipientsRaw, assetTransferRaw = assetTransferRaw, nil
+
+	case version == 7 && (len(failureRaw) > 1 ||
+		(hasAssetRecord && len(assetTransferRaw) == 0)):
+
+		if len(assetTransferRaw) != 0 || len(recipientsRaw) != 1 {
+			return nil, fmt.Errorf("invalid preview snapshot " +
+				"layout")
+		}
+		failureRaw, recipientsRaw = recipientsRaw, failureRaw
+	}
+
+	var failedPrePONR bool
+	if len(failureRaw) > 0 {
+		if len(failureRaw) != 1 || failureRaw[0] > 1 {
+			return nil, fmt.Errorf("invalid snapshot pre-PONR " +
+				"failure marker")
+		}
+		failedPrePONR = failureRaw[0] == 1
 	}
 
 	sessionID, err := parseSessionID(sessionBytes)
@@ -343,7 +374,7 @@ func decodeOutgoingSnapshotWithLimits(raw []byte,
 		IdempotencyKey:         string(idempotencyKeyRaw),
 		FirstRejectUnixNanos:   decodedFirstReject,
 		DispatchRequestData:    dispatchRequestData,
-		FailedPrePONR:          failedPrePONR == 1,
+		FailedPrePONR:          failedPrePONR,
 	}, nil
 }
 
