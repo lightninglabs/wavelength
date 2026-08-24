@@ -47,6 +47,9 @@ const (
 	// startPayloadPreparedSubmitType stores an optional pre-committed
 	// PreparedSubmitPackage for asset-bearing OOR transfers.
 	startPayloadPreparedSubmitType tlv.Type = 11
+	// startPayloadPrepareOnlyType stores whether admission must stop before
+	// signing. It is optional so pre-feature messages decode as false.
+	startPayloadPrepareOnlyType tlv.Type = 13
 )
 
 const (
@@ -129,6 +132,8 @@ const (
 	eventKindIncomingMetadata  uint64 = 10
 	eventKindOutboxError       uint64 = 11
 	eventKindArkSigned         uint64 = 12
+	eventKindCommitPrepared    uint64 = 13
+	eventKindAbortPrepared     uint64 = 14
 )
 
 const (
@@ -193,6 +198,7 @@ type startTransferPayload struct {
 	IdempotencyKey             string
 	DispatchRequestData        []byte
 	AdmissionDeadlineUnixNanos int64
+	PrepareOnly                bool
 }
 
 type recipientPayload struct {
@@ -228,6 +234,10 @@ func encodeStartTransferPayload(payload startTransferPayload) ([]byte, error) {
 	idempotencyKey := []byte(payload.IdempotencyKey)
 	dispatchRequestData := payload.DispatchRequestData
 	admissionDeadline := uint64(payload.AdmissionDeadlineUnixNanos)
+	var prepareOnly uint8
+	if payload.PrepareOnly {
+		prepareOnly = 1
+	}
 
 	records := []tlv.Record{
 		tlv.MakePrimitiveRecord(
@@ -268,6 +278,14 @@ func encodeStartTransferPayload(payload startTransferPayload) ([]byte, error) {
 		)
 	}
 
+	if prepareOnly != 0 {
+		records = append(
+			records, tlv.MakePrimitiveRecord(
+				startPayloadPrepareOnlyType, &prepareOnly,
+			),
+		)
+	}
+
 	return tlvutil.EncodeRecordsToBytes(records...)
 }
 
@@ -291,6 +309,7 @@ func decodeStartTransferPayloadWithLimits(raw []byte,
 		dispatchRequestData []byte
 		deadline            uint64
 		preparedRaw         []byte
+		prepareOnly         uint8
 	)
 
 	records := []tlv.Record{
@@ -317,6 +336,9 @@ func decodeStartTransferPayloadWithLimits(raw []byte,
 		tlv.MakePrimitiveRecord(
 			startPayloadPreparedSubmitType, &preparedRaw,
 		),
+		tlv.MakePrimitiveRecord(
+			startPayloadPrepareOnlyType, &prepareOnly,
+		),
 	}
 
 	if _, err := decodeBoundedRecords(
@@ -340,6 +362,16 @@ func decodeStartTransferPayloadWithLimits(raw []byte,
 	}
 
 	var preparedSubmit *PreparedSubmitPackage
+	// Older channel builds stored the boolean at type 11. A serialized
+	// asset package cannot be a single byte.
+	if len(preparedRaw) == 1 && preparedRaw[0] <= 1 && prepareOnly == 0 {
+		prepareOnly = preparedRaw[0]
+		preparedRaw = nil
+	}
+	if prepareOnly > 1 {
+		return startTransferPayload{}, fmt.Errorf("invalid " +
+			"prepare-only flag")
+	}
 	if len(preparedRaw) > 0 {
 		preparedSubmit, err = decodePreparedSubmitPackageWithLimits(
 			preparedRaw, limits,
@@ -358,6 +390,7 @@ func decodeStartTransferPayloadWithLimits(raw []byte,
 		IdempotencyKey:             string(idKey),
 		DispatchRequestData:        dispatchRequestData,
 		AdmissionDeadlineUnixNanos: int64(deadline),
+		PrepareOnly:                prepareOnly != 0,
 	}, nil
 }
 
@@ -2491,6 +2524,13 @@ func encodeEventPayload(event Event) ([]byte, error) {
 	)
 
 	switch evt := event.(type) {
+	case *CommitPreparedEvent:
+		eventKind = eventKindCommitPrepared
+
+	case *AbortPreparedEvent:
+		eventKind = eventKindAbortPrepared
+		reason = []byte(evt.Reason)
+
 	case *ArkSignedEvent:
 		eventKind = eventKindArkSigned
 		if evt.ArkPSBT == nil {
@@ -2790,6 +2830,12 @@ func decodeEventPayloadWithLimits(raw []byte,
 	}
 
 	switch eventKind {
+	case eventKindCommitPrepared:
+		return &CommitPreparedEvent{}, nil
+
+	case eventKindAbortPrepared:
+		return &AbortPreparedEvent{Reason: string(reason)}, nil
+
 	case eventKindArkSigned:
 		ark, err := psbtutil.Parse(arkPSBT)
 		if err != nil {
