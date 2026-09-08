@@ -4929,6 +4929,17 @@ func TestExternalSpendTerminatesActor(t *testing.T) {
 // the publication race for an immutable final spend without making the local
 // unroller classify the exact expected transaction as an external conflict.
 func TestPreSignedExitSpendPublishedByPeerCompletesActor(t *testing.T) {
+	for _, tip := range []int32{101, 110, 115} {
+		t.Run(fmt.Sprintf("tip=%d", tip), func(t *testing.T) {
+			testPreSignedPeerSpend(t, tip)
+		})
+	}
+}
+
+// testPreSignedPeerSpend varies the local tip relative to the spend watch.
+func testPreSignedPeerSpend(t *testing.T, tip int32) {
+	t.Helper()
+
 	proof := buildLinearProof(t)
 	desc := testDescriptor(t, proof.TargetOutpoint(), proof.CSVDelay())
 	targetOutput, err := proof.TargetOutput()
@@ -4971,18 +4982,11 @@ func TestPreSignedExitSpendPublishedByPeerCompletesActor(t *testing.T) {
 			proof.TargetOutpoint().Hash,
 		) == 1
 	}, testTimeout, 10*time.Millisecond)
-	txconfirmRef.emitConfirmed(
-		t, 1, proof.TargetOutpoint().Hash, 102,
-	)
-	require.Eventually(t, func() bool {
-		state, ok := mustAsk(
-			t, unrollActor.Ref(), &GetStateRequest{},
-		).(*GetStateResp)
-		require.True(t, ok)
 
-		return state.Phase == PhaseCSVPending
-	}, testTimeout, 10*time.Millisecond)
-
+	// The height notification can arrive before the spend watch. The
+	// inferred parent is already mature in that ordering, but there is
+	// nothing left to build or submit to txconfirm.
+	mustAsk(t, unrollActor.Ref(), &HeightObservedMsg{Height: tip})
 	chainSource.emitSpendForOutpoint(
 		t, proof.TargetOutpoint(), exitTx.TxHash(), 110,
 	)
@@ -4995,13 +4999,59 @@ func TestPreSignedExitSpendPublishedByPeerCompletesActor(t *testing.T) {
 		return state.Phase == PhaseCompleted
 	}, testTimeout, 10*time.Millisecond)
 
+	require.Zero(t, txconfirmRef.requestCountForTxid(exitTx.TxHash()))
 	checkpoint := mustDecodeCheckpoint(t, store, "unroll-test")
+	require.Equal(t, max(tip, 110), checkpoint.Height)
 	require.NotNil(t, checkpoint.SweepTx)
 	require.Equal(t, exitTx.TxHash(), checkpoint.SweepTx.TxHash())
+	require.Equal(
+		t, int32(110),
+		checkpoint.State.Sweep.ConfirmHeight.UnwrapOrFail(t),
+	)
 	require.True(t, checkpoint.State.Sweep.Txid.IsSome())
 	require.Equal(
 		t, exitTx.TxHash(),
 		checkpoint.State.Sweep.Txid.UnsafeFromSome(),
+	)
+	require.Equal(
+		t, int32(110)-int32(policy.CSVDelay()),
+		checkpoint.State.TargetConfirmHeight.UnwrapOrFail(t),
+	)
+}
+
+// TestConfirmedFinalSpendCompletesActor verifies the target spend watch can
+// finish a locally broadcast exit when its direct confirmation is delayed.
+func TestConfirmedFinalSpendCompletesActor(t *testing.T) {
+	proof := buildLinearProof(t)
+	desc := testDescriptor(t, proof.TargetOutpoint(), proof.CSVDelay())
+	unrollActor, behavior, txconfirmRef, store, _ := newActorHarnessExec(
+		t, proof, desc,
+	)
+	sweepTxid := driveLinearToSweep(
+		t, unrollActor.Ref(), txconfirmRef, store, proof,
+	)
+	chainSource, ok := behavior.cfg.ChainSource.(*fakeChainSourceRef)
+	require.True(t, ok)
+
+	// Withhold txconfirm's direct confirmation. The confirmed target
+	// spend is independent evidence of the exact persisted exit tx.
+	chainSource.emitSpendForOutpoint(
+		t, proof.TargetOutpoint(), sweepTxid, 110,
+	)
+	require.Eventually(t, func() bool {
+		state, ok := mustAsk(
+			t, unrollActor.Ref(), &GetStateRequest{},
+		).(*GetStateResp)
+		require.True(t, ok)
+
+		return state.Phase == PhaseCompleted
+	}, testTimeout, 10*time.Millisecond)
+
+	checkpoint := mustDecodeCheckpoint(t, store, "unroll-test")
+	require.Equal(t, sweepTxid, checkpoint.SweepTx.TxHash())
+	require.Equal(
+		t, int32(110),
+		checkpoint.State.Sweep.ConfirmHeight.UnwrapOrFail(t),
 	)
 }
 

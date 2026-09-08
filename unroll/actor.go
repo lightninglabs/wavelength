@@ -2399,66 +2399,41 @@ func (b *behavior) ackPreSignedExitSpend(ctx context.Context,
 			b.cfg.TargetOutpoint)
 	}
 
-	// Preserve the transaction itself, not only its txid. Checkpoint replay
-	// and exit-cost accounting both require the exact final transaction.
-	b.sweepTx = tx
-
 	state, err := b.currentState()
 	if err != nil {
 		return false, err
 	}
-	job := stateJob(state)
-	if !containsHash(
-		job.PlannerState.ConfirmedTxids, b.cfg.TargetOutpoint.Hash,
-	) {
+	txid := stateJob(state).PlannerState.Sweep.Txid
+	if txid.IsSome() && txid.UnsafeFromSome() != msg.SpendingTxid {
+		return false, fmt.Errorf("pre-signed exit spend %s conflicts "+
+			"with recorded sweep %s", msg.SpendingTxid,
+			txid.UnsafeFromSome())
+	}
 
-		err := b.driveEvent(ctx, ax, &TxConfirmedEvent{
+	// A confirmed CSV spend proves its parent confirmed no later than
+	// H-CSV. The FSM retains the actual parent height if already known.
+	parentHeight := int64(msg.SpendingHeight) - int64(policy.CSVDelay())
+	if parentHeight < 0 {
+		return false, fmt.Errorf("pre-signed exit spend height %d "+
+			"cannot satisfy CSV delay %d", msg.SpendingHeight,
+			policy.CSVDelay())
+	}
+
+	// Persist the exact transaction for replay and exit-cost accounting
+	// together with both confirmations, never a sweep-ready checkpoint.
+	b.sweepTx = tx
+	err = b.driveEvent(ctx, ax, &preSignedSpendConfirmedEvent{
+		parent: TxConfirmedEvent{
 			Txid:   b.cfg.TargetOutpoint.Hash,
-			Height: msg.SpendingHeight,
-		})
-		if err != nil {
-			return false, err
-		}
-	}
-
-	state, err = b.currentState()
-	if err != nil {
-		return false, err
-	}
-	job = stateJob(state)
-	if job.PlannerState.Sweep.Txid.IsSome() {
-		if job.PlannerState.Sweep.Txid.UnsafeFromSome() !=
-			msg.SpendingTxid {
-			return false, fmt.Errorf("pre-signed exit spend %s "+
-				"conflicts with recorded sweep %s",
-				msg.SpendingTxid,
-				job.PlannerState.Sweep.Txid.UnsafeFromSome())
-		}
-	} else {
-		if err := b.driveEvent(ctx, ax, &SweepBroadcastedEvent{
-			Txid: msg.SpendingTxid,
-		}); err != nil {
-			return false, err
-		}
-	}
-
-	state, err = b.currentState()
-	if err != nil {
-		return false, err
-	}
-	job = stateJob(state)
-	if job.PlannerState.Sweep.Status !=
-		unrollplan.SweepStatusConfirmed {
-
-		if err := b.driveEvent(ctx, ax, &TxConfirmedEvent{
+			Height: int32(parentHeight),
+		},
+		spend: TxConfirmedEvent{
 			Txid:   msg.SpendingTxid,
 			Height: msg.SpendingHeight,
-		}); err != nil {
-			return false, err
-		}
-	}
+		},
+	})
 
-	return true, nil
+	return true, err
 }
 
 // transactionSpendsOutpoint reports whether tx consumes the exact outpoint.
