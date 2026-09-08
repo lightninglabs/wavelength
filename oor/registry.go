@@ -732,6 +732,39 @@ func (r *oorRegistryBehavior) handleRestoreNonTerminal(ctx context.Context,
 	return fn.Ok[ActorResp](&DriveEventResponse{})
 }
 
+// lookupOutgoingKey resolves the durable owner at admission, lookup and
+// commit. Dispatch binds the key permanently, even after failure or a
+// self-transfer direction change. Before dispatch, a prepared session owns
+// the key only until it fails.
+func lookupOutgoingKey(ctx context.Context, store SessionRegistryStore,
+	key string) (SessionID, bool, error) {
+
+	attempt, err := store.GetDispatchAttemptByIdempotencyKey(ctx, key)
+	switch {
+	case err == nil:
+		return SessionID(attempt.SessionID), true, nil
+
+	case !errors.Is(err, clientdb.ErrOORDispatchAttemptNotFound):
+		return SessionID{}, false, err
+	}
+
+	prepared, err := store.GetUnfailedSessionByIdempotencyKey(ctx, key)
+	switch {
+	case errors.Is(err, clientdb.ErrOORSessionNotFound):
+		return SessionID{}, false, nil
+
+	case err != nil:
+		return SessionID{}, false, err
+
+	case prepared.Direction != clientdb.OORSessionDirectionOutgoing:
+		return SessionID{}, false, fmt.Errorf("%w: key %q belongs to "+
+			"a non-outgoing session", ErrIdempotencyKeyConflict,
+			key)
+	}
+
+	return SessionID(prepared.SessionID), true, nil
+}
+
 // handleStartTransfer admits a new outgoing session. The session id is the Ark
 // txid, known only after the deterministic package is built, so the registry
 // builds the session to learn its id, dedups, spawns the child keyed by that
@@ -740,36 +773,27 @@ func (r *oorRegistryBehavior) handleRestoreNonTerminal(ctx context.Context,
 func (r *oorRegistryBehavior) handleStartTransfer(ctx context.Context,
 	req *StartTransferRequest) fn.Result[ActorResp] {
 
-	// Idempotency dedup reads the immutable dispatch-attempt record, not
-	// the mutable session row. Once the first transport enqueue commits,
-	// later outgoing failure or incoming self-transfer progress cannot
-	// release the caller key.
 	if req.IdempotencyKey != "" {
-		store := r.cfg.RegistryStore
-		existing, err := store.GetDispatchAttemptByIdempotencyKey(
-			ctx, req.IdempotencyKey,
+		winner, found, err := lookupOutgoingKey(
+			ctx, r.cfg.RegistryStore, req.IdempotencyKey,
 		)
-		switch {
-		case err == nil:
+		if err != nil {
+			return fn.Err[ActorResp](err)
+		}
+		if found {
 			delete(r.pendingOutgoingKeys, req.IdempotencyKey)
 			r.logger(ctx).InfoS(ctx, "Idempotency-key dedup hit; "+
 				"returning existing OOR session",
 				slog.String(
 					"idempotency_key", req.IdempotencyKey,
 				),
-				slog.String(
-					"session_id",
-					SessionID(existing.SessionID).String(),
-				),
+				slog.String("session_id", winner.String()),
 			)
 
 			return fn.Ok[ActorResp](&StartTransferResponse{
-				SessionID: SessionID(existing.SessionID),
+				SessionID: winner,
 				Existing:  true,
 			})
-
-		case !errors.Is(err, clientdb.ErrOORDispatchAttemptNotFound):
-			return fn.Err[ActorResp](err)
 		}
 
 		pendingID, pending := r.pendingOutgoingKeys[req.IdempotencyKey]
@@ -948,9 +972,15 @@ func (r *oorRegistryBehavior) validateOutgoingDispatchIdentity(
 	switch {
 	case err == nil && record.Direction ==
 		clientdb.OORSessionDirectionOutgoing &&
-		record.Status == clientdb.OORSessionStatusFailed:
+		record.Status == clientdb.OORSessionStatusFailed &&
+		(record.IdempotencyKey == "" || record.IdempotencyKey == key):
 
 		replaceFailed = true
+
+	case err == nil && record.Direction ==
+		clientdb.OORSessionDirectionOutgoing &&
+		record.IdempotencyKey == key:
+		return false, nil
 
 	case err == nil:
 		return false, fmt.Errorf("%w: session %s",
@@ -990,20 +1020,19 @@ func (r *oorRegistryBehavior) handleLookupTransfer(ctx context.Context,
 		)
 	}
 
-	record, err := r.cfg.RegistryStore.GetDispatchAttemptByIdempotencyKey(
-		ctx, req.IdempotencyKey,
+	winner, found, err := lookupOutgoingKey(
+		ctx, r.cfg.RegistryStore, req.IdempotencyKey,
 	)
-	switch {
-	case err == nil:
+	if err != nil {
+		return fn.Err[ActorResp](err)
+	}
+	if found {
 		delete(r.pendingOutgoingKeys, req.IdempotencyKey)
 
 		return fn.Ok[ActorResp](&LookupTransferResponse{
-			SessionID: SessionID(record.SessionID),
+			SessionID: winner,
 			Found:     true,
 		})
-
-	case !errors.Is(err, clientdb.ErrOORDispatchAttemptNotFound):
-		return fn.Err[ActorResp](err)
 	}
 
 	sessionID, pending := r.pendingOutgoingKeys[req.IdempotencyKey]
@@ -1832,7 +1861,9 @@ func (r *oorRegistryBehavior) persistedState(ctx context.Context,
 
 	switch record.Direction {
 	case clientdb.OORSessionDirectionOutgoing:
-		snapshot, err := decodeOutgoingSnapshot(record.SnapshotData)
+		snapshot, err := decodeOutgoingSnapshotWithLimits(
+			record.SnapshotData, r.cfg.Limits,
+		)
 		if err != nil {
 			return nil, false, err
 		}

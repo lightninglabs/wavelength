@@ -1201,8 +1201,8 @@ func (b *sessionBehavior) commitAck(ctx context.Context,
 // (_, false, nil) when there is no conflict and the snapshot should be written.
 // It only applies to a fresh outgoing admission carrying a non-empty key (the
 // session id is the Ark txid, so a same-key session with a matching id is just
-// this child's own row and never a conflict). The writer lock serializes racing
-// children, so this read is race-free with respect to their commits.
+// this child's own row and never a conflict). On Postgres a concurrent winner
+// may only become visible on redelivery after a unique constraint conflict.
 func (b *sessionBehavior) resolveKeyDedup(ctx context.Context,
 	record clientdb.OORSessionRegistryRecord) (SessionID, bool, error) {
 
@@ -1211,22 +1211,16 @@ func (b *sessionBehavior) resolveKeyDedup(ctx context.Context,
 		return SessionID{}, false, nil
 	}
 
-	store := b.cfg.RegistryStore
-	existing, err := store.GetDispatchAttemptByIdempotencyKey(
-		ctx, record.IdempotencyKey,
+	winner, found, err := lookupOutgoingKey(
+		ctx, b.cfg.RegistryStore, record.IdempotencyKey,
 	)
-	switch {
-	case errors.Is(err, clientdb.ErrOORDispatchAttemptNotFound):
-		return SessionID{}, false, nil
-
-	case err != nil:
+	if err != nil {
 		return SessionID{}, false, err
 	}
 
 	// A surviving row with this child's own session id is not a conflict:
 	// it is this session's prior committed snapshot being updated.
-	winner := SessionID(existing.SessionID)
-	if winner == b.sessionID {
+	if !found || winner == b.sessionID {
 		return SessionID{}, false, nil
 	}
 

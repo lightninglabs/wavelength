@@ -105,6 +105,26 @@ func (s *fakeRegistryStore) GetSession(_ context.Context,
 	return &record, nil
 }
 
+func (s *fakeRegistryStore) GetUnfailedSessionByIdempotencyKey(
+	_ context.Context, key string) (*clientdb.OORSessionRegistryRecord,
+	error) {
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, record := range s.rows {
+		if record.IdempotencyKey == key &&
+			record.Status != clientdb.OORSessionStatusFailed {
+
+			recordCopy := record
+
+			return &recordCopy, nil
+		}
+	}
+
+	return nil, clientdb.ErrOORSessionNotFound
+}
+
 func (s *fakeRegistryStore) GetDispatchAttemptByIdempotencyKey(
 	_ context.Context, key string) (*clientdb.OORDispatchAttemptRecord,
 	error) {
@@ -1916,6 +1936,19 @@ func (s *countingReservationStore) UpsertReservation(context.Context,
 func TestSessionActorOutgoingAdmissionKeyDedupLoses(t *testing.T) {
 	t.Parallel()
 
+	t.Run("submitted", func(t *testing.T) {
+		testOutgoingAdmissionKeyDedup(t, false)
+	})
+	t.Run("prepared", func(t *testing.T) {
+		testOutgoingAdmissionKeyDedup(t, true)
+	})
+}
+
+// testOutgoingAdmissionKeyDedup exercises the commit gate both before and
+// after the winner has an immutable dispatch attempt.
+func testOutgoingAdmissionKeyDedup(t *testing.T, prepareOnly bool) {
+	t.Helper()
+
 	ctx := t.Context()
 
 	operatorKey, err := btcec.NewPrivateKey()
@@ -1953,11 +1986,18 @@ func TestSessionActorOutgoingAdmissionKeyDedupLoses(t *testing.T) {
 	// first would have left behind.
 	store := newFakeRegistryStore()
 	winnerID := oorSessionID(0xee)
-	upsertRegistryRow(
-		t, store, winnerID, clientdb.OORSessionDirectionOutgoing,
-		string(OutgoingPhaseSubmitSent), key,
-		clientdb.OORSessionStatusPending,
-	)
+	winner := clientdb.OORSessionRegistryRecord{
+		SessionID:      chainHashOf(winnerID),
+		Direction:      clientdb.OORSessionDirectionOutgoing,
+		IdempotencyKey: key,
+		Phase:          string(OutgoingPhasePrepared),
+		Status:         clientdb.OORSessionStatusPending,
+	}
+	if !prepareOnly {
+		winner.Phase = string(OutgoingPhaseSubmitSent)
+		winner.DispatchRequestData = []byte{0x01}
+	}
+	require.NoError(t, store.UpsertSession(ctx, winner))
 
 	reservations := &countingReservationStore{}
 	delivery := &fakeDeliveryStore{}
@@ -1976,13 +2016,14 @@ func TestSessionActorOutgoingAdmissionKeyDedupLoses(t *testing.T) {
 	ax := fakeExec{tx: oorTx{store: delivery, actorID: b.actorID}}
 
 	// The loser's admission turn builds its own (different) session id,
-	// signs, and reaches commit. The in-commit key lookup finds the winner
+	// and reaches commit. The in-commit key lookup finds the winner
 	// and the turn dedups to it.
 	res := b.Receive(ctx, &StartTransferRequest{
 		Policy:         policy,
 		Inputs:         inputs,
 		Recipients:     recipients,
 		IdempotencyKey: key,
+		PrepareOnly:    prepareOnly,
 	}, ax)
 	require.True(t, res.IsOk(), res.Err())
 
