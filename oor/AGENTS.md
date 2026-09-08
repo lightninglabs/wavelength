@@ -145,7 +145,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
 - `StartTransferRequest.PreparedSubmit` (optional odd TLV type `11`) forwards a
   pre-built `*PreparedSubmitPackage` through `OORRegistryActor` into
   `StartTransferEvent.PreparedSubmit` for asset OOR transfers.
-- Snapshots are versioned per direction (`OutgoingSnapshot.Version = 7`,
+- Snapshots are versioned per direction (`OutgoingSnapshot.Version = 9`,
   `IncomingSnapshot.Version = 1`); restore rejects a zero or unknown future
   version and `encodeOutgoingSnapshot` enforces `maxOORMessageSize` (16 MiB)
   at encode time so unreadable snapshots are never persisted. Outgoing v5 adds
@@ -155,7 +155,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   `RecipientOutputs`, `TaprootAssetTransfer`, and per-input Taproot Asset /
   `OperatorFunded` / `TaprootAssetCarrierOrigin` records; restoring an active
   session with asset or operator-funded inputs requires a matching
-  `TaprootAssetTransfer` container.
+  `TaprootAssetTransfer` container. V9 retains the released record numbers;
+  the decoder also recognizes historical channel preview layouts.
 - Plain Bitcoin OOR (`StartTransferEvent.PreparedSubmit == nil`) fails closed
   on asset-bearing inputs, `OperatorFunded` inputs, and asset recipients.
   `PreparedSubmitPackage` is cloned on entry to `Idle.ProcessEvent` and
@@ -181,7 +182,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   by checkpoint signing and operator-signature verification. Custom-spend
   paths supply their own explicit `SpendPath`.
 - `Failed.PrePONR` is true only when an outgoing session failed from Idle,
-  `AwaitingArkSignatures`, or `AwaitingSubmitAccepted`, before the operator
+  `Prepared`, `AwaitingArkSignatures`, or `AwaitingSubmitAccepted`, before the operator
   co-signed a spend. A failure from `AwaitingCheckpointSignatures`,
   `AwaitingFinalizeAccepted`, or `AwaitingLocalVTXOUpdate` leaves it false
   because the outputs may exist, as does a pre-v6 failed snapshot.
