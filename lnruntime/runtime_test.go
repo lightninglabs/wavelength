@@ -1,6 +1,7 @@
 package lnruntime
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/channeldb"
 	"github.com/lightningnetwork/lnd/chanstate"
@@ -84,6 +86,117 @@ func TestRuntimeStartsNativeSubsystems(t *testing.T) {
 	require.NoError(t, runtime.Stop())
 	require.NoError(t, runtime.Stop())
 	require.GreaterOrEqual(t, notifier.epochRegistrations.Load(), int32(2))
+}
+
+// TestRuntimeStaleFunding requires durable evidence for the authenticated
+// peer before acknowledging a frame with no live reservation or link.
+func TestRuntimeStaleFunding(t *testing.T) {
+	t.Parallel()
+
+	hub := newFundingFlowNode(t, arkchannel.PartyHub)
+	client := newFundingFlowNode(t, arkchannel.PartyClient)
+	connectFundingFlowNodes(t, hub, client)
+	require.NoError(t, hub.runtime.Start())
+	require.NoError(t, client.runtime.Start())
+	t.Cleanup(func() {
+		require.NoError(t, hub.runtime.Stop())
+		require.NoError(t, client.runtime.Stop())
+	})
+	handle := hub.runtime.PeerMessageHandler(hub.peer)
+	ctx := t.Context()
+	require.NoError(t, handle(ctx, &lnwire.Warning{}))
+	require.NoError(t, handle(ctx, &lnwire.Error{}))
+
+	pending := [32]byte{11}
+	record := fundingIntentRecord(t, hub, client, pending)
+	hub.intents.record = record
+	client.intents.record = record
+	created := &lnwire.FundingCreated{PendingChannelID: pending}
+	accept := &lnwire.AcceptChannel{PendingChannelID: pending}
+	clientHandle := client.runtime.PeerMessageHandler(client.peer)
+	require.Error(t, handle(ctx, created))
+	require.Error(t, clientHandle(ctx, accept))
+	hub.intents.record.Snapshot.Phase = arkchannel.PhaseFailed
+	require.NoError(t, handle(ctx, created))
+	lookupErr := fmt.Errorf("intent unavailable")
+	hub.intents.err = lookupErr
+	require.ErrorIs(t, handle(ctx, created), lookupErr)
+	hub.intents.err = nil
+
+	flow := activateFundingFlowChannel(t, hub, client, record)
+	hub.intents.record = flow.hubSink.record
+	client.intents.record = flow.clientSink.record
+	point := flow.hubChannel.FundingOutpoint
+	id := lnwire.NewChanIDFromOutPoint(point)
+	created.FundingPoint = point
+	require.NoError(t, handle(ctx, created))
+	require.NoError(t, clientHandle(ctx, accept))
+	require.NoError(t, clientHandle(ctx, &lnwire.FundingSigned{ChanID: id}))
+
+	// Link removal alone is reversible. Only the authenticated close
+	// summary proves a delayed warning or ready has no remaining target.
+	hub.runtime.RemoveLink(point)
+	warning := &lnwire.Warning{ChanID: id}
+	failure := &lnwire.Error{ChanID: id}
+	require.Error(t, handle(ctx, warning))
+	require.Error(t, handle(ctx, failure))
+	unknown := lnwire.ChannelID{42}
+	require.Error(t, handle(ctx, &lnwire.FundingSigned{ChanID: unknown}))
+	require.Error(t, handle(ctx, &lnwire.ChannelReady{ChanID: unknown}))
+	require.NoError(
+		t,
+		flow.hubChannel.CloseChannel(
+			&channeldb.ChannelCloseSummary{
+				ChanPoint: point,
+				RemotePub: client.key.PubKey(),
+				CloseType: channeldb.LocalForceClose,
+				IsPending: true,
+			},
+		),
+	)
+	other := newRuntimePeer(
+		t, testIntentKey(t).PubKey(), &recordingTransport{},
+	)
+	for _, message := range []lnwire.Message{
+		warning, failure, &lnwire.ChannelReady{
+			ChanID: id,
+		},
+		&lnwire.FundingSigned{
+			ChanID: id,
+		}, created,
+	} {
+		require.NoError(t, handle(ctx, message), "%T", message)
+		require.Error(
+			t, hub.runtime.HandlePeerMessage(
+				ctx, message, other,
+			),
+			"%T",
+			message,
+		)
+	}
+}
+
+// TestRuntimeForceCloseLifecycle checks the optional lifecycle guard and
+// releases result waiters when the runtime stops before a close is durable.
+func TestRuntimeForceCloseLifecycle(t *testing.T) {
+	t.Parallel()
+
+	r := &Runtime{quit: make(chan struct{})}
+	point := wire.OutPoint{Index: 1}
+	const disabled = "on-chain lifecycle is disabled"
+	require.ErrorContains(
+		t, r.ResumeForceCloseChannel(point), disabled,
+	)
+	require.ErrorContains(
+		t, r.EnsureForceCloseChannel(point), disabled,
+	)
+	r.cfg.DB = channeldb.OpenForTesting(t, t.TempDir())
+	t.Cleanup(func() { require.NoError(t, r.cfg.DB.Close()) })
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	close(r.quit)
+	_, err := r.WaitForceCloseResult(ctx, point)
+	require.ErrorIs(t, err, htlcswitch.ErrLinkShuttingDown)
 }
 
 // TestForceCloseSingleFlight verifies duplicate RPC delivery joins the request
