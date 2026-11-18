@@ -105,6 +105,34 @@ func TestRegisterIdempotentReceiveScriptCompletedReplay(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestIdentityReceiveScriptOptions keeps durable destinations separate
+// from keyed allocations and single-use cleanup.
+func TestIdentityReceiveScriptOptions(t *testing.T) {
+	t.Parallel()
+
+	walletReady := make(chan struct{})
+	close(walletReady)
+	server := NewRPCServer(&Server{walletReady: walletReady})
+
+	for _, req := range []*waverpc.NewReceiveScriptRequest{
+		{
+			IdentityKey: true,
+			SingleUse:   true,
+		},
+		{
+			IdentityKey:    true,
+			IdempotencyKey: "allocation",
+		},
+		{
+			IdentityKey:       true,
+			DeferRegistration: true,
+		},
+	} {
+		_, err := server.NewReceiveScript(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
+}
+
 // TestNewReceiveScriptRejectsOversizeIdempotencyKey verifies the durable text
 // bound is enforced before database or indexer initialization is consulted.
 func TestNewReceiveScriptRejectsOversizeIdempotencyKey(t *testing.T) {
