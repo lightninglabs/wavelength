@@ -1,0 +1,205 @@
+syntax = "proto3";
+
+package arkchannelrpc;
+
+import "ark_channel.proto";
+
+option go_package = "github.com/lightninglabs/wavelength/rpc/arkchannelrpc";
+
+// ArkChannelPeerService coordinates authenticated channel creation, cooperative
+// closes, and the public Lightning bridge over the peer mailbox. It is never
+// exposed on local gRPC.
+service ArkChannelPeerService {
+    // GetPeerInfo returns immutable hub keys and delay policy.
+    rpc GetPeerInfo (GetPeerInfoRequest) returns (GetPeerInfoResponse);
+
+    // GetChannelState returns the hub's durable channel snapshot and live lnd
+    // finalization/activation barriers for one channel_id.
+    rpc GetChannelState (GetChannelStateRequest)
+        returns (GetChannelStateResponse);
+
+    // SyncFunding executes one step of channel creation without repeating
+    // already-persisted terms or VTXO bindings on follow-up calls.
+    rpc SyncFunding (SyncFundingRequest) returns (SyncFundingResponse);
+
+    // CooperativeClose runs one idempotent step of an in-Ark OOR cooperative
+    // close (quote, sign, confirm receipt, or finalize publication).
+    rpc CooperativeClose (CooperativeCloseRPCRequest)
+        returns (CooperativeCloseRPCResponse);
+
+    // AbortCooperativeClose releases the hub's quiescence barrier before the
+    // ordinary OOR crosses its signing point of no return. Kept as a distinct
+    // route so the outer control journal prevents delayed-abort replay.
+    rpc AbortCooperativeClose (AbortCooperativeCloseRequest)
+        returns (AbortCooperativeCloseResponse);
+
+    // PreparePayment prepares an outgoing public payment quote/hold or
+    // registers an incoming receive route on an active private channel.
+    rpc PreparePayment (PreparePaymentRequest) returns (PreparePaymentResponse);
+
+    // CancelPayment releases a prepared outgoing or incoming bridge reservation
+    // before settlement starts.
+    rpc CancelPayment (CancelPaymentRequest) returns (CancelPaymentResponse);
+}
+
+message GetPeerInfoRequest {
+}
+
+message GetPeerInfoResponse {
+    bytes hub_node_key = 1;
+    bytes hub_ark_key = 2;
+    bytes hub_channel_key = 3;
+    bytes ark_operator_key = 4;
+    uint32 channel_delay = 5;
+    uint32 funder_delay = 6;
+    uint32 min_exit_delay = 7;
+}
+
+message GetChannelStateRequest {
+    bytes channel_id = 1;
+}
+
+message GetChannelStateResponse {
+    bytes snapshot_tlv = 1;
+    uint64 revision = 2;
+    bool funding_finalized = 3;
+    bool channel_active = 4;
+}
+
+message SyncFundingRequest {
+    bytes channel_id = 1;
+    oneof step {
+        ChannelTerms register = 2;
+        ChannelVTXOBinding bind_oor = 3;
+        bytes sign_backing_psbt = 4;
+        ChannelBacking install_backing = 5;
+        ChannelRecoveryPackage install_recovery = 6;
+        ChannelEvent apply_event = 7;
+    }
+}
+
+message SyncFundingResponse {
+    ArkChannel channel = 1;
+    bytes signature = 2;
+}
+
+message ChannelTerms {
+    bytes channel_id = 1;
+    uint32 kind = 2;
+    uint32 funder = 3;
+    bytes pending_channel_id = 4;
+    uint64 reserved_scid = 5;
+    int64 capacity_sat = 6;
+    bytes client_node_key = 7;
+    bytes hub_node_key = 8;
+    bytes client_ark_key = 9;
+    bytes hub_ark_key = 10;
+    bytes ark_operator_key = 11;
+    bytes client_channel_key = 12;
+    bytes hub_channel_key = 13;
+    bytes funder_key = 14;
+    uint32 channel_delay = 15;
+    uint32 funder_delay = 16;
+    uint32 min_exit_delay = 17;
+}
+
+message ChannelVTXOBinding {
+    bytes oor_session_id = 1;
+    uint32 outpoint_index = 2;
+    int64 amount_sat = 3;
+    bytes ark_transaction = 4;
+}
+
+message ChannelBacking {
+    bytes transaction = 1;
+    bytes channel_point_txid = 2;
+    uint32 channel_point_index = 3;
+}
+
+enum ChannelEventType {
+    CHANNEL_EVENT_TYPE_UNSPECIFIED = 0;
+    CHANNEL_EVENT_TYPE_FUNDING_FINALIZED = 1;
+    CHANNEL_EVENT_TYPE_OOR_FINALIZED = 2;
+    CHANNEL_EVENT_TYPE_RECOVERY_PACKAGE_INSTALLED = 3;
+    CHANNEL_EVENT_TYPE_OOR_ABORTED = 4;
+}
+
+message ChannelEvent {
+    ChannelEventType event_type = 1;
+    uint32 party = 2;
+    bytes oor_session_id = 3;
+    string failure_reason = 4;
+}
+
+message CooperativeCloseRPCRequest {
+    bytes channel_id = 1;
+    oneof step {
+        bytes get_terms_client_script = 2;
+        CooperativeCloseSign sign = 3;
+        bytes confirm_receipt = 4;
+        bytes publish_txid = 5;
+    }
+}
+
+message CooperativeCloseSign {
+    bytes client_delivery_script = 1;
+    bytes hub_delivery_script = 2;
+    uint64 commitment_height = 3;
+    int64 client_balance_sat = 4;
+    int64 hub_balance_sat = 5;
+}
+
+message CooperativeCloseRPCResponse {
+    bytes client_delivery_script = 1;
+    bytes hub_delivery_script = 2;
+    bytes signatures = 3;
+    bytes txid = 4;
+    uint64 commitment_height = 5;
+    int64 client_balance_sat = 6;
+    int64 hub_balance_sat = 7;
+    bool hub_finalized = 8;
+}
+
+message AbortCooperativeCloseRequest {
+    bytes channel_id = 1;
+}
+
+message AbortCooperativeCloseResponse {
+    ArkChannel channel = 1;
+}
+
+message PreparePaymentRequest {
+    oneof direction {
+        PrepareOutgoingPayment outgoing = 1;
+        RegisterIncomingPayment incoming = 2;
+    }
+}
+
+message PrepareOutgoingPayment {
+    string payment_request = 1;
+    uint64 max_fee_sat = 2;
+}
+
+message RegisterIncomingPayment {
+    bytes payment_hash = 1;
+    int64 amount_sat = 2;
+    uint64 reserved_scid = 3;
+}
+
+message PreparePaymentResponse {
+    bytes payment_hash = 1;
+    int64 private_amount_sat = 2;
+    int64 fee_sat = 3;
+    bytes channel_id = 4;
+    uint64 reserved_scid = 5;
+}
+
+message CancelPaymentRequest {
+    bytes payment_hash = 1;
+    bool incoming = 2;
+    string reason = 3;
+}
+
+message CancelPaymentResponse {
+    bool cancelled = 1;
+}
