@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
@@ -86,27 +85,9 @@ type OORReceiveScriptSignerFactory func(
 func BuildPubKeyVTXOReceiveScript(recipientKey, operatorKey *btcec.PublicKey,
 	exitDelay uint32) ([]byte, error) {
 
-	switch {
-	case recipientKey == nil:
-		return nil, fmt.Errorf("recipient key must be provided")
-
-	case operatorKey == nil:
-		return nil, fmt.Errorf("operator key must be provided")
-	}
-
-	tapKey, err := arkscript.VTXOTapKey(
+	return arkscript.BuildPubKeyVTXOReceiveScript(
 		recipientKey, operatorKey, exitDelay,
 	)
-	if err != nil {
-		return nil, fmt.Errorf("derive vtxo tap key: %w", err)
-	}
-
-	pkScript, err := txscript.PayToTaprootScript(tapKey)
-	if err != nil {
-		return nil, fmt.Errorf("derive receive pk script: %w", err)
-	}
-
-	return pkScript, nil
 }
 
 // ResolveOwnedReceiveScriptKey resolves the locally owned wallet key for an

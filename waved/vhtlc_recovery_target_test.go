@@ -5,6 +5,7 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/stretchr/testify/require"
@@ -64,7 +65,7 @@ func TestRecoveryAncestryDedupKeepsSameCommitmentLeaves(t *testing.T) {
 		},
 	}
 
-	ancestry, err := recoveryAncestry(roots)
+	ancestry, err := channelruntime.RecoveryAncestry(roots)
 	require.NoError(t, err)
 	require.Len(t, ancestry, 2)
 	require.Equal(t, commit, ancestry[0].CommitmentTxID)

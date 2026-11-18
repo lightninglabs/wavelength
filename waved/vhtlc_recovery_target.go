@@ -2,7 +2,6 @@ package waved
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
@@ -198,7 +198,7 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 	}
 
 	roots, err := m.loadRootDescriptors(
-		ctx, recoveryCheckpointInputs(targetPkg),
+		ctx, channelruntime.RecoveryCheckpointInputs(targetPkg),
 	)
 	if errors.Is(err, vtxo.ErrVTXONotFound) && m.fetchTarget != nil {
 		return m.buildIndexedRecoveryDescriptor(ctx, job)
@@ -207,12 +207,12 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 		return nil, err
 	}
 
-	operatorKey, err := recoveryOperatorKey(roots)
+	operatorKey, err := channelruntime.RecoveryOperatorKey(roots)
 	if err != nil {
 		return nil, err
 	}
 
-	ancestry, err := recoveryAncestry(roots)
+	ancestry, err := channelruntime.RecoveryAncestry(roots)
 	if err != nil {
 		return nil, err
 	}
@@ -220,27 +220,34 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 		return nil, fmt.Errorf("recovery target ancestry is empty")
 	}
 
-	roundID, commitmentTxID, batchExpiry, createdHeight := recoveryRootMeta(
-		roots,
-	)
+	roundID, commitmentTxID, batchExpiry, createdHeight :=
+		channelruntime.RecoveryRootMeta(roots)
 	if roundID == "" || commitmentTxID == (chainhash.Hash{}) ||
 		batchExpiry == 0 || createdHeight == 0 {
 		return nil, fmt.Errorf("recovery root metadata incomplete")
 	}
 
-	chainDepth := recoveryChainDepth(roots, 1)
+	chainDepth := channelruntime.RecoveryChainDepth(roots, 1)
+	constructionVersion, err := channelruntime.RecoveryConstructionVersion(
+		roots,
+	)
+	if err != nil {
+		return nil, err
+	}
+	pkScript := append([]byte(nil), targetOutput.PkScript...)
 
 	return recoveryDescriptor(job, &vtxo.Descriptor{
-		Outpoint:       target,
-		Amount:         btcutil.Amount(targetOutput.Value),
-		PkScript:       append([]byte(nil), targetOutput.PkScript...),
-		OperatorKey:    operatorKey,
-		Ancestry:       ancestry,
-		RoundID:        roundID,
-		CommitmentTxID: commitmentTxID,
-		BatchExpiry:    batchExpiry,
-		ChainDepth:     chainDepth,
-		CreatedHeight:  createdHeight,
+		Outpoint:            target,
+		Amount:              btcutil.Amount(targetOutput.Value),
+		PkScript:            pkScript,
+		OperatorKey:         operatorKey,
+		Ancestry:            ancestry,
+		RoundID:             roundID,
+		CommitmentTxID:      commitmentTxID,
+		BatchExpiry:         batchExpiry,
+		ChainDepth:          chainDepth,
+		CreatedHeight:       createdHeight,
+		ConstructionVersion: constructionVersion,
 	})
 }
 
@@ -387,34 +394,6 @@ func (m *vhtlcRecoveryTargetMaterializer) loadRootDescriptors(
 	return descs, nil
 }
 
-// recoveryCheckpointInputs returns the unique checkpoint inputs referenced by
-// the target package. These inputs are the immediate local roots from which the
-// synthesized recovery descriptor inherits its round-birth ancestry.
-func recoveryCheckpointInputs(pkg *db.OORPackageBundle) []wire.OutPoint {
-	if pkg == nil {
-		return nil
-	}
-
-	seen := make(map[wire.OutPoint]struct{})
-	var outpoints []wire.OutPoint
-	for _, checkpoint := range pkg.FinalCheckpointPSBTs {
-		if checkpoint == nil || checkpoint.UnsignedTx == nil {
-			continue
-		}
-
-		for _, txIn := range checkpoint.UnsignedTx.TxIn {
-			outpoint := txIn.PreviousOutPoint
-			if _, ok := seen[outpoint]; ok {
-				continue
-			}
-			seen[outpoint] = struct{}{}
-			outpoints = append(outpoints, outpoint)
-		}
-	}
-
-	return outpoints
-}
-
 // recoverySigningKey returns the key that signs the selected vHTLC unilateral
 // leaf. It mirrors the unroll policy resolver so the descriptor key locator and
 // final spend signer agree.
@@ -440,36 +419,6 @@ func recoverySigningKey(job vhtlcrecovery.RecoveryJob) (*btcec.PublicKey,
 	}
 
 	return key, nil
-}
-
-// recoveryOperatorKey derives the Ark operator key for the synthesized recovery
-// descriptor from the local root VTXOs. The target vHTLC was created by an OOR
-// package spending those roots, so all roots must agree on the operator key; a
-// mismatch would mean the local ancestry cannot safely describe one coherent
-// Ark lineage.
-func recoveryOperatorKey(roots []*vtxo.Descriptor) (*btcec.PublicKey, error) {
-	var operatorKey *btcec.PublicKey
-	for _, root := range roots {
-		if root == nil || root.OperatorKey == nil {
-			continue
-		}
-
-		if operatorKey == nil {
-			operatorKey = root.OperatorKey
-			continue
-		}
-
-		if !operatorKey.IsEqual(root.OperatorKey) {
-			return nil, fmt.Errorf("recovery roots use multiple " +
-				"operator keys")
-		}
-	}
-
-	if operatorKey == nil {
-		return nil, fmt.Errorf("recovery roots have no operator key")
-	}
-
-	return operatorKey, nil
 }
 
 // recoveryCSVDelay returns the vHTLC leaf CSV that unroll must wait after the
@@ -605,96 +554,4 @@ func recoveryUint32(value int32, label string) (uint32, error) {
 	}
 
 	return uint32(value), nil
-}
-
-// recoveryAncestry clones and de-duplicates ancestry fragments from the root
-// descriptors. Distinct roots may share a commitment fragment, so
-// de-duplication keeps the synthesized target descriptor compact and
-// deterministic. Fragments are deduplicated by their full (commitment
-// txid, tree path) identity rather than by commitment txid alone: two
-// roots may carry fragments anchored at the same commitment but serving
-// different leaves of its tree, and collapsing those would drop a path
-// the unroller must broadcast for unilateral exit.
-func recoveryAncestry(roots []*vtxo.Descriptor) ([]vtxo.Ancestry, error) {
-	seen := make(map[[sha256.Size]byte]struct{})
-	var ancestry []vtxo.Ancestry
-	for _, root := range roots {
-		if root == nil {
-			continue
-		}
-
-		for _, fragment := range root.Ancestry {
-			key, err := db.AncestryFragmentKey(fragment)
-			if err != nil {
-				return nil, fmt.Errorf("recovery ancestry "+
-					"fragment key: %w", err)
-			}
-
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-
-			ancestry = append(ancestry, fragment)
-		}
-	}
-
-	return ancestry, nil
-}
-
-// recoveryRootMeta derives scalar descriptor metadata from the earliest local
-// roots. For expiry-style fields the most conservative non-zero value wins so a
-// multi-input recovery target cannot outlive one of its contributing roots.
-func recoveryRootMeta(roots []*vtxo.Descriptor) (string, chainhash.Hash, int32,
-	int32) {
-
-	var (
-		roundID        string
-		commitmentTxID chainhash.Hash
-		batchExpiry    int32
-		createdHeight  int32
-	)
-
-	for _, root := range roots {
-		if root == nil {
-			continue
-		}
-
-		if roundID == "" {
-			roundID = root.RoundID
-		}
-		if commitmentTxID == (chainhash.Hash{}) {
-			commitmentTxID = root.CommitmentTxID
-		}
-		if root.BatchExpiry > 0 &&
-			(batchExpiry == 0 || root.BatchExpiry < batchExpiry) {
-
-			batchExpiry = root.BatchExpiry
-		}
-		if root.CreatedHeight > 0 &&
-			(createdHeight == 0 ||
-				root.CreatedHeight < createdHeight) {
-
-			createdHeight = root.CreatedHeight
-		}
-	}
-
-	return roundID, commitmentTxID, batchExpiry, createdHeight
-}
-
-// recoveryChainDepth computes a conservative OOR hop depth for the synthesized
-// target descriptor from its roots and the resolved package chain.
-func recoveryChainDepth(roots []*vtxo.Descriptor, packageCount int) int {
-	var maxRootDepth int
-	for _, root := range roots {
-		if root != nil && root.ChainDepth > maxRootDepth {
-			maxRootDepth = root.ChainDepth
-		}
-	}
-
-	if packageCount <= 0 {
-		packageCount = 1
-	}
-
-	return maxRootDepth + packageCount
 }

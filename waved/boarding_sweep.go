@@ -45,11 +45,9 @@ func (s *Server) newSweepWallet() (unroll.SweepWallet, error) {
 			),
 		)
 
-		return &lndUnrollWallet{
-			ClientWallet:    clientWallet,
-			boardingBackend: boardingBackend,
-			scripts:         s.ownedWalletScripts(),
-		}, nil
+		return s.newLNDUnrollWallet(
+			clientWallet, boardingBackend,
+		), nil
 
 	case WalletTypeLwwallet:
 		if !s.lwWallet.IsSome() {

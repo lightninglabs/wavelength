@@ -85,6 +85,32 @@ func StandardVTXOTemplate(ownerKey, operatorKey *btcec.PublicKey,
 	}, nil
 }
 
+// BuildPubKeyVTXOReceiveScript derives the standard VTXO-compatible taproot
+// output script for an OOR recipient pubkey.
+func BuildPubKeyVTXOReceiveScript(recipientKey, operatorKey *btcec.PublicKey,
+	exitDelay uint32) ([]byte, error) {
+
+	switch {
+	case recipientKey == nil:
+		return nil, fmt.Errorf("recipient key must be provided")
+
+	case operatorKey == nil:
+		return nil, fmt.Errorf("operator key must be provided")
+	}
+
+	tapKey, err := VTXOTapKey(recipientKey, operatorKey, exitDelay)
+	if err != nil {
+		return nil, fmt.Errorf("derive vtxo tap key: %w", err)
+	}
+
+	pkScript, err := txscript.PayToTaprootScript(tapKey)
+	if err != nil {
+		return nil, fmt.Errorf("derive receive pk script: %w", err)
+	}
+
+	return pkScript, nil
+}
+
 // EncodeStandardVTXOTemplate serializes the standard Ark VTXO policy.
 func EncodeStandardVTXOTemplate(ownerKey, operatorKey *btcec.PublicKey,
 	exitDelay uint32) ([]byte, error) {
