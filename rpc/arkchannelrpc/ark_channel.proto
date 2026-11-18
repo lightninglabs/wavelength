@@ -1,0 +1,147 @@
+syntax = "proto3";
+
+package arkchannelrpc;
+
+option go_package = "github.com/lightninglabs/wavelength/rpc/arkchannelrpc";
+
+// ArkChannelService is the local Wavelength control surface for channels
+// backed by unpublished Ark transactions.
+service ArkChannelService {
+    // PromoteVTXO turns existing wallet liquidity into an active OOR-backed
+    // channel. The daemon derives every protocol parameter from amount_sat.
+    rpc PromoteVTXO (PromoteVTXORequest) returns (PromoteVTXOResponse);
+
+    // PayLightningInvoice atomically holds the private leg, asks the hub to
+    // dispatch the public invoice, and settles with the public preimage.
+    rpc PayLightningInvoice (PayLightningInvoiceRequest)
+        returns (PayLightningInvoiceResponse);
+
+    // MaterializeAndForceClose publishes the Ark ancestry, exact channel
+    // backing, and lnd's latest commitment transaction.
+    rpc MaterializeAndForceClose (MaterializeAndForceCloseRequest)
+        returns (MaterializeAndForceCloseResponse);
+
+    // RefreshChannel settles one clean channel into ordinary replacement
+    // VTXOs without materializing its Lightning channel point.
+    rpc RefreshChannel (RefreshChannelRequest) returns (RefreshChannelResponse);
+
+    // GetChannel returns the durable Ark lifecycle state for one channel.
+    rpc GetChannel (GetChannelRequest) returns (GetChannelResponse);
+
+    // ListChannels returns every channel that still needs recovery,
+    // observation, or operator action.
+    rpc ListChannels (ListChannelsRequest) returns (ListChannelsResponse);
+}
+
+message PromoteVTXORequest {
+    int64 amount_sat = 1;
+    string idempotency_key = 2;
+}
+
+message PromoteVTXOResponse {
+    ArkChannel channel = 1;
+}
+
+message PayLightningInvoiceRequest {
+    string payment_request = 1;
+    uint64 max_fee_sat = 2;
+}
+
+message PayLightningInvoiceResponse {
+    bytes payment_hash = 1;
+    bytes preimage = 2;
+    int64 private_amount_sat = 3;
+    int64 fee_sat = 4;
+    bytes channel_id = 5;
+}
+
+message MaterializeAndForceCloseRequest {
+    bytes channel_id = 1;
+}
+
+message MaterializeAndForceCloseResponse {
+    ArkChannel channel = 1;
+    bytes backing_txid = 2;
+    bytes commitment_txid = 3;
+}
+
+message RefreshChannelRequest {
+    // channel_id is the 32-byte durable Ark channel identifier.
+    bytes channel_id = 1;
+    reserved 2;
+    reserved "fee_rate_sat_per_kw";
+}
+
+message RefreshChannelResponse {
+    ArkChannel channel = 1;
+}
+
+message GetChannelRequest {
+    bytes channel_id = 1;
+}
+
+message GetChannelResponse {
+    ArkChannel channel = 1;
+}
+
+message ListChannelsRequest {
+}
+
+message ListChannelsResponse {
+    repeated ArkChannel channels = 1;
+}
+
+message ArkChannel {
+    bytes channel_id = 1;
+    string kind = 2;
+    string phase = 3;
+    string funder = 4;
+    int64 capacity_sat = 5;
+    string source_outpoint = 6;
+    string channel_point = 7;
+    bytes refresh_oor_txid = 8;
+    uint64 revision = 9;
+    uint64 reserved_scid = 10;
+    int64 local_balance_sat = 11;
+    int64 remote_balance_sat = 12;
+    bool balance_available = 13;
+    string balance_error = 14;
+}
+
+// Recovery package messages are shared with waverpc's ExportOORRecoveryPackage.
+message OORRecoverySource {
+    bytes txid = 1;
+    uint32 output_index = 2;
+    int64 amount_sat = 3;
+    bytes pk_script = 4;
+}
+
+message ChannelRecoveryPackage {
+    ChannelRecoveryDescriptor source_descriptor = 1;
+    repeated ChannelRecoveryOORPackage oor_packages = 2;
+}
+
+message ChannelRecoveryDescriptor {
+    repeated ChannelRecoveryAncestry ancestry = 1;
+    string round_id = 2;
+    bytes commitment_txid = 3;
+    int32 batch_expiry = 4;
+    int32 chain_depth = 5;
+    int32 created_height = 6;
+    int32 construction_version = 7;
+}
+
+message ChannelRecoveryAncestry {
+    bytes tree_path = 1;
+    bytes commitment_txid = 2;
+    repeated uint32 input_indices = 3;
+    uint32 tree_depth = 4;
+    int32 commitment_height = 5;
+}
+
+message ChannelRecoveryOORPackage {
+    bytes session_id = 1;
+    int32 direction = 2;
+    bytes ark_psbt = 3;
+    repeated bytes checkpoint_psbts = 4;
+}
