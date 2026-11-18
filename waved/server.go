@@ -30,6 +30,7 @@ import (
 	"github.com/lightninglabs/lndclient"
 	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/tap-sdk/embedded"
+	"github.com/lightninglabs/wavelength/arkchannel/unrollbridge"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/btcwbackend"
@@ -48,6 +49,7 @@ import (
 	"github.com/lightninglabs/wavelength/lib/recovery"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/lndbackend"
+	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightninglabs/wavelength/lwwallet"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"
@@ -55,6 +57,7 @@ import (
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/proofkeys"
 	"github.com/lightninglabs/wavelength/round"
+	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 	"github.com/lightninglabs/wavelength/rpc/oorpb"
 	"github.com/lightninglabs/wavelength/rpc/roundpb"
 	"github.com/lightninglabs/wavelength/rpcauth"
@@ -73,9 +76,7 @@ import (
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/input"
 	"github.com/lightningnetwork/lnd/keychain"
-	"github.com/lightningnetwork/lnd/lnrpc"
 	"github.com/lightningnetwork/lnd/lnrpc/signrpc"
-	"github.com/lightningnetwork/lnd/lnrpc/walletrpc"
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 	"github.com/lightningnetwork/lnd/signal"
@@ -428,7 +429,6 @@ type Server struct {
 	walletRef           fn.Option[actor.ActorRef[
 		wallet.WalletMsg, wallet.WalletResp,
 	]]
-	oorRegistry *oor.OORRegistryActor
 	// durableRoundActor owns the opt-in persistent round consumer
 	// lifecycle.
 	durableRoundActor *round.DurableRoundClientActor
@@ -436,10 +436,22 @@ type Server struct {
 	incomingVTXOActor *actor.DurableActor[
 		*vtxo.IncomingVTXOMsg, vtxo.IncomingVTXOResp,
 	]
-	creditRegistry     *credit.Registry
-	vhtlcRecoveryStore *db.VHTLCRecoveryStoreDB
-	vhtlcRecovery      *coordinator.Service
-	vhtlcPreimages     *unrollpolicy.PreimageResolverRegistry
+	oorRegistry              *oor.OORRegistryActor
+	creditRegistry           *credit.Registry
+	vhtlcRecoveryStore       *db.VHTLCRecoveryStoreDB
+	arkChannelStore          *db.ArkChannelStoreDB
+	arkChannelMu             sync.RWMutex
+	arkChannelController     ArkChannelController
+	arkChannelMailboxRuntime *serverconn.Runtime
+	arkChannelPeerIngress    *lnruntime.PeerMessageIngress
+	arkChannelStartupWg      sync.WaitGroup
+	arkChannelStart          func()
+	arkChannelReady          chan struct{}
+	arkChannelDone           <-chan struct{}
+	arkChannelRecoveryNeeded bool
+	vhtlcRecovery            *coordinator.Service
+	vhtlcRecoveryTarget      *vhtlcRecoveryTargetMaterializer
+	vhtlcPreimages           *unrollpolicy.PreimageResolverRegistry
 
 	// ledgerStore exposes the client-side ledger DB adapter for
 	// read-only RPC handlers (GetFeeHistory). Writes go through
@@ -470,10 +482,12 @@ type Server struct {
 	// accessors (see GetVTXOLineageTx) can build the same proof DAG
 	// the registry would build, without re-deriving the wiring. The
 	// field is typed as harnessProofAssembler — a narrow interface
-	// that exposes ONLY the terminal-tolerant entry point — so the
-	// production EnsureProof path remains reachable solely through
-	// the unroll registry's own ProofAssembler reference.
+	// that exposes ONLY the terminal-tolerant entry point.
 	proofAssembler harnessProofAssembler
+
+	// channelFundingProofs uses the registry's production capability.
+	// Unlike the harness accessor, it rejects terminal wallet inputs.
+	channelFundingProofs unroll.ProofAssembler
 
 	// unrollRegistryRef is the actor ref for the unilateral-exit registry.
 	// Set during daemon initialization when the unroll subsystem is wired.
@@ -522,7 +536,8 @@ type Server struct {
 	// lightningReceiptMu owns the optional local wallet-layer adapter.
 	lightningReceiptMu     sync.RWMutex
 	lightningReceiptLookup LightningReceiptLookup
-	lightningReceiptResume func(context.Context, LightningReceiptReference) error
+	lightningReceiptResume func(context.Context,
+		LightningReceiptReference) error
 
 	// hostControllerMu publishes the one ingress mode owner after
 	// bootstrap.
@@ -1497,13 +1512,11 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 		if s.outboxPublisher != nil {
 			s.outboxPublisher.Stop()
 		}
-
 		if rt := s.loadRuntime(); rt != nil {
 			s.setServerConnected(false)
 			//nolint:contextcheck // owned shutdown
 			_ = rt.StopAndWait(shutdownCtx)
 		}
-
 		if s.actorSystem != nil {
 			//nolint:contextcheck // owned shutdown
 			err := s.actorSystem.Shutdown(shutdownCtx)
@@ -1606,6 +1619,13 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 		s.subLogger(db.Subsystem),
 	)
 	s.vtxoStore = dbStore.NewVTXOStore(s.clk)
+	s.arkChannelStore = dbStore.NewArkChannelStore(s.clk)
+	s.arkChannelRecoveryNeeded, err = channelRecoveryRequired(
+		ctx, s.cfg.Swap, s.arkChannelStore.ListNonTerminal,
+	)
+	if err != nil {
+		return err
+	}
 
 	// Build the activity-log store for the wavewalletrpc subserver.
 	s.activityStore = dbStore.NewActivityStore(s.clk)
@@ -1684,6 +1704,11 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 	waverpc.RegisterMacaroonServiceServer(
 		s.grpcServer, s.rpcServer,
 	)
+	arkchannelrpc.RegisterArkChannelServiceServer(
+		s.grpcServer, &arkChannelRPCServer{
+			server: s,
+		},
+	)
 	if cleanup := registerBtcwalletRPC(s.grpcServer, s); cleanup != nil {
 		defer cleanup()
 	}
@@ -1707,6 +1732,19 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 			defer cleanup()
 		}
 	}
+	// The Ark channel runtime borrows the swap registrar's mailbox
+	// transport. Register this defer after registrar cleanup defers so it
+	// runs first.
+	defer func() {
+		s.arkChannelMu.Lock()
+		s.arkChannelStart = nil
+		s.arkChannelMu.Unlock()
+		s.arkChannelStartupWg.Wait()
+		joinCtx := context.WithoutCancel(ctx)
+		if err := s.stopArkChannelProcess(joinCtx); err != nil {
+			s.log.WarnS(joinCtx, "Ark channel shutdown failed", err)
+		}
+	}()
 	activePermissions, err := registeredRPCPermissions(s.grpcServer)
 	// Preserve the no-auth development mode's support for custom services
 	// without daemon-defined permissions. When authentication is enabled,
@@ -1811,9 +1849,17 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 	)
 	defer stopHeightRepair()
 
+	// A wallet-ready hook can fail after the channel startup supervisor
+	// begins retrying. Cancel even on that exit before joining either.
+	walletCtx, stopWallet := context.WithCancel(ctx)
+	var deferredWg sync.WaitGroup
+	defer func() {
+		stopWallet()
+		deferredWg.Wait()
+	}()
 	if s.isWalletReady() {
 		err := s.startWalletReadyServices(
-			ctx, chainSourceRef, timeoutRef,
+			walletCtx, chainSourceRef, timeoutRef,
 		)
 		if err != nil {
 			return err
@@ -1825,14 +1871,13 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 		// The WaitGroup ensures the goroutine completes (or
 		// is cancelled) before RunWithContext returns and
 		// defers start tearing down resources.
-		var deferredWg sync.WaitGroup
 		deferredWg.Add(1)
 		go func() {
 			defer deferredWg.Done()
 
 			select {
 			case <-s.walletReady:
-			case <-ctx.Done():
+			case <-walletCtx.Done():
 				return
 			}
 
@@ -1847,7 +1892,7 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 			}
 
 			err := s.startWalletReadyServices(
-				ctx, chainSourceRef, timeoutRef,
+				walletCtx, chainSourceRef, timeoutRef,
 			)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -1863,7 +1908,6 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 				return
 			}
 		}()
-		defer deferredWg.Wait()
 
 		s.log.InfoS(ctx, "Wallet not ready, waiting for "+
 			"InitWallet or UnlockWallet RPC",
@@ -1910,6 +1954,21 @@ func (s *Server) startWalletReadyServices(ctx context.Context,
 		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
 	], timeoutRef actor.TellOnlyRef[timeout.Msg]) error {
 
+	if err := s.deriveIdentityKeyEarly(ctx); err != nil {
+		s.markWalletServicesReady(err)
+
+		return fmt.Errorf("derive identity key: %w", err)
+	}
+	if s.arkChannelRecoveryNeeded {
+		if err := s.startOfflineChannelRecovery(
+			ctx, chainSourceRef,
+		); err != nil {
+
+			s.markWalletServicesReady(err)
+
+			return err
+		}
+	}
 	if err := s.connectAndBootstrapMailbox(ctx); err != nil {
 		s.markWalletServicesReady(err)
 
@@ -1938,6 +1997,7 @@ func (s *Server) startWalletReadyServices(ctx context.Context,
 // finishWalletStartup starts local recovery even when host intake is paused.
 // Ordinary daemons preserve authenticated policy/replay before subserver hooks.
 func (s *Server) finishWalletStartup(ctx context.Context) error {
+	s.armArkChannelStartup(ctx)
 	if !s.cfg.HostDrivenIngress {
 		if err := s.finishWalletOnlineStartup(ctx); err != nil {
 			return err
@@ -2866,10 +2926,6 @@ func (s *Server) startWalletDependentActors(ctx context.Context,
 	],
 	timeoutRef actor.TellOnlyRef[timeout.Msg]) error {
 
-	s.expiryAuthenticator = NewBatchExpiryAuthenticator(
-		chainSourceRef, s.cfg.legacyProofScanFloor(),
-	)
-
 	// -------------------------------------------------------
 	// 9. Register the wallet (boarding) actor.
 	// -------------------------------------------------------
@@ -2884,14 +2940,10 @@ func (s *Server) startWalletDependentActors(ctx context.Context,
 	//     the manager ref can be passed directly in the round
 	//     config, avoiding a post-Start mutation.
 	// -------------------------------------------------------
-	s.lazyChainResolver = vtxo.NewLazyChainResolver()
-	vtxoManagerRef, err := s.initVTXOManager(
-		ctx, chainSourceRef, s.lazyChainResolver,
-	)
-	if err != nil {
+	if err := s.ensureLocalVTXOManager(ctx, chainSourceRef); err != nil {
 		return err
 	}
-	s.vtxoMgrRef = fn.Some(vtxoManagerRef)
+	vtxoManagerRef := s.vtxoMgrRef.UnsafeFromSome()
 
 	roundVTXOManager := actor.NewMapInputRef(
 		vtxoManagerRef, mapRoundVTXOManagerMsg,
@@ -2918,10 +2970,12 @@ func (s *Server) startWalletDependentActors(ctx context.Context,
 	// -------------------------------------------------------
 	// 12. Register the unilateral-exit subsystem.
 	// -------------------------------------------------------
-	if err := s.initUnrollSubsystem(
-		ctx, chainSourceRef,
-	); err != nil {
-		return err
+	if s.unrollRegistry == nil {
+		if err := s.initUnrollSubsystem(
+			ctx, chainSourceRef,
+		); err != nil {
+			return err
+		}
 	}
 
 	// -------------------------------------------------------
@@ -4362,11 +4416,6 @@ func (s *Server) connectAndNegotiate(ctx context.Context) (
 //
 //nolint:contextcheck // mailbox runtime owns lifecycle after bootstrap
 func (s *Server) connectAndBootstrapMailbox(ctx context.Context) error {
-	// Derive the identity key from the now-ready wallet.
-	if err := s.deriveIdentityKeyEarly(ctx); err != nil {
-		return fmt.Errorf("derive identity key: %w", err)
-	}
-
 	negotiation, err := s.connectAndNegotiateWithRetry(ctx)
 	if err != nil {
 		return err
@@ -4868,6 +4917,50 @@ func (s *Server) dropCustomForfeitSigningContexts(_ context.Context,
 	s.forfeitSignatures.deleteContexts(outpoints)
 
 	return nil
+}
+
+// ensureLocalVTXOManager starts the wallet inventory once, including when
+// channel protection needs it before the operator becomes reachable.
+func (s *Server) ensureLocalVTXOManager(ctx context.Context,
+	chainSourceRef actor.ActorRef[
+		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
+	]) error {
+
+	if s.vtxoMgrRef.IsSome() {
+		return nil
+	}
+	s.expiryAuthenticator = NewBatchExpiryAuthenticator(
+		chainSourceRef, s.cfg.legacyProofScanFloor(),
+	)
+	s.lazyChainResolver = vtxo.NewLazyChainResolver()
+	ref, err := s.initVTXOManager(ctx, chainSourceRef, s.lazyChainResolver)
+	if err != nil {
+		return err
+	}
+	s.vtxoMgrRef = fn.Some(ref)
+
+	return nil
+}
+
+// startOfflineChannelRecovery restores local signing, chain observation and
+// unroll workers before the first network negotiation can block. Recovery
+// uses durable channel terms; only online operations require a live peer.
+func (s *Server) startOfflineChannelRecovery(ctx context.Context,
+	chainSourceRef actor.ActorRef[
+		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
+	]) error {
+
+	if err := s.ensureLocalVTXOManager(ctx, chainSourceRef); err != nil {
+		return err
+	}
+	if err := s.initUnrollSubsystem(ctx, chainSourceRef); err != nil {
+		return err
+	}
+	if err := s.unrollRegistry.RestoreNonTerminal(ctx); err != nil {
+		return fmt.Errorf("restore offline unroll jobs: %w", err)
+	}
+
+	return s.initLocalChannelController(ctx)
 }
 
 // initVTXOManager creates, registers, and starts the VTXO manager actor.
@@ -5740,198 +5833,24 @@ func (s *Server) lndWalletAccount() string {
 	return s.cfg.Lnd.Account
 }
 
-// lndUnrollWallet composes the LND-backed signing/key-derivation wallet
-// with the boarding backend's ListUnspent to satisfy the
-// UnilateralExitWallet interface needed by the package executor.
-type lndUnrollWallet struct {
-	*lndbackend.ClientWallet
-	boardingBackend *lndbackend.BoardingBackend
+// newLNDUnrollWallet composes lndbackend.UnrollWallet with waved's script
+// accounting hook.
+func (s *Server) newLNDUnrollWallet(
+	clientWallet *lndbackend.ClientWallet,
+	boardingBackend *lndbackend.BoardingBackend) *lndbackend.UnrollWallet {
 
-	// scripts records every destination script this adapter mints, so the
-	// accounting can later recognise an output paying one of them as ours.
-	scripts ownedWalletScriptRegistrar
-}
+	scripts := s.ownedWalletScripts()
 
-var _ txconfirm.FeeInputConfirmer = (*lndUnrollWallet)(nil)
-
-// ListUnspent returns UTXOs from the boarding backend's configured LND wallet
-// account only.
-//
-// The boarding backend's unfiltered enumeration also surfaces imported
-// watch-only script outputs (boarding and exit scripts tracked via
-// ImportTaprootScript). Those are not signable by LND's FinalizePsbt, so
-// offering them as CPFP fee inputs makes the child PSBT unsignable and the
-// fee bump fails with "PSBT is not finalizable". Restricting fee selection
-// to the wallet's own account keeps selection aligned with what the finalize
-// path can actually sign, mirroring the lwwallet and btcwallet adapters.
-func (w *lndUnrollWallet) ListUnspent(ctx context.Context, minConfs,
-	maxConfs int32) ([]*wallet.Utxo, error) {
-
-	return w.boardingBackend.ListUnspentWalletAccount(
-		ctx, minConfs, maxConfs,
-	)
-}
-
-// FeeInputConfirmed verifies the selected LND coin against the active chain.
-func (w *lndUnrollWallet) FeeInputConfirmed(ctx context.Context,
-	outpoint wire.OutPoint) (bool, error) {
-
-	return w.boardingBackend.FeeInputConfirmed(ctx, outpoint)
-}
-
-// NewWalletPkScript returns a fresh wallet-managed taproot pkScript suitable
-// for change and sweep outputs.
-func (w *lndUnrollWallet) NewWalletPkScript(ctx context.Context) ([]byte,
-	error) {
-
-	addr, err := w.boardingBackend.WalletKit().NextAddr(
-		ctx, w.boardingBackend.Account(),
-		walletrpc.AddressType_TAPROOT_PUBKEY, true,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("LND NextAddr: %w", err)
-	}
-
-	pkScript, err := txscript.PayToAddrScript(addr)
-	if err != nil {
-		return nil, fmt.Errorf("pay to addr script: %w", err)
-	}
-
-	recordOwnedWalletScript(ctx, w.scripts, pkScript)
-
-	return pkScript, nil
-}
-
-// FinalizePsbt signs and finalizes a PSBT using LND's WalletKit.
-func (w *lndUnrollWallet) FinalizePsbt(ctx context.Context,
-	packetBytes []byte) (*wire.MsgTx, error) {
-
-	packet, err := psbt.NewFromRawBytes(
-		bytes.NewReader(packetBytes), false,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("parse PSBT: %w", err)
-	}
-
-	_, finalTx, err := w.boardingBackend.WalletKit().FinalizePsbt(
-		ctx, packet, w.boardingBackend.Account(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("LND FinalizePsbt: %w", err)
-	}
-
-	return finalTx, nil
-}
-
-// SignInputs signs and finalizes the inputs whose derivation info lnd can
-// derive, and leaves every other input as it is.
-func (w *lndUnrollWallet) SignInputs(ctx context.Context,
-	packet *psbt.Packet) error {
-
-	signed, err := w.boardingBackend.WalletKit().SignPsbt(ctx, packet)
-	if err != nil {
-		return fmt.Errorf("LND SignPsbt: %w", err)
-	}
-	if err := finalizeSignedInputs(signed); err != nil {
-		return err
-	}
-	*packet = *signed
-
-	return nil
-}
-
-// FundPsbt funds and finalizes a fanout transaction through LND WalletKit.
-func (w *lndUnrollWallet) FundPsbt(ctx context.Context, packetBytes []byte,
-	feeRateSatPerVByte int64, lockID wallet.LockID,
-	lockExpiry time.Duration) (*wire.MsgTx, error) {
-
-	packet, err := psbt.NewFromRawBytes(
-		bytes.NewReader(packetBytes), false,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("parse PSBT: %w", err)
-	}
-	_, err = w.FundTemplate(
-		ctx, packet, chainfee.SatPerKWeight(feeRateSatPerVByte*250),
-		lockID, lockExpiry,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	var buf bytes.Buffer
-	if err := packet.Serialize(&buf); err != nil {
-		return nil, fmt.Errorf("serialize funded PSBT: %w", err)
-	}
-
-	return w.FinalizePsbt(ctx, buf.Bytes())
-}
-
-// FundTemplate adds wallet inputs and change to an outputs-only template
-// without signing it, and leases the inputs under lockID. It returns the
-// change output's index, or -1 when the template needs no change.
-func (w *lndUnrollWallet) FundTemplate(ctx context.Context, packet *psbt.Packet,
-	feeRate chainfee.SatPerKWeight, lockID wallet.LockID,
-	lockExpiry time.Duration) (int32, error) {
-
-	var template bytes.Buffer
-	if err := packet.Serialize(&template); err != nil {
-		return 0, fmt.Errorf("serialize PSBT template: %w", err)
-	}
-	req := &walletrpc.FundPsbtRequest{
-		Template: &walletrpc.FundPsbtRequest_Psbt{
-			Psbt: template.Bytes(),
+	return &lndbackend.UnrollWallet{
+		ClientWallet:    clientWallet,
+		BoardingBackend: boardingBackend,
+		OnWalletScript: func(ctx context.Context, pkScript []byte) {
+			recordOwnedWalletScript(ctx, scripts, pkScript)
 		},
-		Fees: &walletrpc.FundPsbtRequest_SatPerKw{
-			SatPerKw: uint64(feeRate),
-		},
-		Account:  w.boardingBackend.Account(),
-		MinConfs: 1,
-		CoinSelectionStrategy: lnrpc.
-			CoinSelectionStrategy_STRATEGY_LARGEST,
-		CustomLockId:          lockID[:],
-		LockExpirationSeconds: uint64(lockExpiry.Seconds()),
 	}
-
-	// The default account spans all key scopes, so LND needs to be told
-	// which one to take change from, and without an explicit type it
-	// defaults that account's change scope to BIP-0084. Asking for taproot
-	// keeps the change output P2TR, which matters because that output
-	// later becomes a fee input for a v3 CPFP child that needs a
-	// Schnorr-signable one. A custom account lives in exactly one key
-	// scope, which already fixes its change type, and LND rejects the
-	// request outright if a change type is supplied alongside one.
-	if w.boardingBackend.IsDefaultAccount() {
-		req.ChangeType =
-			walletrpc.ChangeAddressType_CHANGE_ADDRESS_TYPE_P2TR
-	}
-
-	funded, changeIndex, _, err := w.boardingBackend.WalletKit().FundPsbt(
-		ctx, req,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("LND FundPsbt: %w", err)
-	}
-	*packet = *funded
-
-	return changeIndex, nil
 }
 
-// LeaseOutput forwards the CPFP fee-input lease to the LND boarding backend,
-// so txconfirm's cross-subsystem UTXO coordination uses the same WalletKit
-// lock that boarding and other subsystems already honor.
-func (w *lndUnrollWallet) LeaseOutput(ctx context.Context, id wallet.LockID,
-	op wire.OutPoint, expiry time.Duration) (time.Time, error) {
-
-	return w.boardingBackend.LeaseOutput(ctx, id, op, expiry)
-}
-
-// ReleaseOutput forwards the unlock to the LND boarding backend.
-func (w *lndUnrollWallet) ReleaseOutput(ctx context.Context, id wallet.LockID,
-	op wire.OutPoint) error {
-
-	return w.boardingBackend.ReleaseOutput(ctx, id, op)
-}
+var _ txconfirm.FeeInputConfirmer = (*lndbackend.UnrollWallet)(nil)
 
 // lwUnrollWallet adapts the lightweight wallet for the
 // UnilateralExitWallet interface needed by the package executor.
@@ -6373,6 +6292,7 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 	s.ueStore = ueStore
 	recoveryStore := dbStore.NewVHTLCRecoveryStore(s.clk)
 	s.vhtlcRecoveryStore = recoveryStore
+	channelStore := s.arkChannelStore
 	preimages := s.vhtlcPreimages
 	vtxoStore := dbStore.NewVTXOStore(s.clk)
 
@@ -6396,12 +6316,9 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 				s.lndWalletAccount(),
 			),
 		)
-		w := &lndUnrollWallet{
-			ClientWallet:    clientWallet,
-			boardingBackend: boardingBackend,
-			scripts:         s.ownedWalletScripts(),
-		}
-		unrollWallet = w
+		unrollWallet = s.newLNDUnrollWallet(
+			clientWallet, boardingBackend,
+		)
 		splitBackend = boardingBackend
 
 	case WalletTypeLwwallet:
@@ -6470,6 +6387,7 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 		ArtifactStore: oorStore,
 	}
 	s.proofAssembler = proofAssembler
+	s.channelFundingProofs = proofAssembler
 	legacyProofScanFloor := s.cfg.legacyProofScanFloor()
 
 	// Adapt the VTXO manager ref into a tell-only exit observer so the
@@ -6510,9 +6428,12 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 		MaxSweepFeeRateSatPerVByte: s.unrollMaxFeeRate(),
 		SweepFeeRateFallbackSatPerVByte: s.
 			unrollSweepFeeRateFallback(),
-		ExitSpendPolicyResolver: unrollpolicy.ExitSpendPolicyResolver{
-			Jobs:     recoveryStore,
-			Preimage: preimages,
+		ExitSpendPolicyResolver: unroll.PolicyResolvers{
+			unrollpolicy.ExitSpendPolicyResolver{
+				Jobs:     recoveryStore,
+				Preimage: preimages,
+			},
+			unrollbridge.Resolver{Channels: channelStore},
 		},
 		AssetClaimer: s.unrollAssetClaimer(chainSourceRef),
 		ArmedExitPolicy: func(ctx context.Context,
@@ -6553,6 +6474,7 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 		return err
 	}
 	s.vhtlcRecovery = recoverySvc
+	s.vhtlcRecoveryTarget = materializer
 
 	err = s.initFraudWatcher(ctx, chainSourceRef)
 	if err != nil {
