@@ -130,8 +130,8 @@ func TestPeerMessageIngressDefersLNDUntilCommit(t *testing.T) {
 	}
 }
 
-// TestPeerMessageIngressParksOrderedLane proves a temporarily unavailable lnd
-// endpoint cannot dead-letter one message and advance to later BOLT traffic.
+// TestPeerMessageIngressParksOrderedLane proves an obsolete open does not
+// block funding, but ChannelReady cannot overtake a retrying FundingSigned.
 func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 	t.Parallel()
 
@@ -150,7 +150,7 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 
 	const failuresBeforeReady = 7
 	attempts := 0
-	handled := make(chan uint16, 2)
+	handled := make(chan lnwire.MessageType, 2)
 	ingress, err := newPeerMessageIngress(
 		PeerMessageIngressConfig{
 			ActorID: "test-peer-ingress-park",
@@ -158,16 +158,18 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 			Handler: func(_ context.Context,
 				message lnwire.Message) error {
 
-				ping, ok := message.(*lnwire.Ping)
-				if !ok {
-					return nil
+				switch message.(type) {
+				case *lnwire.OpenChannel:
+					return errDuplicateFundingOpen
+
+				case *lnwire.FundingSigned:
+					attempts++
+					if attempts <= failuresBeforeReady {
+						return fmt.Errorf(
+							"endpoint unavailable")
+					}
 				}
-				attempts++
-				if attempts <= failuresBeforeReady {
-					return fmt.Errorf("endpoint " +
-						"unavailable")
-				}
-				handled <- ping.NumPongBytes
+				handled <- message.MsgType()
 
 				return nil
 			},
@@ -186,8 +188,20 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 		require.NoError(t, ingress.StopAndWait(ctx))
 	})
 	dispatch := ingress.Dispatcher()
-	for _, pongBytes := range []uint16{11, 12} {
-		payload, err := MarshalPeerMessage(lnwire.NewPing(pongBytes))
+	key := testIntentKey(t).PubKey()
+	id := lnwire.ChannelID{1}
+	for _, message := range []lnwire.Message{
+		&lnwire.OpenChannel{
+			FundingKey: key, RevocationPoint: key,
+			PaymentPoint: key, DelayedPaymentPoint: key,
+			HtlcPoint: key, FirstCommitmentPoint: key,
+		},
+		&lnwire.FundingSigned{
+			ChanID: id,
+		},
+		lnwire.NewChannelReady(id, key),
+	} {
+		payload, err := MarshalPeerMessage(message)
 		require.NoError(t, err)
 		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
 		require.NoError(t, err)
@@ -206,7 +220,9 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	for _, expected := range []uint16{11, 12} {
+	for _, expected := range []lnwire.MessageType{
+		lnwire.MsgFundingSigned, lnwire.MsgChannelReady,
+	} {
 		select {
 		case actual := <-handled:
 			require.Equal(t, expected, actual)
@@ -215,7 +231,7 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 			t.Fatal("parked peer message did not resume")
 		}
 	}
-	require.Equal(t, failuresBeforeReady+2, attempts)
+	require.Equal(t, failuresBeforeReady+1, attempts)
 	deadLetters, err := store.ListDeadLetters(
 		t.Context(),
 		"test-peer-ingress-park", 10,
@@ -367,6 +383,7 @@ func TestPeerMessageLaneNativeFunding(t *testing.T) {
 	for _, message := range []lnwire.Message{
 		&lnwire.OpenChannel{}, &lnwire.AcceptChannel{},
 		&lnwire.FundingCreated{}, &lnwire.FundingSigned{},
+		&lnwire.ChannelReady{}, &lnwire.Warning{}, &lnwire.Error{},
 	} {
 		lane, supported := peerMessageLane("test-peer", message)
 		require.True(t, supported)

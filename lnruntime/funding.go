@@ -14,6 +14,7 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	basewallet "github.com/btcsuite/btcwallet/wallet"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightningnetwork/lnd/actor"
 	"github.com/lightningnetwork/lnd/aliasmgr"
 	"github.com/lightningnetwork/lnd/chanacceptor"
@@ -83,6 +84,20 @@ type FundingFlow struct {
 	PendingChannelID lndfunding.PendingChanID
 	Updates          <-chan *lnrpc.OpenStatusUpdate
 	Errors           <-chan error
+
+	// Only the negotiating worker consumes the one-shot PSBT update or
+	// submits it to lnd. Keep both edges across interrupted RPCs.
+	mu        sync.Mutex
+	packet    *psbt.Packet
+	backing   *arkchannel.Backing
+	submitted bool
+}
+
+// fundingReservation distinguishes a live workflow from a signed backing
+// restored before startup or detached by successful wallet cancellation.
+type fundingReservation struct {
+	flow     *FundingFlow
+	detached wire.OutPoint
 }
 
 // nonOwningWallet lets lnd use an already-running wallet without
@@ -129,10 +144,11 @@ type FundingRuntime struct {
 	mu      sync.Mutex
 	started bool
 	stopped bool
-	// localPendingIDs prevents asynchronous lnd workflow admission from
+	// pendingMu prevents asynchronous lnd workflow admission from
 	// overwriting an existing local reservation. Durable intent ownership
 	// remains authoritative across restart.
-	localPendingIDs map[lndfunding.PendingChanID]struct{}
+	pendingMu       sync.Mutex
+	localPendingIDs map[lndfunding.PendingChanID]fundingReservation
 }
 
 // newFundingRuntime composes lnd's normal funding manager around Wavelength's
@@ -423,21 +439,23 @@ func (f *FundingRuntime) OpenChannel(req FundingOpenRequest) (*FundingFlow,
 	if err != nil {
 		return nil, fmt.Errorf("estimate channel funding fee: %w", err)
 	}
-	f.mu.Lock()
+	updates := make(chan *lnrpc.OpenStatusUpdate, 8)
+	errors := make(chan error, 1)
+	flow := &FundingFlow{
+		PendingChannelID: req.PendingChannelID,
+		Updates:          updates,
+		Errors:           errors,
+	}
+	f.pendingMu.Lock()
 	if _, exists := f.localPendingIDs[req.PendingChannelID]; exists {
-		f.mu.Unlock()
+		f.pendingMu.Unlock()
 
 		return nil, fmt.Errorf("pending channel ID is already " +
 			"negotiating")
 	}
-	if f.localPendingIDs == nil {
-		f.localPendingIDs = make(map[lndfunding.PendingChanID]struct{})
-	}
-	f.localPendingIDs[req.PendingChannelID] = struct{}{}
-	f.mu.Unlock()
+	f.setReservation(req.PendingChannelID, fundingReservation{flow: flow})
+	f.pendingMu.Unlock()
 
-	updates := make(chan *lnrpc.OpenStatusUpdate, 8)
-	errors := make(chan error, 1)
 	assembler := chanfunding.NewPsbtAssembler(
 		req.Capacity, req.BasePSBT, f.netParams, false,
 	)
@@ -462,11 +480,38 @@ func (f *FundingRuntime) OpenChannel(req FundingOpenRequest) (*FundingFlow,
 		Err:              errors,
 	})
 
-	return &FundingFlow{
-		PendingChannelID: req.PendingChannelID,
-		Updates:          updates,
-		Errors:           errors,
-	}, nil
+	return flow, nil
+}
+
+// PendingFundingFlow returns the original opener's live workflow, if any.
+func (f *FundingRuntime) PendingFundingFlow(
+	id lndfunding.PendingChanID) *FundingFlow {
+
+	f.pendingMu.Lock()
+	defer f.pendingMu.Unlock()
+
+	return f.localPendingIDs[id].flow
+}
+
+// setReservation records a live or detached backing with pendingMu held.
+func (f *FundingRuntime) setReservation(id lndfunding.PendingChanID,
+	reservation fundingReservation) {
+
+	if f.localPendingIDs == nil {
+		f.localPendingIDs = make(
+			map[lndfunding.PendingChanID]fundingReservation,
+		)
+	}
+	f.localPendingIDs[id] = reservation
+}
+
+// forgetReservation retires process-local state once durable lnd or Ark
+// evidence owns all further progress for this pending ID.
+func (f *FundingRuntime) forgetReservation(id lndfunding.PendingChanID) {
+	f.pendingMu.Lock()
+	defer f.pendingMu.Unlock()
+
+	delete(f.localPendingIDs, id)
 }
 
 // ExpectedFundingOutput returns the exact output derived by this endpoint's
@@ -529,62 +574,103 @@ func (f *FundingRuntime) RegisterBacking(funding VirtualFunding) error {
 func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
 	channelPoint *wire.OutPoint) error {
 
-	if err := f.cancelBacking(pendingID, channelPoint); err != nil {
-		return err
-	}
-	f.mu.Lock()
-	delete(f.localPendingIDs, pendingID)
-	f.mu.Unlock()
-
-	return nil
-}
-
-// cancelBacking proves native funding was canceled before its process-local
-// admission guard may be released.
-func (f *FundingRuntime) cancelBacking(pendingID lndfunding.PendingChanID,
-	channelPoint *wire.OutPoint) error {
-
 	if channelPoint != nil {
-		channel, err := f.stateDB.FetchChannel(*channelPoint)
-		switch {
-		case err == nil:
-			return f.abandonPendingBacking(channel)
+		done, err := f.cancelStoredBacking(*channelPoint)
+		if err != nil {
+			return err
+		}
+		if done {
+			f.forgetReservation(pendingID)
 
-		case !errors.Is(err, channeldb.ErrChannelNotFound):
-			return fmt.Errorf("find pending lnd channel: %w", err)
+			return nil
 		}
 	}
 
 	cancelErr := f.wallet.CancelFundingIntent(pendingID)
+	if cancelErr != nil && !missingFundingIntent(cancelErr, pendingID) {
+		return fmt.Errorf("cancel lnd funding intent: %w", cancelErr)
+	}
+	if channelPoint == nil {
+		// Before backing installation the intent is the only cleanup
+		// target. It may be gone before FundingCanceled is recorded.
+		f.forgetReservation(pendingID)
+
+		return nil
+	}
 	if cancelErr == nil {
-		if channelPoint == nil {
-			return nil
-		}
+		// Keep the exact point until FundingCanceled is durable: a
+		// lost peer reply must not strand the next cancellation.
+		f.pendingMu.Lock()
+		f.setReservation(pendingID, fundingReservation{
+			detached: *channelPoint,
+		})
+		f.pendingMu.Unlock()
 
 		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
 	}
-	if channelPoint == nil {
-		return fmt.Errorf("cancel lnd funding intent: %w", cancelErr)
-	}
 
 	// CompleteReservation removes the PSBT intent before it persists the
-	// pending channel. Re-read the channel DB to close that race.
-	channel, err := f.stateDB.FetchChannel(*channelPoint)
-	if err == nil {
-		return f.abandonPendingBacking(channel)
-	}
-	if !errors.Is(err, channeldb.ErrChannelNotFound) {
-		return fmt.Errorf("reconcile pending lnd channel: %w", err)
-	}
-	_, err = f.stateDB.FetchClosedChannel(channelPoint)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, channeldb.ErrClosedChannelNotFound) {
-		return fmt.Errorf("find canceled lnd channel: %w", err)
+	// pending channel. Absence alone cannot settle this case.
+	done, err := f.cancelStoredBacking(*channelPoint)
+	if done || err != nil {
+		return err
 	}
 
-	return fmt.Errorf("cancel lnd funding intent: %w", cancelErr)
+	// A detached backing cannot be in the live CompleteReservation gap.
+	// Both channel lookups and the ID-specific wallet check proved absent.
+	f.pendingMu.Lock()
+	reservation, ok := f.localPendingIDs[pendingID]
+	f.pendingMu.Unlock()
+	if ok && reservation.flow == nil &&
+		reservation.detached == *channelPoint {
+		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
+	}
+
+	return fmt.Errorf("reconcile missing funding intent for %v: %w",
+		channelPoint, cancelErr)
+}
+
+// missingFundingIntent requires wallet evidence for this exact ID. A legacy
+// untyped error or a joined cleanup failure is not proof of absence.
+func missingFundingIntent(err error, pendingID lndfunding.PendingChanID) bool {
+	type missingIntent interface {
+		MissingFundingIntent() [32]byte
+	}
+	for ; err != nil; err = errors.Unwrap(err) {
+		if missing, ok := err.(missingIntent); ok {
+			return missing.MissingFundingIntent() == pendingID
+		}
+	}
+
+	return false
+}
+
+// cancelStoredBacking distinguishes a pending channel we can abandon, an
+// already abandoned channel, and a point not yet recorded by lnd.
+func (f *FundingRuntime) cancelStoredBacking(point wire.OutPoint) (bool,
+	error) {
+
+	channel, err := f.stateDB.FetchChannel(point)
+	if err == nil {
+		return true, f.abandonPendingBacking(channel)
+	}
+	if !errors.Is(err, channeldb.ErrChannelNotFound) {
+		return false, fmt.Errorf("find pending lnd channel: %w", err)
+	}
+	closed, err := f.stateDB.FetchClosedChannel(&point)
+	if errors.Is(err, channeldb.ErrClosedChannelNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find canceled lnd channel: %w", err)
+	}
+	if closed.CloseType != channeldb.Abandoned ||
+		closed.ChanPoint != point {
+		return false, fmt.Errorf("no abandoned lnd channel at %v",
+			point)
+	}
+
+	return true, nil
 }
 
 // abandonPendingBacking removes finalized channel state before Ark commits the
@@ -733,6 +819,18 @@ func nativeChannelDBType(initiator bool) chanstate.ChannelType {
 	}
 
 	return channelType
+}
+
+// isNativeChannelType reports whether an explicit wire type is exactly the
+// static-remote-key zero-fee-anchor commitment type.
+func isNativeChannelType(channelType *lnwire.ChannelType) bool {
+	if channelType == nil {
+		return false
+	}
+
+	return (*lnwire.RawFeatureVector)(channelType).Equals(
+		(*lnwire.RawFeatureVector)(nativeChannelType()),
+	)
 }
 
 // rejectInternalFundingPublish makes accidental use of lnd's wallet-funded

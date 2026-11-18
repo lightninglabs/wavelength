@@ -27,7 +27,22 @@ func (f *FundingRuntime) RestoreBacking(terms arkchannel.Terms,
 		return err
 	}
 
-	return f.RegisterBacking(funding)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.started || f.stopped {
+		return fmt.Errorf("must restore backing before funding starts")
+	}
+	if err := f.RegisterBacking(funding); err != nil {
+		return err
+	}
+
+	f.pendingMu.Lock()
+	defer f.pendingMu.Unlock()
+	f.setReservation(terms.PendingChannelID, fundingReservation{
+		detached: backing.ChannelPoint,
+	})
+
+	return nil
 }
 
 // validateFundingCreated prevents a peer from attaching its pending channel
@@ -143,6 +158,8 @@ func (f *FundingRuntime) FundingFinalized(ctx context.Context,
 		return false, fmt.Errorf("signed backing does not fund lnd's " +
 			"negotiated channel script")
 	}
+
+	f.forgetReservation(terms.PendingChannelID)
 
 	return true, nil
 }

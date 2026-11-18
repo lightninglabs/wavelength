@@ -2,6 +2,7 @@ package lnruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -124,7 +125,11 @@ func (b *peerMessageIngressBehavior) Receive(ctx context.Context,
 			fmt.Errorf("decode durable lnd peer message: %w", err),
 		)
 	}
-	if err := b.handler(ctx, message); err != nil {
+	// A repeated open cannot replace the peer's existing reservation.
+	// Consume only that exact rejection; every other error parks the lane.
+	_, open := message.(*lnwire.OpenChannel)
+	err = b.handler(ctx, message)
+	if err != nil && !(open && errors.Is(err, errDuplicateFundingOpen)) {
 		return fn.Err[struct{}](
 			fmt.Errorf("handle durable lnd peer message: %w", err),
 		)
@@ -258,17 +263,14 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 }
 
 // peerMessageLane returns the FIFO boundary for one message the native runtime
-// owns. Funding stays peer-ordered while established channels progress
-// independently.
+// owns. ChannelReady names the permanent ID but must not overtake the
+// FundingSigned that persists it. Established links progress independently.
 func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	switch message := message.(type) {
 	case *lnwire.OpenChannel, *lnwire.AcceptChannel,
 		*lnwire.FundingCreated, *lnwire.FundingSigned,
-		*lnwire.Warning, *lnwire.Error:
+		*lnwire.ChannelReady, *lnwire.Warning, *lnwire.Error:
 		return actorID + ":funding", true
-
-	case *lnwire.ChannelReady:
-		return peerMessageChannelLane(actorID, message.ChanID), true
 
 	case lnwire.LinkUpdater:
 		return peerMessageChannelLane(

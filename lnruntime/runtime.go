@@ -10,6 +10,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	sphinx "github.com/lightningnetwork/lightning-onion"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/channeldb"
@@ -701,6 +702,11 @@ func (r *Runtime) HandleChannelMessage(message lnwire.LinkUpdater,
 	return r.handleChannelMessage(message.TargetChanID(), message, peer)
 }
 
+// errDuplicateFundingOpen rejects a second open without disturbing the
+// reservation or retrying it after the first negotiation completes.
+var errDuplicateFundingOpen = errors.New("pending channel ID is already " +
+	"negotiating")
+
 // HandlePeerMessage routes one authenticated BOLT message to the native lnd
 // subsystem that owns it.
 func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
@@ -733,8 +739,7 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		r.fundingMsgMu.Lock()
 		defer r.fundingMsgMu.Unlock()
 		if r.funding.IsPendingChannel(message.PendingChannelID, peer) {
-			return fmt.Errorf("pending channel ID is already " +
-				"negotiating")
+			return errDuplicateFundingOpen
 		}
 
 		return r.funding.ProcessMessageSync(ctx, message, peer)
@@ -743,8 +748,9 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		if r.funding == nil || !r.funding.IsPendingChannel(
 			message.PendingChannelID, peer,
 		) {
-			return fmt.Errorf("funding channel does not belong " +
-				"to authenticated peer")
+			return r.missingFundingReservation(
+				ctx, peer, message.PendingChannelID,
+			)
 		}
 
 		return r.funding.ProcessMessageSync(ctx, message, peer)
@@ -753,8 +759,9 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		if r.funding == nil || !r.funding.IsPendingChannel(
 			message.PendingChannelID, peer,
 		) {
-			return fmt.Errorf("funding channel does not belong " +
-				"to authenticated peer")
+			return r.missingFundingReservation(
+				ctx, peer, message.PendingChannelID,
+			)
 		}
 		if err := r.funding.validateFundingCreated(
 			message,
@@ -765,13 +772,23 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		return r.funding.ProcessMessageSync(ctx, message, peer)
 
 	case *lnwire.FundingSigned:
+		if r.funding == nil {
+			return fmt.Errorf("lnd funding runtime is disabled")
+		}
+
+		// The peer's pending index can outlive the signed reservation.
+		// A persisted channel proves this handshake already finished.
+		recorded, err := r.fundingRecorded(peer, message.ChanID)
+		if err != nil || recorded {
+			return err
+		}
+
 		// lnd indexes signedReservations globally by ChanID and removes
 		// its entry before looking up the peer's reservation.
 		pendingPeer, ok := peer.(interface {
 			HasPendingChannel(lnwire.ChannelID) bool
 		})
-		if r.funding == nil || !ok ||
-			!pendingPeer.HasPendingChannel(message.ChanID) {
+		if !ok || !pendingPeer.HasPendingChannel(message.ChanID) {
 			return fmt.Errorf("funding channel does not belong " +
 				"to authenticated peer")
 		}
@@ -782,9 +799,16 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		if r.funding == nil {
 			return fmt.Errorf("lnd funding runtime is disabled")
 		}
-		if _, err := r.openChannelByID(
-			peer, message.ChanID,
-		); err != nil {
+		_, err := r.openChannelByID(peer, message.ChanID)
+		if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
+			closed, lookupErr := r.closedPeerChannel(
+				peer, message.ChanID,
+			)
+			if lookupErr != nil || closed {
+				return lookupErr
+			}
+		}
+		if err != nil {
 			return err
 		}
 
@@ -824,6 +848,72 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 	}
 }
 
+// missingFundingReservation distinguishes completed temporary IDs from
+// reservations that have not yet been restored. Absence alone is not proof
+// that a delayed accept_channel or funding_created can be discarded.
+func (r *Runtime) missingFundingReservation(ctx context.Context,
+	peer lnpeer.Peer, id [32]byte) error {
+
+	if r.funding == nil {
+		return fmt.Errorf("lnd funding runtime is disabled")
+	}
+	acceptor, ok := r.funding.acceptor.(*IntentAcceptor)
+	if !ok {
+		return fmt.Errorf("funding reservation unavailable")
+	}
+	record, err := acceptor.intents.FindByPendingChannelID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("find pending funding intent: %w", err)
+	}
+	snapshot := record.Snapshot
+	local, remote, err := r.funding.channelParties(snapshot.Terms)
+	if err != nil {
+		return err
+	}
+	if snapshot.Terms.PendingChannelID != id ||
+		!remote.IsEqual(peer.IdentityKey()) {
+		return fmt.Errorf("funding channel does not belong to " +
+			"authenticated peer")
+	}
+	if snapshot.Phase.IsTerminal() ||
+		(local == arkchannel.PartyClient && snapshot.ClientFinalized) ||
+		(local == arkchannel.PartyHub && snapshot.HubFinalized) {
+		return nil
+	}
+
+	return fmt.Errorf("funding reservation unavailable")
+}
+
+// fundingRecorded checks both durable buckets, including a pending-open
+// channel whose commitment signatures have already been stored.
+func (r *Runtime) fundingRecorded(peer lnpeer.Peer, id lnwire.ChannelID) (bool,
+	error) {
+
+	_, err := r.openChannelByID(peer, id)
+	if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
+		return r.closedPeerChannel(peer, id)
+	}
+
+	return err == nil, err
+}
+
+// closedPeerChannel requires a durable close for this authenticated peer,
+// not just a missing link during startup or reconnection.
+func (r *Runtime) closedPeerChannel(peer lnpeer.Peer, id lnwire.ChannelID) (
+	bool, error) {
+
+	summary, err := r.cfg.DB.ChannelStateDB().FetchClosedChannelForID(id)
+	if errors.Is(err, channeldb.ErrClosedChannelNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find closed lnd channel: %w", err)
+	}
+
+	return summary.RemotePub != nil &&
+		summary.RemotePub.IsEqual(peer.IdentityKey()), nil
+}
+
 // PeerMessageHandler binds authenticated mailbox ingress to one logical lnd
 // peer.
 func (r *Runtime) PeerMessageHandler(peer lnpeer.Peer) PeerEventHandler {
@@ -838,8 +928,15 @@ func (r *Runtime) handlePeerWarningOrError(ctx context.Context,
 	channelID lnwire.ChannelID, message lnwire.Message,
 	peer lnpeer.Peer) error {
 
+	if channelID == lnwire.ConnectionWideID {
+		return nil
+	}
 	if r.funding != nil && r.funding.IsPendingChannel(channelID, peer) {
 		return r.funding.ProcessMessageSync(ctx, message, peer)
+	}
+	closed, err := r.closedPeerChannel(peer, channelID)
+	if err != nil || closed {
+		return err
 	}
 
 	return r.handleChannelMessage(channelID, message, peer)
@@ -999,6 +1096,9 @@ func (r *Runtime) WaitForceCloseResult(ctx context.Context,
 		case <-ctx.Done():
 			return chainhash.Hash{}, ctx.Err()
 
+		case <-r.quit:
+			return chainhash.Hash{}, htlcswitch.ErrLinkShuttingDown
+
 		case <-ticker.C:
 		}
 	}
@@ -1015,6 +1115,9 @@ func (r *Runtime) ResumeForceCloseChannel(channelPoint wire.OutPoint) error {
 	// its channel arbitrator.
 	if r.forceCloseIsActive(channelPoint) {
 		return nil
+	}
+	if r.onchain == nil {
+		return fmt.Errorf("on-chain lifecycle is disabled")
 	}
 
 	stateDB := r.cfg.DB.ChannelStateDB()
