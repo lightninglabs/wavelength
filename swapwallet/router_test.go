@@ -161,6 +161,7 @@ func TestRouterPrepareSendInvoiceReturnsRemoteQuote(t *testing.T) {
 			SwapSettlementType_SWAP_SETTLEMENT_TYPE_LIGHTNING,
 		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
 	}
+	fundInvoiceWallet(rpc, 30_000)
 
 	resp, err := r.PrepareSend(
 		t.Context(), &wavewalletrpc.PrepareSendRequest{
@@ -282,7 +283,7 @@ func TestRouterPrepareSendInvoiceFallsBackWhenQuoteUnavailable(t *testing.T) {
 func TestRouterPrepareSendInvoiceMapsUnknownQuoteRail(t *testing.T) {
 	t.Parallel()
 
-	r, swap, _ := newRouterFixture(t)
+	r, swap, rpc := newRouterFixture(t)
 	invoice, paymentHash := testPreparedInvoice(t, 12_345, "future rail")
 	swap.quotePayResp = &swapclientrpc.QuotePayResponse{
 		PaymentHash:      paymentHash,
@@ -293,6 +294,7 @@ func TestRouterPrepareSendInvoiceMapsUnknownQuoteRail(t *testing.T) {
 			SwapSettlementType_SWAP_SETTLEMENT_TYPE_UNSPECIFIED,
 		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
 	}
+	fundInvoiceWallet(rpc, 30_000)
 
 	resp, err := r.PrepareSend(
 		t.Context(), &wavewalletrpc.PrepareSendRequest{
@@ -331,6 +333,7 @@ func TestRouterPrepareSendInvoiceQuotesInArk(t *testing.T) {
 			SwapSettlementType_SWAP_SETTLEMENT_TYPE_IN_ARK,
 		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
 	}
+	fundInvoiceWallet(rpc, 30_000)
 
 	resp, err := r.PrepareSend(
 		t.Context(), &wavewalletrpc.PrepareSendRequest{
@@ -356,7 +359,7 @@ func TestRouterPrepareSendInvoiceQuotesInArk(t *testing.T) {
 func TestRouterPrepareSendInvoiceWarnsWhenQuoteExceedsMaxFee(t *testing.T) {
 	t.Parallel()
 
-	r, swap, _ := newRouterFixture(t)
+	r, swap, rpc := newRouterFixture(t)
 	invoice, paymentHash := testPreparedInvoice(t, 12_345, "fee cap")
 	swap.quotePayResp = &swapclientrpc.QuotePayResponse{
 		PaymentHash:      paymentHash,
@@ -368,6 +371,7 @@ func TestRouterPrepareSendInvoiceWarnsWhenQuoteExceedsMaxFee(t *testing.T) {
 		ExceedsMaxFee: true,
 		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
 	}
+	fundInvoiceWallet(rpc, 30_000)
 
 	resp, err := r.PrepareSend(
 		t.Context(), &wavewalletrpc.PrepareSendRequest{
@@ -481,6 +485,7 @@ func TestRouterSendInvoiceHandsCreditPayToRegistry(t *testing.T) {
 		},
 		ExpiresAtUnix: time.Now().Add(time.Minute).Unix(),
 	}
+	fundInvoiceWallet(rpc, 30_000)
 
 	prepareResp, err := r.PrepareSend(
 		t.Context(), &wavewalletrpc.PrepareSendRequest{
@@ -1070,7 +1075,7 @@ func TestRouterSendInvoicePreservesStartPayStatusCode(t *testing.T) {
 // TestRouterAmountlessBindsQuoteAndSend verifies prepare and dispatch use the
 // same caller amount, and consuming the intent still forbids duplicate sends.
 func TestRouterAmountlessBindsQuoteAndSend(t *testing.T) {
-	r, swap, _ := newRouterFixture(t)
+	r, swap, rpc := newRouterFixture(t)
 	invoice, hash := testPreparedInvoice(t, -1, "Coffee with Alex")
 	swap.quotePayResp = &swapclientrpc.QuotePayResponse{
 		PaymentHash:      hash,
@@ -1080,6 +1085,7 @@ func TestRouterAmountlessBindsQuoteAndSend(t *testing.T) {
 		SettlementType: swapclientrpc.
 			SwapSettlementType_SWAP_SETTLEMENT_TYPE_LIGHTNING,
 	}
+	fundInvoiceWallet(rpc, 30_000)
 	swap.startPayResp = &swapclientrpc.StartPayResponse{
 		Swap: &swapclientrpc.SwapSummary{
 			PaymentHash: hash,

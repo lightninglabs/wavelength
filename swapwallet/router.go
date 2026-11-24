@@ -176,6 +176,11 @@ func (r *router) prepareInvoice(ctx context.Context, invoice string,
 	if err != nil {
 		return nil, err
 	}
+
+	if err := r.checkInvoiceFunds(ctx, preview); err != nil {
+		return nil, err
+	}
+
 	if quote != nil {
 		// A complete quote replaces the conservative fallback earmark
 		// with the exact amount this plan reserves. No credit quote
@@ -198,6 +203,89 @@ func (r *router) prepareInvoice(ctx context.Context, invoice string,
 	}
 
 	return prepareResponseFromIntent(intent, preview), nil
+}
+
+// checkInvoiceFunds checks the quoted wallet debit before storing an intent.
+// The snapshot reserves no inputs. Dispatch still selects and reserves them.
+func (r *router) checkInvoiceFunds(ctx context.Context,
+	preview prepareSendPreview) error {
+
+	// Local previews have no final quote. Existing credit can also
+	// cover the entire payment without touching the wallet.
+	if !preview.totalOutflowKnown || preview.expectedTotalOutflowSat == 0 {
+		return nil
+	}
+
+	rpc := r.deps.RPCServer
+	if rpc == nil {
+		return ErrSwapBackendUnavailable
+	}
+
+	info, err := rpc.GetInfo(ctx, &waverpc.GetInfoRequest{})
+	if err != nil {
+		return fmt.Errorf("read funding policy: %w", err)
+	}
+
+	// A swap quote can succeed before the daemon has cached the Ark
+	// operator's terms. Never assume a zero change floor in that case.
+	terms := info.GetServerInfo()
+	if terms == nil {
+		return status.Error(
+			codes.Unavailable, "operator terms unavailable, "+
+				"reconnect to check invoice funding",
+		)
+	}
+
+	floor := max(terms.GetDustLimit(), terms.GetMinVtxoAmountSat())
+	if floor > math.MaxInt64 {
+		return status.Error(
+			codes.Internal,
+			"invalid operator minimum change amount",
+		)
+	}
+
+	// Only amounts matter here. Exclude checkpoint data to avoid an
+	// extra artifact lookup per output on every invoice preview.
+	list, err := rpc.ListVTXOs(ctx, &waverpc.ListVTXOsRequest{
+		StatusFilter:           waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+		ExcludeCheckpointPsbts: true,
+	})
+	if err != nil {
+		return fmt.Errorf("list invoice funding inputs: %w", err)
+	}
+
+	coins := make([]btcutil.Amount, 0, len(list.GetVtxos()))
+	var available btcutil.Amount
+	for _, v := range list.GetVtxos() {
+		if !v.IsLiveBitcoin() {
+			continue
+		}
+
+		amount := btcutil.Amount(v.GetAmountSat())
+		coins = append(coins, amount)
+		available += amount
+	}
+
+	// The preview already checked the sum of the top-up and the
+	// payment. Dispatch spends the top-up first and can reuse its change.
+	total := btcutil.Amount(preview.expectedTotalOutflowSat)
+	topup := btcutil.Amount(preview.creditPreview.GetCreditTopupSat())
+	err = coinselect.SelectSequential(
+		coins, btcutil.Amount(floor), topup, total-topup,
+	)
+	switch {
+	case errors.Is(err, coinselect.ErrChangeBelowMin):
+		return fmt.Errorf("%w: cannot meet minimum change of %d sat",
+			ErrInsufficientFunds, floor)
+
+	case errors.Is(err, coinselect.ErrSelectionShortfall),
+		errors.Is(err, coinselect.ErrNoCandidates):
+		return fmt.Errorf("%w: need %d sat, %d sat spendable",
+			ErrInsufficientFunds, int64(total), int64(available))
+
+	default:
+		return err
+	}
 }
 
 // sendInvoiceIntent routes a prepared BOLT-11 invoice. A credit-backed pay

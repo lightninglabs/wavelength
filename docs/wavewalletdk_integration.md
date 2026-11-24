@@ -222,6 +222,15 @@ Send to a Lightning invoice or on-chain address. Sending is a two-step flow:
 `SendIntentID`; `SendPrepared` then dispatches that intent. This lets a UI show
 the fee/rail quote before the user commits.
 
+For a complete invoice quote, `PrepareSend` checks whether the wallet can
+cover the payment, fees and any credit top-up while meeting the minimum
+change requirement. If `errors.Is(err, wavewalletdk.ErrInsufficientFunds)`,
+keep confirmation disabled. No intent was created. For example, a 2,500 sat
+balance can cover a 2,492 sat invoice with an 8 sat fee exactly.
+
+A successful preview reserves no inputs. The balance can change before
+dispatch. A local-only preview has no final quote and skips this check.
+
 ```go
 prepared, err := client.PrepareSend(ctx, wavewalletdk.PrepareSendRequest{
 	Invoice:   bolt11Invoice,

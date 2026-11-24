@@ -25,6 +25,10 @@ const (
 	ReasonAmountExceedsVTXOLimit = "AMOUNT_EXCEEDS_VTXO_LIMIT"
 	ReasonBalanceLimitExceeded   = "BALANCE_LIMIT_EXCEEDED"
 
+	// ReasonInsufficientFunds means the wallet cannot fund the quoted
+	// payment and fees while meeting the minimum change requirement.
+	ReasonInsufficientFunds = "INSUFFICIENT_FUNDS"
+
 	// ReasonCreditReceiveUnavailable tags a sub-dust receive that was
 	// routed to the operator's credit subsystem but which the swap server
 	// did not complete (it timed out or errored). It is distinct from

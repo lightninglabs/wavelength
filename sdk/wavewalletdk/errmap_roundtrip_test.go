@@ -65,6 +65,11 @@ var reasonContract = []struct {
 		codes.FailedPrecondition,
 	},
 	{
+		wavewalletrpc.ReasonInsufficientFunds,
+		swapwallet.ErrInsufficientFunds, ErrInsufficientFunds,
+		codes.FailedPrecondition,
+	},
+	{
 		wavewalletrpc.ReasonCreditReceiveUnavailable,
 		swapwallet.ErrCreditReceiveUnavailable, ErrCreditReceiveUnavailable,
 		codes.Unavailable,
