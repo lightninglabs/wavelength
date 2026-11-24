@@ -71,7 +71,7 @@ func (s *KeyRingSchnorrSigner) SignSchnorrMessage(ctx context.Context, _ []byte,
 	}
 
 	sig, err := s.keyRing.SignMessageSchnorr(
-		s.keyDesc.KeyLocator, message, false, nil, tag,
+		s.keyDesc.KeyLocator, message, false, nil, nil, tag,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("sign tagged message: %w", err)

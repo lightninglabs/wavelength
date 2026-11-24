@@ -1,0 +1,77 @@
+package waved
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/btcsuite/btcd/address/v2"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcwallet/rpc/walletrpc"
+	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/btcsuite/btcwallet/walletdb"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// TestBtcwalletImportPrivateKey checks that even on an already unlocked
+// wallet, the RPC needs the correct passphrase and imports a spendable
+// key, rather than registering just the public key for tracking.
+func TestBtcwalletImportPrivateKey(t *testing.T) {
+	t.Parallel()
+
+	p, pass := newNativeWalletRPC(t)
+	w, err := p.nativeWallet()
+	require.NoError(t, err)
+
+	for _, compressed := range []bool{false, true} {
+		key, err := btcec.NewPrivateKey()
+		require.NoError(t, err)
+		wif, err := btcutil.NewWIF(key, w.ChainParams, compressed)
+		require.NoError(t, err)
+
+		req := &walletrpc.ImportPrivateKeyRequest{
+			Account:       waddrmgr.ImportedAddrAccount,
+			PrivateKeyWif: wif.String(),
+			Passphrase:    []byte("not the wallet password"),
+			Rescan:        compressed,
+		}
+		_, err = p.ImportPrivateKey(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		req.Passphrase = bytes.Clone(pass)
+		_, err = p.ImportPrivateKey(t.Context(), req)
+		require.NoError(t, err)
+
+		pk, err := address.NewAddressPubKey(
+			wif.SerializePubKey(), w.ChainParams,
+		)
+		require.NoError(t, err)
+		addr := pk.AddressPubKeyHash()
+		err = walletdb.View(
+			w.Database(),
+			func(tx walletdb.ReadTx) error {
+				ns := tx.ReadBucket(waddrmgr.NamespaceKey)
+				a, err := w.AddressStore().Address(ns, addr)
+				if err != nil {
+					return err
+				}
+
+				pub, ok := a.(waddrmgr.ManagedPubKeyAddress)
+				require.True(t, ok)
+				require.True(t, pub.Imported())
+				priv, err := pub.PrivKey()
+				if err != nil {
+					return err
+				}
+				require.Equal(
+					t, key.Serialize(), priv.Serialize(),
+				)
+
+				return nil
+			},
+		)
+		require.NoError(t, err)
+	}
+}

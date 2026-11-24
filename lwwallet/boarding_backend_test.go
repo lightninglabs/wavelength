@@ -1,9 +1,6 @@
 package lwwallet
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -27,39 +24,7 @@ func TestBoardingBackendDuplicateImportRestoresTracking(t *testing.T) {
 		seed[i] = byte(i + 1)
 	}
 
-	tipHash := chaincfg.RegressionNetParams.GenesisHash.String()
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/blocks/tip/height":
-			_, err := w.Write([]byte("0"))
-			require.NoError(t, err)
-
-		case "/block-height/0":
-			_, err := w.Write([]byte(tipHash))
-			require.NoError(t, err)
-
-		case "/block/" + tipHash:
-			err := json.NewEncoder(w).Encode(esploraBlock{
-				ID:        tipHash,
-				Height:    0,
-				Timestamp: 1,
-			})
-			require.NoError(t, err)
-
-		default:
-			// Start-block discovery probes the wallet's
-			// scripts; a genesis-only chain has seen none.
-			if isScriptStatsPath(r.URL.Path) {
-				_, _ = w.Write([]byte(emptyScriptStats))
-
-				return
-			}
-
-			http.NotFound(w, r)
-		}
-	}
-	esplora := httptest.NewServer(http.HandlerFunc(handler))
-	defer esplora.Close()
+	esplora := newTestEsplora(t)
 
 	w, err := New(Config{
 		Seed:           seed[:],

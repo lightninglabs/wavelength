@@ -4,6 +4,7 @@ package btcwbackend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -46,6 +47,10 @@ type NeutrinoServiceOption func(*NeutrinoService)
 type NeutrinoService struct {
 	// cs is the running neutrino chain service.
 	cs *neutrino.ChainService
+
+	// startErr marks a failed service as unusable. Neutrino considers
+	// a second Start successful even if the first import failed.
+	startErr error
 
 	// db is the walletdb backing neutrino's header and filter state.
 	db walletdb.DB
@@ -220,8 +225,13 @@ func neutrinoHeadersImportValidationFlags() blockchain.BehaviorFlags {
 }
 
 // Start begins the neutrino chain service, connecting to peers and
-// syncing headers and compact block filters.
+// syncing headers and compact block filters. Failure closes the service
+// so another attempt can open the same data directory.
 func (n *NeutrinoService) Start(ctx context.Context) error {
+	if n.startErr != nil {
+		return n.startErr
+	}
+
 	n.log.InfoS(ctx, "Starting neutrino chain service")
 
 	if n.wireGlobalLoggers {
@@ -234,7 +244,14 @@ func (n *NeutrinoService) Start(ctx context.Context) error {
 	}
 
 	if err := n.cs.Start(ctx); err != nil {
-		return fmt.Errorf("start neutrino: %w", err)
+		// Header import runs before the UTXO scanner starts. Calling
+		// ChainService.Stop here would wait forever for that scanner.
+		// Release the Bolt lock we own so the daemon can retry.
+		n.startErr = errors.Join(
+			fmt.Errorf("start neutrino: %w", err), n.db.Close(),
+		)
+
+		return n.startErr
 	}
 
 	n.log.InfoS(ctx, "Neutrino chain service started")
@@ -245,6 +262,10 @@ func (n *NeutrinoService) Start(ctx context.Context) error {
 // Stop shuts down the neutrino chain service and closes the
 // backing database.
 func (n *NeutrinoService) Stop() error {
+	if n.startErr != nil {
+		return nil //nolint:nilerr // Start already released the DB.
+	}
+
 	ctx := context.Background()
 	n.log.InfoS(ctx, "Stopping neutrino chain service")
 

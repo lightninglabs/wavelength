@@ -9,11 +9,11 @@ import (
 
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btclog/v2"
+	"github.com/btcsuite/btcwallet/wallet"
 	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/lightningnetwork/lnd/blockcache"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lnwallet"
-	"github.com/lightningnetwork/lnd/lnwallet/btcwallet"
 )
 
 // Wallet is a lightweight in-process Bitcoin wallet backed by LND's
@@ -169,34 +169,23 @@ func New(cfg Config) (*Wallet, error) {
 		return nil, fmt.Errorf("create chain backend: %w", err)
 	}
 
-	coinType := walletcore.CoinTypeForNet(cfg.ChainParams)
-	blockCache := blockcache.NewBlockCache(
-		walletcore.DefaultBlockCacheSize,
-	)
-
-	loaderOptions, loaderCleanup, err := newWalletLoaderOptions(cfg)
+	db, err := openWalletDB(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("create wallet loader options: %w", err)
+		return nil, fmt.Errorf("open wallet database: %w", err)
 	}
 
-	btcw, err := btcwallet.New(btcwallet.Config{
-		PrivatePass:    cfg.WalletPassword,
-		PublicPass:     walletcore.PublicWalletPassphrase,
-		HdSeed:         cfg.Seed,
+	core, err := walletcore.Open(walletcore.Config{
+		WalletPassword: cfg.WalletPassword,
+		Seed:           cfg.Seed,
 		Birthday:       cfg.Birthday,
-		ChainSource:    chainSvc,
-		NetParams:      cfg.ChainParams,
-		CoinType:       coinType,
+		ChainParams:    cfg.ChainParams,
 		RecoveryWindow: cfg.RecoveryWindow,
-		LoaderOptions:  loaderOptions,
-	}, blockCache)
+		SyncMethod:     wallet.SyncMethodFullBlocks,
+		Log:            cfg.Log,
+	}, db, chainSvc, blockcache.NewBlockCache(
+		walletcore.DefaultBlockCacheSize,
+	))
 	if err != nil {
-		// On failure the wallet never adopted the loader's
-		// database handle, so release it here (a no-op for the
-		// BoltDB backend, which btcwallet's loader opens and
-		// closes itself, and a handle close for the SQL ones).
-		loaderCleanup()
-
 		return nil, fmt.Errorf("create btcwallet: %w", err)
 	}
 
@@ -209,9 +198,7 @@ func New(cfg Config) (*Wallet, error) {
 	// file restores to an empty directory. The wallet itself is
 	// durable either way, so a failed checkpoint is not fatal.
 	if cfg.Seed != nil {
-		err := checkpointWalletDB(
-			context.Background(), btcw.InternalWallet().Database(),
-		)
+		err := checkpointWalletDB(context.Background(), db)
 		if err != nil {
 			walletLog.WarnS(
 				context.Background(),
@@ -221,35 +208,22 @@ func New(cfg Config) (*Wallet, error) {
 		}
 	}
 
-	// Create the keyring from btcwallet's internal wallet. This
-	// provides HD key derivation using the same m/1017'/coinType'
-	// scope as LND.
-	keyRing := keychain.NewBtcWalletKeyRing(
-		btcw.InternalWallet(), coinType,
-	)
-
-	boardingBackend := NewBoardingBackendAdapter(
-		btcw, esplora, cfg.ChainParams, coinType, walletLog,
-	)
-
 	walletLog.InfoS(context.Background(), "Lightweight wallet created",
 		slog.String("db_dir", cfg.DBDir),
-		slog.Uint64("coin_type", uint64(coinType)),
+		slog.Uint64(
+			"coin_type",
+			uint64(
+				walletcore.CoinTypeForNet(cfg.ChainParams),
+			),
+		),
 	)
 
 	return &Wallet{
-		Wallet: walletcore.Wallet{
-			Signer:      btcw,
-			BtcWallet:   btcw,
-			KeyRing:     keyRing,
-			ChainParams: cfg.ChainParams,
-			WalletLog:   cfg.Log,
-		},
+		Wallet:            core,
 		tipPoller:         tipPoller,
 		chainSvc:          chainSvc,
 		esplora:           esplora,
 		chainBackend:      chainBackend,
-		boardingBackend:   boardingBackend,
 		recoveryWindow:    cfg.RecoveryWindow,
 		maxDiscoveryIndex: defaultMaxDiscoveryIndex,
 		stampAttempts:     defaultStampAttempts,
@@ -261,48 +235,22 @@ func New(cfg Config) (*Wallet, error) {
 // the TipPoller must be running before either chainSvc or
 // chainBackend subscribes, since both rely on TipPoller.BestBlock()
 // to seed their initial tip without issuing fresh Esplora calls.
-// btcwallet's Start in turn drives chainSvc.Start through its
-// chain.Interface contract, so chainSvc inherits the live tip the
-// poller already established.
 func (w *Wallet) Start() error {
 	ctx := context.Background()
 
-	// Each successful sub-system Start arms a rollback closure;
-	// on the happy path we clear the slice at the end and the
-	// deferred unwind is a no-op. On any error return below the
-	// already-started subsystems are torn down in reverse order
-	// so a bad passphrase / locked DB / unreachable Esplora does
-	// not leak a polling goroutine for the lifetime of the
-	// process.
-	var rollback []func()
+	// Release the exclusive database lock on any failed start, including
+	// failed discovery and rejected passwords.
+	started := false
 	defer func() {
-		for i := len(rollback) - 1; i >= 0; i-- {
-			rollback[i]()
+		if !started {
+			w.stopWallet(ctx)
+			w.tipPoller.Stop()
 		}
 	}()
 
-	// New opened the wallet database, so a failed start must close
-	// it again or a retried unlock deadlocks on the database's
-	// exclusive lock (the BoltDB flock, the SQLite write lock, or
-	// EXCLUSIVE OPFS locking in browser builds). This matters in
-	// particular for a wrong
-	// wallet passphrase, which surfaces from BtcWallet.Start below.
-	// Appended first so the reverse-order unwind runs it last, after
-	// the subsystems armed below have been rolled back.
-	rollback = append(rollback, func() {
-		err := w.BtcWallet.InternalWallet().Database().Close()
-		if err != nil {
-			w.Logger(ctx).WarnS(ctx, "Failed to close btcwallet DB",
-				err,
-			)
-		}
-	})
-
-	// Spin up the shared tip poller before any consumer subscribes.
 	if err := w.tipPoller.Start(); err != nil {
 		return fmt.Errorf("start tip poller: %w", err)
 	}
-	rollback = append(rollback, w.tipPoller.Stop)
 
 	// Resolve where this wallet should start scanning from before
 	// btcwallet gets a chance to answer that question itself. Left to
@@ -315,17 +263,13 @@ func (w *Wallet) Start() error {
 		return err
 	}
 
-	// btcWallet.Start() unlocks the wallet, creates key scopes,
-	// starts the chain service (which subscribes to the tip
-	// poller), and begins wallet synchronization.
-	if err := w.BtcWallet.Start(); err != nil {
+	if err := w.StartWallet(ctx); err != nil {
 		return fmt.Errorf("start btcwallet: %w", err)
 	}
-	rollback = append(rollback, func() {
-		w.chainSvc.Stop()
-		_ = w.BtcWallet.Stop()
-		w.chainSvc.WaitForShutdown()
-	})
+	w.boardingBackend = NewBoardingBackendAdapter(
+		w.BtcWallet, w.esplora, w.ChainParams,
+		walletcore.CoinTypeForNet(w.ChainParams), w.Logger(ctx),
+	)
 
 	// Start the chainsource ChainBackend used by the actor system.
 	// It also subscribes to the wallet's TipPoller; it does not
@@ -337,35 +281,24 @@ func (w *Wallet) Start() error {
 
 	w.Logger(ctx).InfoS(ctx, "Lightweight wallet started")
 
-	// All subsystems started cleanly — clear the rollback slice
-	// so the deferred unwind is a no-op.
-	rollback = nil
+	started = true
 
 	return nil
 }
 
-// Stop shuts down the wallet, chain service, chain backend, and shared tip
-// poller. The chain service is signaled first so its lifecycle context cancels
-// any Esplora request made by btcwallet's recovery goroutine. Btcwallet can
-// then finish that recovery and drain its own goroutines before the shared tip
-// poller stops.
+// stopWallet cancels any in-flight Esplora requests before waiting for
+// btcwallet's recovery goroutine to release its database.
+func (w *Wallet) stopWallet(ctx context.Context) {
+	w.chainSvc.cancelRequests()
+	if err := w.StopWallet(); err != nil {
+		w.Logger(ctx).WarnS(ctx, "Failed to stop wallet", err)
+	}
+}
+
+// Stop joins wallet and chain consumers before stopping the shared poller.
 func (w *Wallet) Stop() {
 	ctx := context.Background()
-
-	w.Logger(ctx).InfoS(ctx, "Stopping lightweight wallet")
-
-	// btcwallet waits for an active recovery before it stops its chain
-	// client. Cancel the chain-service context first so a recovery blocked
-	// in an Esplora request can observe shutdown and return.
-	w.chainSvc.Stop()
-	_ = w.BtcWallet.Stop()
-	if err := w.BtcWallet.InternalWallet().Database().Close(); err != nil {
-		w.Logger(ctx).WarnS(ctx, "Failed to close btcwallet DB", err)
-	}
-
-	// Stop is idempotent, so btcwallet's own chain-client shutdown and the
-	// explicit signal above safely converge before this wait.
-	w.chainSvc.WaitForShutdown()
+	w.stopWallet(ctx)
 	_ = w.chainBackend.Stop()
 	w.tipPoller.Stop()
 
@@ -419,7 +352,7 @@ func (w *Wallet) WaitForSync(ctx context.Context) error {
 	tipHeight, _, _ := w.tipPoller.BestBlock()
 
 	for {
-		syncedTo := w.BtcWallet.InternalWallet().SyncedTo()
+		syncedTo := w.AddressStore().SyncedTo()
 		if syncedTo.Height >= tipHeight {
 			return nil
 		}
