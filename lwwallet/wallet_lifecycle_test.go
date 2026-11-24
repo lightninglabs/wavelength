@@ -1,6 +1,7 @@
 package lwwallet
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btclog/v2"
+	"github.com/btcsuite/btcwallet/wallet"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/require"
@@ -21,6 +23,7 @@ func newTestEsplora(t *testing.T) *httptest.Server {
 	t.Helper()
 
 	tipHash := chaincfg.RegressionNetParams.GenesisHash.String()
+	genesis := chaincfg.RegressionNetParams.GenesisBlock
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/blocks/tip/height":
@@ -35,8 +38,14 @@ func newTestEsplora(t *testing.T) *httptest.Server {
 			err := json.NewEncoder(w).Encode(esploraBlock{
 				ID:        tipHash,
 				Height:    0,
-				Timestamp: 1,
+				Timestamp: genesis.Header.Timestamp.Unix(),
 			})
+			require.NoError(t, err)
+
+		case "/block/" + tipHash + "/header":
+			// A genesis-only wallet has no later checkpoint to
+			// stamp, so Manager locates the birthday by header.
+			err := genesis.Header.Serialize(hex.NewEncoder(w))
 			require.NoError(t, err)
 
 		default:
@@ -207,7 +216,7 @@ func testWalletWrongPasswordRetry(t *testing.T, backend string) {
 	w, err = New(walletConfig(nil, []byte("wrong-password")))
 	require.NoError(t, err)
 	err = w.Start()
-	require.ErrorContains(t, err, "invalid passphrase")
+	require.ErrorIs(t, err, wallet.ErrInvalidPassphrase)
 
 	// The failed Start must have unwound cleanly: retrying with the
 	// correct password would block on the database's file lock if the

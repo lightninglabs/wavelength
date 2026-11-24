@@ -54,6 +54,26 @@ type indexEsplora struct {
 func newIndexEsplora(t *testing.T, tipHeight int32) *indexEsplora {
 	t.Helper()
 
+	return newIndexServer(t, tipHeight, nil)
+}
+
+// newSyncIndexEsplora backs the index with linked headers and block bodies
+// when a test starts the managed syncer. Discovery-only tests need just the
+// sparse index, even for chains hundreds of thousands of blocks long.
+func newSyncIndexEsplora(t *testing.T, tipHeight int32) *indexEsplora {
+	t.Helper()
+
+	blocks := newRawBlockStubChain(tipHeight)
+
+	return newIndexServer(t, tipHeight, blocks.handler(t))
+}
+
+// newIndexServer serves script history and the requested chain fixture.
+func newIndexServer(t *testing.T, tipHeight int32,
+	blocks http.HandlerFunc) *indexEsplora {
+
+	t.Helper()
+
 	e := &indexEsplora{
 		t:           t,
 		tipHeight:   tipHeight,
@@ -61,7 +81,14 @@ func newIndexEsplora(t *testing.T, tipHeight int32) *indexEsplora {
 		counts:      make(map[string]int),
 	}
 
-	e.Server = httptest.NewServer(http.HandlerFunc(e.serve))
+	if blocks == nil {
+		blocks = e.serve
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/scripthash/", e.serve)
+	mux.HandleFunc("/", blocks)
+	e.Server = httptest.NewServer(mux)
 	t.Cleanup(e.Server.Close)
 
 	return e
@@ -285,7 +312,7 @@ func newIndexTestWallet(t *testing.T, esplora *indexEsplora,
 	t.Cleanup(w.tipPoller.Stop)
 
 	t.Cleanup(func() {
-		err := w.BtcWallet.InternalWallet().Database().Close()
+		err := w.StopWallet()
 		require.NoError(t, err)
 	})
 
@@ -297,17 +324,15 @@ func newIndexTestWallet(t *testing.T, esplora *indexEsplora,
 func readStamp(t *testing.T, w *Wallet) (waddrmgr.BlockStamp, bool) {
 	t.Helper()
 
-	btcw := w.BtcWallet.InternalWallet()
-
 	var (
 		block    waddrmgr.BlockStamp
 		verified bool
 	)
-	err := walletdb.View(btcw.Database(), func(tx walletdb.ReadTx) error {
+	err := walletdb.View(w.Database(), func(tx walletdb.ReadTx) error {
 		ns := tx.ReadBucket(waddrmgrNamespaceKey)
 
 		var err error
-		block, verified, err = btcw.AddrManager().BirthdayBlock(ns)
+		block, verified, err = w.AddressStore().BirthdayBlock(ns)
 
 		return err
 	})
@@ -338,7 +363,7 @@ func TestStampStartBlockFreshWallet(t *testing.T) {
 	)
 
 	require.Equal(
-		t, block, w.BtcWallet.InternalWallet().SyncedTo(),
+		t, block, w.AddressStore().SyncedTo(),
 		"synced-to must match the stamped birthday block",
 	)
 
@@ -538,14 +563,14 @@ func TestDiscoveryCoversWalletAddresses(t *testing.T) {
 
 	const gapLimit = 20
 
-	esplora := newIndexEsplora(t, 1_000)
+	esplora := newSyncIndexEsplora(t, 1_000)
 	w := newIndexTestWallet(t, esplora, gapLimit)
 
 	// Gather the probe set BEFORE starting btcwallet, because that is
 	// when discovery runs in production. Enumerating scopes after Start
 	// would include any scope Start itself registers, which is exactly
 	// the drift this test exists to catch.
-	mgr := w.BtcWallet.InternalWallet().AddrManager()
+	mgr := w.AddressStore()
 
 	var probed [][]byte
 	for _, scoped := range mgr.ActiveScopedKeyManagers() {
@@ -565,8 +590,7 @@ func TestDiscoveryCoversWalletAddresses(t *testing.T) {
 		t.Logf("discovery walks scope %v", scoped.Scope())
 	}
 
-	require.NoError(t, w.BtcWallet.Start())
-	t.Cleanup(func() { _ = w.BtcWallet.Stop() })
+	require.NoError(t, w.StartWallet(t.Context()))
 
 	addr, err := w.NewAddress(t.Context())
 	require.NoError(t, err)
@@ -690,12 +714,10 @@ func TestStampStartBlockRefusesTruncatedWalk(t *testing.T) {
 func requireUnstamped(t *testing.T, w *Wallet) {
 	t.Helper()
 
-	btcw := w.BtcWallet.InternalWallet()
-
 	var readErr error
-	err := walletdb.View(btcw.Database(), func(tx walletdb.ReadTx) error {
+	err := walletdb.View(w.Database(), func(tx walletdb.ReadTx) error {
 		ns := tx.ReadBucket(waddrmgrNamespaceKey)
-		_, _, readErr = btcw.AddrManager().BirthdayBlock(ns)
+		_, _, readErr = w.AddressStore().BirthdayBlock(ns)
 
 		return nil
 	})
@@ -804,7 +826,7 @@ func TestStartFailsAndRestampsOnIndexFailure(t *testing.T) {
 
 	const tip = 1_000
 
-	esplora := newIndexEsplora(t, tip)
+	esplora := newSyncIndexEsplora(t, tip)
 	dbDir := t.TempDir()
 
 	var seed [32]byte

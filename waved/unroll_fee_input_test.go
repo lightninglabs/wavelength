@@ -2,6 +2,8 @@ package waved
 
 import (
 	"bytes"
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -15,7 +17,6 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
-	btcwalletbase "github.com/btcsuite/btcwallet/wallet"
 	"github.com/btcsuite/btcwallet/walletdb"
 	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/lightninglabs/wavelength/lwwallet"
@@ -103,8 +104,18 @@ func TestLwUnrollWalletListUnspentExcludesImported(t *testing.T) {
 	)
 }
 
-// newFundedLwWallet builds and starts a real lwwallet backed by a mock
-// Esplora server pinned at the regtest genesis block.
+// fundedWalletBlock gives credits a positive height. btcwallet reserves
+// height zero for unconfirmed outputs when applying confirmation filters.
+func fundedWalletBlock() *wire.MsgBlock {
+	block := chaincfg.RegressionNetParams.GenesisBlock.Copy()
+	block.Header.PrevBlock = *chaincfg.RegressionNetParams.GenesisHash
+	block.Header.Timestamp = block.Header.Timestamp.Add(10 * time.Minute)
+
+	return block
+}
+
+// newFundedLwWallet starts a real lwwallet and waits for it to synchronize
+// with the one-block Esplora fixture before recording confirmed credits.
 func newFundedLwWallet(t *testing.T) *lwwallet.Wallet {
 	t.Helper()
 
@@ -113,28 +124,52 @@ func newFundedLwWallet(t *testing.T) *lwwallet.Wallet {
 		seed[i] = byte(i + 1)
 	}
 
-	tipHash := chaincfg.RegressionNetParams.GenesisHash.String()
+	genesis := chaincfg.RegressionNetParams.GenesisBlock
+	genesisHash := genesis.BlockHash().String()
+	tip := fundedWalletBlock()
+	tipHash := tip.BlockHash().String()
 	handler := func(rw http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/blocks/tip/height":
-			_, err := rw.Write([]byte("0"))
+			_, err := rw.Write([]byte("1"))
 			require.NoError(t, err)
 
 		case "/block-height/0":
+			_, err := rw.Write([]byte(genesisHash))
+			require.NoError(t, err)
+
+		case "/block-height/1":
 			_, err := rw.Write([]byte(tipHash))
 			require.NoError(t, err)
 
-		case "/block/" + tipHash:
+		case "/block/" + genesisHash + "/header",
+			"/block/" + tipHash + "/header":
+
+			block := tip
+			if r.URL.Path == "/block/"+genesisHash+"/header" {
+				block = genesis
+			}
+			err := block.Header.Serialize(hex.NewEncoder(rw))
+			require.NoError(t, err)
+
+		case "/block/" + tipHash + "/raw":
+			require.NoError(t, tip.Serialize(rw))
+
+		case "/block/" + genesisHash, "/block/" + tipHash:
+			block, height := tip, 1
+			if r.URL.Path == "/block/"+genesisHash {
+				block, height = genesis, 0
+			}
 			err := json.NewEncoder(rw).Encode(map[string]any{
-				"id":        tipHash,
-				"height":    0,
-				"timestamp": 1,
+				"id":        block.BlockHash().String(),
+				"height":    height,
+				"timestamp": block.Header.Timestamp.Unix(),
 			})
 			require.NoError(t, err)
 
 		default:
 			// Start-block discovery probes the wallet's
-			// scripts; a genesis-only chain has seen none.
+			// scripts; neither block has seen any.
 			if isScriptStatsPath(r.URL.Path) {
 				_, _ = rw.Write([]byte(emptyScriptStats))
 
@@ -161,13 +196,17 @@ func newFundedLwWallet(t *testing.T) *lwwallet.Wallet {
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, w.BtcWallet.InternalWallet().WaitForSync(ctx))
+
 	return w
 }
 
 // fundConfirmedUTXO records a confirmed credit for the given pkScript directly
 // in btcwallet's transaction store and returns its outpoint. This mirrors
 // btcwallet's own addUtxo test helper: it inserts a transaction paying the
-// script and marks its sole output as a credit at the genesis block.
+// script and marks its sole output as a credit at the synced tip.
 func fundConfirmedUTXO(t *testing.T, w *lwwallet.Wallet,
 	pkScript []byte) wire.OutPoint {
 
@@ -183,37 +222,37 @@ func fundConfirmedUTXO(t *testing.T, w *lwwallet.Wallet,
 		},
 	}
 
-	internal, ok := w.BtcWallet.InternalWallet().(*btcwalletbase.Wallet)
-	require.True(t, ok, "unexpected internal wallet type")
-
 	var buf bytes.Buffer
 	require.NoError(t, tx.Serialize(&buf))
 	rec, err := wtxmgr.NewTxRecord(buf.Bytes(), time.Now())
 	require.NoError(t, err)
 
+	tip := fundedWalletBlock()
 	block := &wtxmgr.BlockMeta{
 		Block: wtxmgr.Block{
-			Hash:   *chaincfg.RegressionNetParams.GenesisHash,
-			Height: 0,
+			Hash:   tip.BlockHash(),
+			Height: 1,
 		},
-		Time: time.Unix(1, 0),
+		Time: tip.Header.Timestamp,
 	}
 
 	require.NoError(
 		t,
 		walletdb.Update(
-			internal.Database(),
+			w.Database(),
 			func(dbtx walletdb.ReadWriteTx) error {
 				ns := dbtx.ReadWriteBucket([]byte("wtxmgr"))
-				if err := internal.TxStore.InsertTx(
+				store, err := wtxmgr.Open(ns, w.ChainParams)
+				if err != nil {
+					return err
+				}
+				if err := store.InsertTx(
 					ns, rec, block,
 				); err != nil {
 					return err
 				}
 
-				return internal.TxStore.AddCredit(
-					ns, rec, block, 0, false,
-				)
+				return store.AddCredit(ns, rec, block, 0, false)
 			},
 		),
 	)

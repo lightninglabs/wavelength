@@ -29,6 +29,9 @@ import (
 // Embedding Wallet (together with DeriveNextKey) makes the outer
 // type satisfy round.ClientWallet.
 type Wallet struct {
+	// storage owns the database before and after the wallet starts.
+	storage *walletStorage
+
 	// Signer is the input.Signer implementation backed by
 	// btcwallet. This supports Schnorr signing, taproot
 	// key/script-path signing, and MuSig2 sessions.
@@ -122,14 +125,6 @@ var _ proofkeys.Backend = (*Wallet)(nil)
 // fund an exit or sweep with.
 func (w *Wallet) Balance(ctx context.Context) (btcutil.Amount, btcutil.Amount,
 	error) {
-
-	syncedTo := w.BtcWallet.InternalWallet().SyncedTo()
-	chainSynced := w.BtcWallet.InternalWallet().ChainSynced()
-	w.Logger(ctx).DebugS(ctx, "Checking wallet balance",
-		slog.Int("sync_height", int(syncedTo.Height)),
-		slog.String("sync_hash", syncedTo.Hash.String()),
-		slog.Bool("chain_synced", chainSynced),
-	)
 
 	confirmed, err := w.BtcWallet.ConfirmedBalance(
 		1, lnwallet.DefaultAccountName,
