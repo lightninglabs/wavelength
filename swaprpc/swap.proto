@@ -197,6 +197,8 @@ message RequestChannelIdRequest {
     // invoice creator will require. Zero means unknown. Send only when
     // the server advertises supports_min_final_cltv_delta.
     uint32 min_final_cltv_delta = 10;
+
+    reserved "channel_backing_fee_sat";
 }
 
 // RequestChannelIdResponse returns the route hint paths for one receive
@@ -245,6 +247,8 @@ message RequestChannelIdResponse {
     // invoice_routing_pubkey confirms the service registered the supplied
     // key. The wallet must check it before exposing a probe-capable invoice.
     bytes invoice_routing_pubkey = 10;
+
+    reserved "channel_backing_fee_sat";
 }
 
 // AcknowledgeOutSwapHtlcRequest confirms that the receiver has validated and
