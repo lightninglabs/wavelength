@@ -10,18 +10,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	btcwalletbase "github.com/btcsuite/btcwallet/wallet"
+	"github.com/btcsuite/btcwallet/walletdb"
 	"github.com/lightninglabs/wavelength/db"
-	"github.com/lightningnetwork/lnd/lnwallet/btcwallet"
+	"github.com/lightninglabs/wavelength/walletcore"
 )
 
 const (
-	// boltWalletDBTimeout is how long the BoltDB backend waits for
-	// the database file lock before giving up.
-	boltWalletDBTimeout = 60 * time.Second
-
 	// sqliteWalletDBFileName is the SQLite wallet database's file
 	// name under Config.DBDir. It deliberately differs from
 	// btcwallet's BoltDB file name, so that neither backend can ever
@@ -92,40 +88,26 @@ func walletDBFilePath(dbDir, backend string) string {
 	return filepath.Join(dbDir, btcwalletbase.WalletDBName)
 }
 
-// newWalletLoaderOptions returns the btcwallet loader options for the
-// configured wallet database backend, plus a func that releases
-// whatever the resolution opened.
-func newWalletLoaderOptions(cfg Config) ([]btcwallet.LoaderOption, func(),
-	error) {
-
-	// Resolving the path is also what validates the backend and
-	// rejects a directory that already holds the other backend's
-	// database.
+// openWalletDB preserves the walletdb key/value format on both backends.
+func openWalletDB(cfg Config) (walletdb.DB, error) {
 	dbPath, err := walletDBPath(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	// BoltDB is opened (and closed on failure) by btcwallet's own
-	// loader, so there is nothing for the cleanup func to release.
 	if cfg.DBBackend != DBBackendSQLite {
-		return []btcwallet.LoaderOption{
-			btcwallet.LoaderWithLocalWalletDB(
-				cfg.DBDir, false, boltWalletDBTimeout,
-			),
-		}, func() {}, nil
+		return walletcore.OpenBolt(cfg.DBDir, cfg.Seed != nil)
 	}
 
 	// Build the DSN before anything touches the disk, so a path the
 	// driver cannot represent leaves nothing behind.
 	driverName, dsn, err := sqliteWalletDBDSN(dbPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	if err := os.MkdirAll(cfg.DBDir, 0700); err != nil {
-		return nil, nil, fmt.Errorf("create wallet database dir: %w",
-			err)
+		return nil, fmt.Errorf("create wallet database dir: %w", err)
 	}
 
 	// Create the database file ourselves before SQLite gets a chance
@@ -137,42 +119,14 @@ func newWalletLoaderOptions(cfg Config) ([]btcwallet.LoaderOption, func(),
 	// afterwards also covers the -wal and -shm sidecars, which SQLite
 	// creates with the mode of the main database file.
 	if err := createWalletDBFile(dbPath); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	walletDB, err := openSQLWalletDB(context.Background(), driverName, dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open SQLite wallet database: %w",
-			err)
-	}
-
-	// btcwallet's loader only closes a wallet database it created
-	// itself, so a constructor failure after this point would leak
-	// this handle, and its lock on the database file, for the process
-	// lifetime.
-	cleanup := func() {
-		_ = walletDB.Close()
-	}
-
-	return []btcwallet.LoaderOption{
-		btcwallet.LoaderWithExternalWalletDB(walletDB),
-	}, cleanup, nil
+	return openSQLWalletDB(context.Background(), driverName, dsn)
 }
 
-// walletExists reports whether a wallet has already been created in
-// the configured backend's database.
-//
-// The predicate has to be the same one btcwallet's loader will apply,
-// because New pairs them: it refuses a seed when a wallet exists and
-// lets a seedless open through when one does. btcwallet answers from a
-// marker key committed inside the database once the wallet itself
-// exists, and for the SQL backends that is not the same as the database
-// file being there — openSQLWalletDB creates the file and its schema
-// before btcwallet ever runs, so an interrupted first run leaves an
-// empty database behind. Answering "exists" for that state would refuse
-// the operator's real seed and send the seedless path into
-// btcwallet.New, which creates a wallet from a random seed when handed
-// no seed of its own.
+// walletExists checks the file for Bolt and the atomic seed marker for
+// SQLite, whose file and tables can exist before initialization.
 func walletExists(cfg Config) (bool, error) {
 	dbPath, err := walletDBPath(cfg)
 	if err != nil {
@@ -187,25 +141,19 @@ func walletExists(cfg Config) (bool, error) {
 		return false, err
 	}
 
-	opts, cleanup, err := newWalletLoaderOptions(cfg)
+	if cfg.DBBackend != DBBackendSQLite {
+		return true, nil
+	}
+
+	db, err := openWalletDB(cfg)
 	if err != nil {
 		return false, err
 	}
+	defer func() {
+		_ = db.Close()
+	}()
 
-	// A probe must not hand the wallet database on to anyone, so a
-	// handle opened above is closed again here. It would otherwise
-	// hold the database's write lock until the process exits, and the
-	// real open in New would be the one to fail on it.
-	defer cleanup()
-
-	loader, err := btcwallet.NewWalletLoader(
-		cfg.ChainParams, cfg.RecoveryWindow, opts...,
-	)
-	if err != nil {
-		return false, err
-	}
-
-	return loader.WalletExists()
+	return walletcore.WalletExists(db)
 }
 
 // sqliteWalletDBDSN returns the database/sql driver name and DSN for the

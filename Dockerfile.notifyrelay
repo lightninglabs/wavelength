@@ -1,6 +1,6 @@
 # Build with: docker build -f Dockerfile.notifyrelay -t wavenotifyd:local .
 # No wallet database, wallet RPC or signing material belongs in this image.
-FROM golang:1.27.3-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 RUN apk add --no-cache git
 WORKDIR /build
 COPY go.mod go.sum go.work go.work.sum* ./

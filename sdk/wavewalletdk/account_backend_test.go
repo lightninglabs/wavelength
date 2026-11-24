@@ -34,6 +34,7 @@ func TestExternalSeedIdentityMatchesSelfManagedBackends(t *testing.T) {
 	password := deriveExternalSeedDBPassword(entropy)
 
 	genesisHash := chaincfg.RegressionNetParams.GenesisHash.String()
+	genesis := chaincfg.RegressionNetParams.GenesisBlock
 
 	// Serve a static genesis-only Esplora chain and a minimal fee response.
 	// No external service is involved in the backend compatibility check.
@@ -45,6 +46,11 @@ func TestExternalSeedIdentityMatchesSelfManagedBackends(t *testing.T) {
 
 			case "/block-height/0":
 				_, _ = w.Write([]byte(genesisHash))
+
+			case "/block/" + genesisHash + "/header":
+				enc := hex.NewEncoder(w)
+				err := genesis.Header.Serialize(enc)
+				require.NoError(t, err)
 
 			case "/block/" + genesisHash:
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -111,7 +117,7 @@ func TestExternalSeedIdentityMatchesSelfManagedBackends(t *testing.T) {
 	// m/1017' key scope. The neutrino chain service is already running; we
 	// intentionally leave the higher chain notifier stopped because this is
 	// a key-derivation test, not a synchronization test.
-	require.NoError(t, btc.BtcWallet.Start())
+	require.NoError(t, btc.StartWallet(t.Context()))
 
 	locator := keychain.KeyLocator{
 		Family: keychain.KeyFamilyNodeKey,

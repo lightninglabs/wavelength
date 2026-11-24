@@ -1,6 +1,6 @@
 module github.com/lightninglabs/wavelength
 
-go 1.27.3
+go 1.27.5
 
 godebug multipathtcp=0
 
@@ -18,10 +18,10 @@ require (
 	github.com/btcsuite/btcd/txscript/v2 v2.0.0
 	github.com/btcsuite/btcd/wire/v2 v2.0.0
 	github.com/btcsuite/btclog/v2 v2.0.1-0.20250728225537-6090e87c6c5b
-	github.com/btcsuite/btcwallet v0.18.1-0.20261105024812-095f368db31a
+	github.com/btcsuite/btcwallet v0.19.1-rc1
 	github.com/btcsuite/btcwallet/wallet/txrules v1.3.0
 	github.com/btcsuite/btcwallet/walletdb v1.6.0
-	github.com/btcsuite/btcwallet/wtxmgr v1.6.1-0.20261020132555-16cfb4483d1f
+	github.com/btcsuite/btcwallet/wtxmgr v1.7.0
 	github.com/golang-migrate/migrate/v4 v4.19.1
 	github.com/google/uuid v1.6.0
 	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.0
@@ -30,21 +30,21 @@ require (
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jrick/logrotate v1.1.2
-	github.com/lib/pq v1.11.1
+	github.com/lib/pq v1.12.3
 	github.com/lightninglabs/go-wasmsqlite v0.0.0-20260811033710-d14cd0d80aa0
 	github.com/lightninglabs/lndclient v1.0.1-0.20260730152521-c255827dd83e
 	github.com/lightninglabs/loop v0.33.0-beta
-	github.com/lightninglabs/neutrino v0.18.1-0.20261208015541-c6c6d3337585
+	github.com/lightninglabs/neutrino v0.18.1-0.20261212221151-3eaad906eb66
 	github.com/lightninglabs/neutrino/cache v1.1.4
 	github.com/lightninglabs/tap-sdk v0.3.1-0.20261215142642-427ad92c4951
 	github.com/lightninglabs/wavelength/baselib v0.0.0-00010101000000-000000000000
 	github.com/lightningnetwork/lightning-onion v1.4.0
-	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20260903094101-d66a7c137d32
-	github.com/lightningnetwork/lnd/cert v1.2.2
-	github.com/lightningnetwork/lnd/clock v1.1.1
-	github.com/lightningnetwork/lnd/fn/v2 v2.0.9
-	github.com/lightningnetwork/lnd/kvdb v1.5.1
-	github.com/lightningnetwork/lnd/sqldb v1.0.13
+	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20261216115934-916c2a918665
+	github.com/lightningnetwork/lnd/cert v1.3.0
+	github.com/lightningnetwork/lnd/clock v1.2.0
+	github.com/lightningnetwork/lnd/fn/v2 v2.0.10
+	github.com/lightningnetwork/lnd/kvdb v1.7.3-0.20261216115934-916c2a918665
+	github.com/lightningnetwork/lnd/sqldb v1.1.3
 	github.com/lightningnetwork/lnd/sqldb/v2 v2.0.0-20260504151100-6fd5b7bb27d7
 	github.com/lightningnetwork/lnd/tlv v1.4.1
 	github.com/mattn/go-sqlite3 v1.14.52
@@ -87,8 +87,8 @@ require (
 	github.com/btcsuite/btcd/btcutil v1.2.0 // indirect
 	github.com/btcsuite/btcd/v2transport v1.0.1 // indirect
 	github.com/btcsuite/btclog v1.0.0 // indirect
-	github.com/btcsuite/btcwallet/wallet/txauthor v1.4.0 // indirect
-	github.com/btcsuite/btcwallet/wallet/txsizes v1.3.0 // indirect
+	github.com/btcsuite/btcwallet/wallet/txauthor v1.5.0 // indirect
+	github.com/btcsuite/btcwallet/wallet/txsizes v1.4.0 // indirect
 	github.com/btcsuite/go-socks v0.0.0-20170105172521-4720035b7bfd // indirect
 	github.com/btcsuite/websocket v0.0.0-20150119174127-31079b680792 // indirect
 	github.com/btcsuite/winsvc v1.0.0 // indirect
@@ -149,11 +149,11 @@ require (
 	github.com/lightninglabs/lightning-node-connect/hashmailrpc v1.0.4-0.20250610182311-2f1d46ef18b7 // indirect
 	github.com/lightninglabs/taproot-assets v0.7.1-0.20261124144251-84ab2642333d // indirect
 	github.com/lightninglabs/taproot-assets/taprpc v1.1.1-0.20261124144251-84ab2642333d // indirect
-	github.com/lightningnetwork/lnd/actor v0.0.8 // indirect
-	github.com/lightningnetwork/lnd/healthcheck v1.2.6 // indirect
-	github.com/lightningnetwork/lnd/queue v1.2.1 // indirect
-	github.com/lightningnetwork/lnd/ticker v1.1.1 // indirect
-	github.com/lightningnetwork/lnd/tor v1.2.0 // indirect
+	github.com/lightningnetwork/lnd/actor v0.0.9 // indirect
+	github.com/lightningnetwork/lnd/healthcheck v1.3.0 // indirect
+	github.com/lightningnetwork/lnd/queue v1.3.0 // indirect
+	github.com/lightningnetwork/lnd/ticker v1.2.0 // indirect
+	github.com/lightningnetwork/lnd/tor v1.2.1 // indirect
 	github.com/ltcsuite/ltcd v0.0.0-20190101042124-f37f8bf35796 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/miekg/dns v1.1.50 // indirect
@@ -205,7 +205,7 @@ require (
 	go.etcd.io/etcd/server/v3 v3.5.12 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.61.0 // indirect
-	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.61.0 // indirect
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.45.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.45.0 // indirect

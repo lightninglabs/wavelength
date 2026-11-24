@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	btcaddr "github.com/btcsuite/btcd/address/v2"
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -96,40 +95,27 @@ func (b *BoardingBackendBase) DeriveNextKey(ctx context.Context,
 // chain source is configured (Esplora notifications or neutrino
 // compact block filter matching).
 //
-// The script is imported under BIP86 (default taproot) scope rather
-// than the custom chain key scope used for key derivation. This
-// matches lnd's ImportTaprootScript RPC behavior and is required
-// because btcwallet's block processing pipeline skips credit
-// tracking for addresses in non-default scopes
-// (chainntfns.go:IsDefaultScope check).
+// The managed wallet returns the same address for a duplicate import.
+// Rebuild the in-memory filter on every successful import, even on restart.
 func (b *BoardingBackendBase) ImportTaprootScript(ctx context.Context,
 	script *waddrmgr.Tapscript) (btcaddr.Address, error) {
 
-	managedAddr, err := b.BtcWallet.ImportTaprootScript(
-		waddrmgr.KeyScopeBIP0086, script,
-	)
+	// A full tree derives its root from the leaves. btcwallet's KVDB
+	// decoder expects the leaves to be the last TLV, so omit the
+	// redundant root only on the wallet copy. Boarding spends still
+	// need the cached root on the original descriptor.
+	if script != nil && script.Type == waddrmgr.TapscriptTypeFullTree {
+		tree := *script
+		tree.RootHash = nil
+		script = &tree
+	}
+
+	managedAddr, err := b.BtcWallet.ImportTaprootScript(script)
 	if err != nil {
-		if waddrmgr.IsError(err, waddrmgr.ErrDuplicateAddress) {
-			addr, addrErr := b.addressForTaprootScript(script)
-			if addrErr != nil {
-				return nil, fmt.Errorf("derive duplicate "+
-					"taproot script address: %w", addrErr)
-			}
-
-			numAddrs := b.trackImportedAddress(addr)
-			b.Log.DebugS(ctx, "Tracked duplicate taproot script",
-				slog.String("address", addr.String()),
-				slog.Int("tracked_addrs", numAddrs),
-			)
-
-			return addr, nil
-		}
-
 		return nil, fmt.Errorf("import taproot script: %w", err)
 	}
 
-	addr := managedAddr.Address()
-
+	addr := managedAddr.Addr
 	numAddrs := b.trackImportedAddress(addr)
 
 	b.Log.DebugS(ctx, "Imported taproot script via btcwallet",
@@ -152,23 +138,6 @@ func (b *BoardingBackendBase) trackImportedAddress(addr btcaddr.Address) int {
 	b.Mu.Unlock()
 
 	return numAddrs
-}
-
-// addressForTaprootScript derives the P2TR address that btcwallet stores for
-// a tapscript import. This lets restart recovery repopulate the in-memory
-// address filter when btcwallet reports that a persisted import already exists.
-func (b *BoardingBackendBase) addressForTaprootScript(
-	script *waddrmgr.Tapscript) (btcaddr.Address, error) {
-
-	taprootKey, err := script.TaprootKey()
-	if err != nil {
-		return nil, fmt.Errorf("calculate taproot key: %w", err)
-	}
-
-	return btcaddr.NewAddressTaproot(
-		schnorr.SerializePubKey(taprootKey),
-		b.BtcWallet.InternalWallet().ChainParams(),
-	)
 }
 
 // SnapshotAddrs returns a snapshot of the currently imported

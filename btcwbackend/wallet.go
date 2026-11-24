@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
-	"time"
+	"sync"
 
 	"github.com/btcsuite/btclog/v2"
+	basewallet "github.com/btcsuite/btcwallet/wallet"
 	"github.com/lightninglabs/wavelength/lwwallet"
 	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/lightningnetwork/lnd/keychain"
-	"github.com/lightningnetwork/lnd/lnwallet/btcwallet"
 )
 
 // hintCacheDBName is the filename for the height hint cache database.
@@ -51,6 +52,11 @@ type Wallet struct {
 	// (created via NewWithNeutrino), the caller manages neutrino
 	// shutdown.
 	ownsNeutrino bool
+
+	// lifecycleMu serializes startup and teardown of the managed
+	// wallet. Stop interrupts the chain sync wait before taking it.
+	lifecycleMu sync.Mutex
+	stopped     bool
 }
 
 // ErrWalletNotFound is returned when opening an existing wallet was
@@ -62,20 +68,17 @@ var ErrWalletNotFound = errors.New("no wallet database found")
 var ErrWalletExists = errors.New("wallet database already exists")
 
 // WalletExists reports whether a wallet database has already been
-// created in the configured DBDir. The loader only checks file
-// existence for local databases, so this probe does not take the
-// bbolt file lock.
+// created in the configured DBDir without taking the bbolt file lock.
 func WalletExists(cfg Config) (bool, error) {
 	return walletExists(cfg)
 }
 
-// walletExists implements the wallet database existence probe on top
-// of btcwallet's loader.
+// walletExists probes for btcwallet's local database.
 //
 // It fails when the directory holds a wallet written by lwwallet's SQLite
 // backend. btcwallet shares its BoltDB file with lwwallet's default
 // backend, so switching between the two wallet types keeps the wallet,
-// but it never looks at the SQLite file: to the loader such a directory
+// but it never looks at the SQLite file: to btcwallet such a directory
 // is empty, and the create path would put a second, unrelated wallet
 // beside the existing, possibly funded, one. Every create and open goes
 // through this probe, so refusing here covers both.
@@ -93,22 +96,21 @@ func walletExists(cfg Config) (bool, error) {
 			"for this directory", sqlitePath)
 	}
 
-	loader, err := btcwallet.NewWalletLoader(
-		cfg.ChainParams, cfg.RecoveryWindow,
-		btcwallet.LoaderWithLocalWalletDB(
-			cfg.DBDir, false, 60*time.Second,
-		),
-	)
-	if err != nil {
-		return false, err
+	_, err = os.Stat(filepath.Join(cfg.DBDir, basewallet.WalletDBName))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
 
-	return loader.WalletExists()
+	return err == nil, err
 }
 
 // checkWalletInvariants validates the seed, password, and database
 // state agree on whether the wallet is being created or opened.
 func checkWalletInvariants(cfg Config) error {
+	if cfg.ChainParams == nil {
+		return fmt.Errorf("chain params are required")
+	}
+
 	if len(cfg.WalletPassword) == 0 {
 		return fmt.Errorf("wallet password is required")
 	}
@@ -190,45 +192,25 @@ func NewWithNeutrino(cfg Config,
 	walletLog := cfg.Log.UnwrapOr(btclog.Disabled)
 	neutrinoDataDir := cfg.neutrinoDataDir()
 
-	// Enforce the seed/existing-database invariant before any
-	// subsystem is constructed. btcwallet silently generates a
-	// random seed when asked to create a wallet without one, and
-	// silently ignores a supplied seed when a wallet database
-	// already exists. Both failure modes are unacceptable for a
-	// funds-bearing wallet, so fail loudly instead.
+	// Reject ambiguous create/open requests before taking any DB locks.
 	if err := checkWalletInvariants(cfg); err != nil {
 		return nil, err
 	}
 
-	// Create the btcwallet chain client backed by neutrino.
-	chainClient := neutrinoSvc.ChainClient()
-
-	coinType := walletcore.CoinTypeForNet(cfg.ChainParams)
-	blockCache := neutrinoSvc.BlockCache()
-
-	btcw, err := btcwallet.New(btcwallet.Config{
-		PrivatePass:    cfg.WalletPassword,
-		PublicPass:     walletcore.PublicWalletPassphrase,
-		HdSeed:         cfg.Seed,
-		Birthday:       cfg.Birthday,
-		ChainSource:    chainClient,
-		NetParams:      cfg.ChainParams,
-		CoinType:       coinType,
-		RecoveryWindow: cfg.RecoveryWindow,
-		LoaderOptions: []btcwallet.LoaderOption{
-			btcwallet.LoaderWithLocalWalletDB(
-				cfg.DBDir, false, 60*time.Second,
-			),
-		},
-	}, blockCache)
+	db, err := walletcore.OpenBolt(cfg.DBDir, cfg.Seed != nil)
 	if err != nil {
-		return nil, fmt.Errorf("create btcwallet: %w", err)
+		return nil, fmt.Errorf("open btcwallet db: %w", err)
 	}
 
-	// Create the keyring from btcwallet's internal wallet.
-	keyRing := keychain.NewBtcWalletKeyRing(
-		btcw.InternalWallet(), coinType,
+	// Open owns the DB even on error. Each unlock gets its own chain
+	// client, not ownership of the shared Neutrino service.
+	core, err := walletcore.Open(
+		cfg.Config, db, neutrinoSvc.ChainClient(),
+		neutrinoSvc.BlockCache(),
 	)
+	if err != nil {
+		return nil, fmt.Errorf("open btcwallet: %w", err)
+	}
 
 	// Create the chain backend with neutrino notifier and fee
 	// estimation.
@@ -238,17 +220,11 @@ func NewWithNeutrino(cfg Config,
 		cfg.feeMaxTimeout(), hintDBPath, walletLog,
 	)
 	if err != nil {
-		// btcwallet.New opened the wallet database and Stop does
-		// not close it, so close it explicitly or the bbolt file
-		// lock stays held and every retry wedges on the loader
-		// timeout.
-		_ = btcw.Stop()
-		dbErr := btcw.InternalWallet().Database().Close()
-		if dbErr != nil {
+		if stopErr := core.StopWallet(); stopErr != nil {
 			walletLog.WarnS(
 				context.Background(),
-				"Failed to close btcwallet DB",
-				dbErr,
+				"Failed to close btcwallet",
+				stopErr,
 			)
 		}
 
@@ -256,12 +232,7 @@ func NewWithNeutrino(cfg Config,
 	}
 	chainBackend.SetPackageSubmitter(cfg.PackageSubmitter)
 
-	// Create the boarding backend adapter.
-	boardingBackend := NewBoardingBackendAdapter(
-		btcw, neutrinoSvc.ChainService(), blockCache, cfg.ChainParams,
-		coinType, walletLog,
-	)
-
+	coinType := walletcore.CoinTypeForNet(cfg.ChainParams)
 	walletLog.InfoS(context.Background(), "Neutrino-backed wallet created",
 		slog.String("db_dir", cfg.DBDir),
 		slog.String("neutrino_dir", neutrinoDataDir),
@@ -269,53 +240,44 @@ func NewWithNeutrino(cfg Config,
 	)
 
 	return &Wallet{
-		Wallet: walletcore.Wallet{
-			Signer:      btcw,
-			BtcWallet:   btcw,
-			KeyRing:     keyRing,
-			ChainParams: cfg.ChainParams,
-			WalletLog:   cfg.Log,
-		},
-		neutrinoSvc:     neutrinoSvc,
-		chainBackend:    chainBackend,
-		boardingBackend: boardingBackend,
+		Wallet:       core,
+		neutrinoSvc:  neutrinoSvc,
+		chainBackend: chainBackend,
 	}, nil
 }
 
-// Start initializes the wallet by starting btcwallet (which
-// internally starts the chain client and syncs the wallet) and the
-// chainsource ChainBackend.
-func (w *Wallet) Start() error {
+// Start unlocks the managed wallet and starts the chain backend. A
+// failed unlock must release both Bolt locks before the caller retries.
+func (w *Wallet) Start() (err error) {
 	ctx := context.Background()
 
-	// NewWithNeutrino opened the wallet database, so a failed start
-	// must close it again or a retried unlock deadlocks on the
-	// bbolt file lock. This matters in particular for a wrong
-	// wallet passphrase, which surfaces from BtcWallet.Start.
-	closeDB := func() {
-		err := w.BtcWallet.InternalWallet().Database().Close()
+	defer func() {
 		if err != nil {
-			w.Logger(ctx).WarnS(ctx, "Failed to close btcwallet DB",
-				err,
-			)
+			w.Stop()
 		}
+	}()
+
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+
+	if w.stopped {
+		return errChainBackendStopped
+	}
+	if w.boardingBackend != nil {
+		return nil
 	}
 
-	// btcWallet.Start() unlocks the wallet, creates key scopes,
-	// starts the chain client, and begins wallet synchronization.
-	if err := w.BtcWallet.Start(); err != nil {
-		closeDB()
-
+	if err := w.StartWallet(ctx); err != nil {
 		return fmt.Errorf("start btcwallet: %w", err)
 	}
 
-	// Start the chain backend. This is idempotent (sync.Once) so
-	// it is safe even if the daemon's startBtcwallet also calls
-	// Start().
-	if err := w.chainBackend.Start(); err != nil {
-		_ = w.BtcWallet.Stop()
-		closeDB()
+	w.boardingBackend = NewBoardingBackendAdapter(
+		w.BtcWallet, w.neutrinoSvc.ChainService(),
+		w.neutrinoSvc.BlockCache(), w.ChainParams,
+		walletcore.CoinTypeForNet(w.ChainParams), w.Logger(ctx),
+	)
 
+	if err := w.chainBackend.Start(); err != nil {
 		return fmt.Errorf("start chain backend: %w", err)
 	}
 
@@ -330,18 +292,25 @@ func (w *Wallet) Start() error {
 func (w *Wallet) Stop() {
 	ctx := context.Background()
 
+	// Stop is idempotent with the daemon's backend cleanup. Do this
+	// first so a Start waiting for Neutrino to sync can release the
+	// lifecycle lock, and the hint DB is closed even on failed unlock.
+	if err := w.chainBackend.Stop(); err != nil {
+		w.Logger(ctx).WarnS(ctx, "Failed to stop chain backend", err)
+	}
+
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+
+	if w.stopped {
+		return
+	}
+	w.stopped = true
+
 	w.Logger(ctx).InfoS(ctx, "Stopping neutrino-backed wallet")
 
-	// Note: chainBackend is NOT stopped here — the daemon's
-	// server.go defer owns that lifecycle. The ChainBackend.Stop()
-	// is idempotent (sync.Once) so it is safe even if called from
-	// both Wallet and server.
-	//
-	// Stop order: btcwallet (depends on neutrino chain client)
-	// must stop before neutrino service.
-	_ = w.BtcWallet.Stop()
-	if err := w.BtcWallet.InternalWallet().Database().Close(); err != nil {
-		w.Logger(ctx).WarnS(ctx, "Failed to close btcwallet DB", err)
+	if err := w.StopWallet(); err != nil {
+		w.Logger(ctx).WarnS(ctx, "Failed to stop btcwallet", err)
 	}
 
 	if w.ownsNeutrino {
@@ -352,7 +321,7 @@ func (w *Wallet) Stop() {
 }
 
 // BoardingBackend returns the wallet.BoardingBackend adapter that
-// wraps btcwallet for Ark boarding address management.
+// wraps btcwallet for Ark boarding address management after startup.
 func (w *Wallet) BoardingBackend() *BoardingBackendAdapter {
 	return w.boardingBackend
 }
@@ -374,5 +343,9 @@ func (w *Wallet) KeyRing() keychain.SecretKeyRing {
 // scan. Callers should poll this before marking the wallet ready to
 // ensure the chain notification pipeline is fully operational.
 func (w *Wallet) IsSynced() (bool, int64, error) {
+	if w.BtcWallet == nil {
+		return false, 0, fmt.Errorf("btcwallet not started")
+	}
+
 	return w.BtcWallet.IsSynced()
 }

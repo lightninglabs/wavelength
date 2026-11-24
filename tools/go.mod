@@ -1,6 +1,6 @@
 module github.com/lightninglabs/wavelength/tools
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/golangci/golangci-lint/v2 v2.15.0

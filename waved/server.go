@@ -2567,11 +2567,19 @@ func (s *Server) startBtcwallet(ctx context.Context, seed []byte,
 	// s.chainBackend has to be set first. w.ChainBackend() is valid
 	// before Start(), and w.Start() starts this same backend internally.
 	s.btcwWallet = fn.Some(w)
-	if s.chainBackend == nil {
+	installedBackend := s.chainBackend == nil
+	if installedBackend {
 		s.chainBackend = w.ChainBackend()
 	}
 
 	if err := w.Start(); err != nil {
+		// Start closes both stores on failure. A subsequent unlock
+		// must not inherit the stopped notifier from this attempt.
+		s.btcwWallet = fn.None[*btcwbackend.Wallet]()
+		if installedBackend {
+			s.chainBackend = nil
+		}
+
 		return fmt.Errorf("start btcwallet: %w", err)
 	}
 
@@ -5706,7 +5714,7 @@ func (s *Server) signTaggedSchnorrViaKeyRing(keyRing keychain.SecretKeyRing,
 
 	identityDesc := s.loadClientKeyDesc()
 	sig, err := keyRing.SignMessageSchnorr(
-		identityDesc.KeyLocator, msg, false, nil, tag,
+		identityDesc.KeyLocator, msg, false, nil, nil, tag,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("keyring sign %s: %w", opName, err)

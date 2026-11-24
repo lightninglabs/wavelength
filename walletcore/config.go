@@ -5,6 +5,7 @@ import (
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btclog/v2"
+	"github.com/btcsuite/btcwallet/wallet"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 )
 
@@ -68,6 +69,9 @@ type Config struct {
 	// 100 for restart scenarios where previously derived keys must
 	// be rediscovered.
 	RecoveryWindow uint32
+
+	// SyncMethod defaults to auto for filter-capable chain sources.
+	SyncMethod wallet.SyncMethod
 
 	// DBDir is the directory for btcwallet's bbolt database. The
 	// caller owns the lifecycle of this directory.

@@ -13,7 +13,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/btcsuite/btcwallet/wallet"
 	"github.com/lightninglabs/lndclient"
 	"github.com/lightninglabs/wavelength/btcwbackend"
 	"github.com/lightninglabs/wavelength/lwwallet"
@@ -730,12 +730,7 @@ func (r *RPCServer) deriveIdentityPubkey(ctx context.Context) (string, error) {
 // backend's start path, so unlock callers can tell a typo apart from
 // a genuine daemon fault.
 func isWrongPassphraseErr(err error) bool {
-	var mgrErr waddrmgr.ManagerError
-	if errors.As(err, &mgrErr) {
-		return mgrErr.ErrorCode == waddrmgr.ErrWrongPassphrase
-	}
-
-	return false
+	return errors.Is(err, wallet.ErrInvalidPassphrase)
 }
 
 // selfManagedWalletExists probes whether a wallet has been created for
