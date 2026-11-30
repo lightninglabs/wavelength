@@ -105,6 +105,7 @@ func (f *fakeChainSourceRef) Ask(_ context.Context,
 	return promise.Future()
 }
 
+// spendWatchCount returns the number of spend registrations received.
 func (f *fakeChainSourceRef) spendWatchCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,6 +113,7 @@ func (f *fakeChainSourceRef) spendWatchCount() int {
 	return len(f.spendReqs)
 }
 
+// emitSpend delivers a notification without transaction details.
 func (f *fakeChainSourceRef) emitSpend(t *testing.T, outpoint wire.OutPoint) {
 	t.Helper()
 
@@ -196,6 +198,7 @@ func (f *fakeManagerRef) Ask(_ context.Context,
 	return promise.Future()
 }
 
+// lastRequest returns the most recent request recorded by the manager.
 func (f *fakeManagerRef) lastRequest(
 	t *testing.T) *actormsg.ForceUnrollRequest {
 
@@ -309,129 +312,121 @@ func (f *fakeChainSourceRef) emitSpendWithWitness(t *testing.T,
 	)
 }
 
-// sweepWitness is the witness shape of a taproot script-path spend revealing
-// the operator's sweep leaf: signature, script, control block.
+// sweepWitness builds a synthetic script-path witness. The watcher reads
+// the script from an observed spend after the chain backend validates it.
 func sweepWitness(script []byte) [][]byte {
 	return [][]byte{{0x01}, script, {0xc0}}
 }
 
-// TestWatcherSkipsUnrollOnOperatorSweep verifies that a spend revealing the
-// operator's committed timeout leaf does not escalate.
-//
-// The operator's batch sweep spends exactly the outputs the watcher monitors,
-// so without this the sweep would drive a pointless unroll on every affected
-// target.
-func TestWatcherSkipsUnrollOnOperatorSweep(t *testing.T) {
-	treePath, _ := testLeafTree(t, 60)
-	treePath.SweepTapscriptRoot = testSweepLeafHash()
+// TestWatcherClassifiesAncestorSpend checks the request sent to the VTXO
+// manager after a chain notification. Only the committed operator leaf may
+// suppress a forced exit, whether or not the spend carries a Taproot annex.
+func TestWatcherClassifiesAncestorSpend(t *testing.T) {
+	annex := []byte{txscript.TaprootAnnexTag}
+	sweep := sweepWitness(testSweepScript)
+	other := sweepWitness([]byte{0x52, 0xb2, 0x75})
+	keyPath := wire.TxWitness{{0x01}}
+	sweepHash := testSweepLeafHash()
 
-	// The operator sweeps tree node outputs, not VTXO leaves: a leaf's
-	// taproot commits only the collaborative and owner-timeout paths. The
-	// node input is therefore what a sweep spends.
-	source := treePath.Root.Input
+	tests := []struct {
+		name       string
+		sweepHash  []byte
+		witness    wire.TxWitness
+		wantUnroll bool
+	}{
+		{
+			name:      "operator sweep",
+			sweepHash: sweepHash,
+			witness:   sweep,
+		},
+		{
+			name:      "operator sweep with annex",
+			sweepHash: sweepHash,
+			witness:   append(sweep, annex),
+		},
+		{
+			name:       "other leaf",
+			sweepHash:  sweepHash,
+			witness:    other,
+			wantUnroll: true,
+		},
+		{
+			name:       "other leaf with annex",
+			sweepHash:  sweepHash,
+			witness:    append(other, annex),
+			wantUnroll: true,
+		},
+		{
+			name:       "key path",
+			sweepHash:  sweepHash,
+			witness:    keyPath,
+			wantUnroll: true,
+		},
+		{
+			name:       "key path with annex",
+			sweepHash:  sweepHash,
+			witness:    append(keyPath, annex),
+			wantUnroll: true,
+		},
+		{
+			name:       "no committed sweep leaf",
+			witness:    sweep,
+			wantUnroll: true,
+		},
+	}
 
-	target := testInput(61)
-	desc := testDescriptor(target, treePath)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			treePath, _ := testLeafTree(t, 60)
+			treePath.SweepTapscriptRoot = tc.sweepHash
+			target := testInput(61)
+			desc := testDescriptor(target, treePath)
 
-	chainRef := &fakeChainSourceRef{}
-	managerRef := &fakeManagerRef{}
-	watcher := NewWatcherActor(WatcherConfig{
-		ChainSource:    chainRef,
-		VTXOManagerRef: managerRef,
-		Log:            fn.None[btclog.Logger](),
-	})
-	t.Cleanup(watcher.Stop)
+			chainRef := &fakeChainSourceRef{}
+			managerRef := &fakeManagerRef{}
+			watcher := NewWatcherActor(WatcherConfig{
+				ChainSource:    chainRef,
+				VTXOManagerRef: managerRef,
+				Log:            fn.None[btclog.Logger](),
+			})
+			t.Cleanup(watcher.Stop)
 
-	_, err := watcher.Ref().Ask(t.Context(), &TrackVTXOsRequest{
-		VTXOs: []*vtxo.Descriptor{desc},
-	}).Await(t.Context()).Unpack()
-	require.NoError(t, err)
+			track := &TrackVTXOsRequest{
+				VTXOs: []*vtxo.Descriptor{
+					desc,
+				},
+			}
+			_, err := watcher.Ref().Ask(
+				t.Context(), track,
+			).Await(t.Context()).Unpack()
+			require.NoError(t, err)
 
-	chainRef.emitSpendWithWitness(
-		t, source, sweepWitness(testSweepScript),
-	)
+			chainRef.emitSpendWithWitness(
+				t, treePath.Root.Input, tc.witness,
+			)
 
-	require.Never(t, func() bool {
-		return managerRef.requestCount() > 0
-	}, 300*time.Millisecond, 20*time.Millisecond)
-}
+			// Both messages enter the same mailbox. The untrack
+			// reply proves the watcher finished handling the spend.
+			_, err = watcher.Ref().Ask(t.Context(), &UntrackRequest{
+				TargetOutpoint: target,
+			}).Await(t.Context()).Unpack()
+			require.NoError(t, err)
 
-// TestWatcherEscalatesHostileSpendRevealingOtherLeaf verifies that a spend
-// which does NOT reveal the operator's sweep leaf still escalates, even though
-// the operator's timeout path has matured.
-//
-// This is the case a height-based check gets wrong. Maturity says the operator
-// COULD sweep; it does not say this transaction did. A sender materializing
-// ancestry can win the race against a conflicting sweep, and suppressing there
-// would guarantee inaction exactly when fraud response is needed.
-func TestWatcherEscalatesHostileSpendRevealingOtherLeaf(t *testing.T) {
-	treePath, _ := testLeafTree(t, 70)
-	treePath.SweepTapscriptRoot = testSweepLeafHash()
-	source := treePath.Root.Input
+			if !tc.wantUnroll {
+				require.Zero(t, managerRef.requestCount())
 
-	target := testInput(71)
-	desc := testDescriptor(target, treePath)
+				return
+			}
 
-	chainRef := &fakeChainSourceRef{}
-	managerRef := &fakeManagerRef{}
-	watcher := NewWatcherActor(WatcherConfig{
-		ChainSource:    chainRef,
-		VTXOManagerRef: managerRef,
-		Log:            fn.None[btclog.Logger](),
-	})
-	t.Cleanup(watcher.Stop)
-
-	_, err := watcher.Ref().Ask(t.Context(), &TrackVTXOsRequest{
-		VTXOs: []*vtxo.Descriptor{desc},
-	}).Await(t.Context()).Unpack()
-	require.NoError(t, err)
-
-	// Same height a sweep would confirm at, but a different script.
-	chainRef.emitSpendWithWitness(
-		t, source,
-		sweepWitness(
-			[]byte{0x52, 0xb2, 0x75},
-		),
-	)
-
-	require.Eventually(t, func() bool {
-		return managerRef.requestCount() == 1
-	}, testTimeout, 10*time.Millisecond)
-	require.Equal(t, target, managerRef.lastRequest(t).Outpoint)
-}
-
-// TestWatcherEscalatesWithoutCommittedSweepLeaf verifies that a tree carrying
-// no sweep script never attributes a spend to the operator. An incomplete
-// watch plan must not silently disarm fraud defense.
-func TestWatcherEscalatesWithoutCommittedSweepLeaf(t *testing.T) {
-	treePath, _ := testLeafTree(t, 80)
-	treePath.SweepTapscriptRoot = nil
-	source := treePath.Root.Input
-
-	target := testInput(81)
-	desc := testDescriptor(target, treePath)
-
-	chainRef := &fakeChainSourceRef{}
-	managerRef := &fakeManagerRef{}
-	watcher := NewWatcherActor(WatcherConfig{
-		ChainSource:    chainRef,
-		VTXOManagerRef: managerRef,
-		Log:            fn.None[btclog.Logger](),
-	})
-	t.Cleanup(watcher.Stop)
-
-	_, err := watcher.Ref().Ask(t.Context(), &TrackVTXOsRequest{
-		VTXOs: []*vtxo.Descriptor{desc},
-	}).Await(t.Context()).Unpack()
-	require.NoError(t, err)
-
-	chainRef.emitSpendWithWitness(
-		t, source, sweepWitness(testSweepScript),
-	)
-
-	require.Eventually(t, func() bool {
-		return managerRef.requestCount() == 1
-	}, testTimeout, 10*time.Millisecond)
+			require.Equal(t, 1, managerRef.requestCount())
+			req := managerRef.lastRequest(t)
+			require.Equal(t, target, req.Outpoint)
+			require.Equal(
+				t, actormsg.UnrollTriggerFraudSpend,
+				req.Trigger,
+			)
+		})
+	}
 }
 
 // TestWatcherTracksOnlyLiveOORVTXOs verifies admission keeps passive fraud

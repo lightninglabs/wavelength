@@ -11,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/vtxo"
+	"github.com/lightningnetwork/lnd/input"
 )
 
 var (
@@ -210,10 +211,8 @@ func outpointLess(a, b wire.OutPoint) bool {
 // tapscript spend of the given input, and whether the input was a tapscript
 // spend at all.
 //
-// A taproot script-path witness ends with the control block and carries the
-// revealed script immediately before it. A key-path spend (a single signature)
-// reveals no script and returns false, as does any witness too short to be a
-// script path.
+// After removing any BIP 341 annex, a script-path witness ends with the
+// revealed script and control block. A key-path spend reveals no script.
 func revealedTapLeafHash(tx *wire.MsgTx,
 	inputIndex uint32) (chainhash.Hash, bool) {
 
@@ -221,7 +220,7 @@ func revealedTapLeafHash(tx *wire.MsgTx,
 		return chainhash.Hash{}, false
 	}
 
-	witness := tx.TxIn[inputIndex].Witness
+	witness := input.StripTaprootAnnex(tx.TxIn[inputIndex].Witness)
 
 	// script + control block is the minimum for a script-path spend.
 	const minScriptPathWitnessItems = 2
