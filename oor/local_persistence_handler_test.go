@@ -15,6 +15,7 @@ import (
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/wavelength/internal/expiryfixture"
 	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	lib_tree "github.com/lightninglabs/wavelength/lib/tree"
@@ -182,6 +183,8 @@ func (s *testVTXOStore) UpdateVTXOStatus(_ context.Context,
 	return nil
 }
 
+// UpdateVTXOStatusReleasingReservation records the new status in this fixture,
+// which has no separate reservation rows.
 func (s *testVTXOStore) UpdateVTXOStatusReleasingReservation(
 	ctx context.Context, outpoint wire.OutPoint,
 	status vtxo.VTXOStatus) error {
@@ -366,22 +369,20 @@ func testMaterializeIncomingHeight(t *testing.T, createdHeight int32,
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	store := newTestVTXOStore()
 	packageStore := &testPackageStore{}
 	metadata := IncomingVTXOMetadata{
 		RoundID:             "round-incoming",
-		CommitmentTxID:      parentCommitment,
+		CommitmentTxID:      ancestry[0].CommitmentTxID,
 		BatchExpiry:         1000,
 		ExpiryAuthenticated: authenticated,
-		Ancestry: validTestIncomingAncestry(
-			parentCommitment,
-		),
-		CreatedHeight: createdHeight,
+		Ancestry:            ancestry,
+		CreatedHeight:       createdHeight,
 	}
 
 	notifyCalls := 0
@@ -488,7 +489,7 @@ func testMaterializeIncomingHeight(t *testing.T, createdHeight int32,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "round-incoming", desc.RoundID)
-	require.Equal(t, parentCommitment, desc.CommitmentTxID)
+	require.Equal(t, ancestry[0].CommitmentTxID, desc.CommitmentTxID)
 	require.EqualValues(t, 1000, desc.BatchExpiry)
 	require.EqualValues(t, 1, desc.MaxTreeDepth())
 	expectedHeight := int32(700)
@@ -672,13 +673,49 @@ func TestValidateIncomingPackageGraphRejectsAncestorWitnessUtxoMismatch(
 
 	t.Parallel()
 
-	root, ancestor := buildSignedTestIncomingPackageChainWithChildAmount(
+	root, ancestor, _ := buildSignedTestIncomingPackageChainWithChildAmount(
 		t, 9_999,
 	)
 
 	err := validateIncomingPackageGraph(root, []PackageArtifact{ancestor})
 	require.ErrorContains(
 		t, err, "is not consumed by incoming package chain",
+	)
+}
+
+// TestCheckpointFundingFollowsChainedSpends checks both funding edges, from
+// the recipient's checkpoint through a prior Ark output back to a round leaf.
+func TestCheckpointFundingFollowsChainedSpends(t *testing.T) {
+	t.Parallel()
+	root, parent, ancestry :=
+		buildSignedTestIncomingPackageChainWithChildAmount(
+			t, 10_000,
+		)
+	ancestors := []PackageArtifact{parent}
+	require.NoError(t, validateIncomingPackageGraph(root, ancestors))
+	verify := func() error {
+		return validateCheckpointFunding(
+			root.FinalCheckpointPSBTs, ancestors, ancestry,
+		)
+	}
+	require.NoError(t, verify())
+
+	// Keep the parent transaction fixed while changing the amount or script
+	// claimed by its spender. Check both the root and the stored ancestor.
+	for _, pkg := range []PackageArtifact{root, parent} {
+		in := &pkg.FinalCheckpointPSBTs[0].Inputs[0]
+		actual := in.WitnessUtxo
+		in.WitnessUtxo = wire.NewTxOut(actual.Value+1, actual.PkScript)
+		require.ErrorContains(t, verify(), "checkpoint funding output")
+		in.WitnessUtxo = wire.NewTxOut(actual.Value, nil)
+		require.ErrorContains(t, verify(), "checkpoint funding output")
+		in.WitnessUtxo = actual
+	}
+	require.ErrorContains(
+		t, validateCheckpointFunding(
+			root.FinalCheckpointPSBTs, nil, ancestry,
+		),
+		"checkpoint funding output",
 	)
 }
 
@@ -722,9 +759,9 @@ func TestLocalPersistenceOutboxHandlerUsesMetadataOperatorKey(t *testing.T) {
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	staleOperatorKey, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
@@ -762,14 +799,12 @@ func TestLocalPersistenceOutboxHandlerUsesMetadataOperatorKey(t *testing.T) {
 			OutputIndex: recipients[0].OutputIndex,
 			Metadata: IncomingVTXOMetadata{
 				RoundID:             "round-incoming",
-				CommitmentTxID:      parentCommitment,
+				CommitmentTxID:      ancestry[0].CommitmentTxID,
 				BatchExpiry:         1000,
 				ExpiryAuthenticated: true,
 				OperatorKey:         operatorKey,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				Ancestry:            ancestry,
+				CreatedHeight:       700,
 			},
 		}},
 	}
@@ -797,8 +832,8 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingSkipsNotOwned(
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
-		operatorKey := buildTestIncomingMaterialization(t)
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
+		operatorKey := buildFundedTestIncomingMaterialization(t)
 
 	anchorIndex := uint32(len(arkPSBT.UnsignedTx.TxOut) - 1)
 	recipients = append(recipients, ArkRecipientOutput{
@@ -850,13 +885,11 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingSkipsNotOwned(
 
 			return IncomingVTXOMetadata{
 				RoundID:             "round-incoming",
-				CommitmentTxID:      parentCommitment,
+				CommitmentTxID:      ancestry[0].CommitmentTxID,
 				BatchExpiry:         1000,
 				ExpiryAuthenticated: true,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				Ancestry:            ancestry,
+				CreatedHeight:       700,
 			}, nil
 		},
 	}
@@ -951,9 +984,9 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingNotifierFailure(
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	store := newTestVTXOStore()
@@ -991,13 +1024,11 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingNotifierFailure(
 
 			return IncomingVTXOMetadata{
 				RoundID:             "round-incoming",
-				CommitmentTxID:      parentCommitment,
+				CommitmentTxID:      ancestry[0].CommitmentTxID,
 				BatchExpiry:         1000,
 				ExpiryAuthenticated: true,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				Ancestry:            ancestry,
+				CreatedHeight:       700,
 			}, nil
 		},
 	}
@@ -1023,9 +1054,9 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingRequiresNotifier(
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	store := newTestVTXOStore()
@@ -1058,13 +1089,11 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingRequiresNotifier(
 
 			return IncomingVTXOMetadata{
 				RoundID:             "round-incoming",
-				CommitmentTxID:      parentCommitment,
+				CommitmentTxID:      ancestry[0].CommitmentTxID,
 				BatchExpiry:         1000,
 				ExpiryAuthenticated: true,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				Ancestry:            ancestry,
+				CreatedHeight:       700,
 			}, nil
 		},
 	}
@@ -1157,9 +1186,9 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingSelfTransferPackageReus
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	store := newTestVTXOStore()
@@ -1207,13 +1236,11 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingSelfTransferPackageReus
 
 			return IncomingVTXOMetadata{
 				RoundID:             "round-incoming",
-				CommitmentTxID:      parentCommitment,
+				CommitmentTxID:      ancestry[0].CommitmentTxID,
 				BatchExpiry:         1000,
 				ExpiryAuthenticated: true,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				Ancestry:            ancestry,
+				CreatedHeight:       700,
 			}, nil
 		},
 	}
@@ -1238,7 +1265,7 @@ func TestLocalPersistenceOutboxHandlerMaterializeIncomingSelfTransferPackageReus
 	})
 	require.NoError(t, err)
 	require.Equal(t, "round-incoming", desc.RoundID)
-	require.Equal(t, parentCommitment, desc.CommitmentTxID)
+	require.Equal(t, ancestry[0].CommitmentTxID, desc.CommitmentTxID)
 }
 
 // TestLocalPersistenceOutboxHandlerIncomingAck asserts incoming ack requests
@@ -1263,6 +1290,21 @@ func buildTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
 
 	t.Helper()
 
+	ark, checkpoints, recipients, ancestry, recipientKey, operatorKey :=
+		buildFundedTestIncomingMaterialization(t)
+
+	return ark, checkpoints, recipients, ancestry[0].CommitmentTxID,
+		recipientKey, operatorKey
+}
+
+// buildFundedTestIncomingMaterialization returns the funding tree alongside
+// the signed package so persistence tests can supply independent ancestry.
+func buildFundedTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
+	[]*psbt.Packet, []ArkRecipientOutput, []vtxo.Ancestry,
+	*btcec.PrivateKey, *btcec.PublicKey) {
+
+	t.Helper()
+
 	operatorKey, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
 
@@ -1273,20 +1315,37 @@ func buildTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
 	require.NoError(t, err)
 
 	inputValue := btcutil.Amount(10000)
-	spentOutpoint := wire.OutPoint{
-		Hash: [32]byte{
-			0x11,
-		},
-		Index: 0,
-	}
+	input := newTestTransferInput(
+		t, inputOwnerKey, operatorKey.PubKey(), wire.OutPoint{},
+		inputValue,
+	)
+	ancestry, spentOutpoint := testCheckpointFunding(t, input.VTXO)
 
 	arkPSBT, checkpoints, recipients := buildSignedTestIncomingPackage(
 		t, operatorKey, inputOwnerKey, spentOutpoint, inputValue,
 		recipientKey,
 	)
 
-	return arkPSBT, checkpoints, recipients, spentOutpoint.Hash,
+	return arkPSBT, checkpoints, recipients, ancestry,
 		recipientKey, operatorKey.PubKey()
+}
+
+// testCheckpointFunding creates a round leaf paying the input descriptor and
+// returns the non-anchor outpoint the checkpoint must reference before signing.
+func testCheckpointFunding(t *testing.T,
+	input *vtxo.Descriptor) ([]vtxo.Ancestry, wire.OutPoint) {
+
+	t.Helper()
+	indexed, _ := expiryfixture.Round(
+		t, int64(input.Amount), input.PkScript, 300, 700, 0x11,
+	)
+	ancestry, err := vtxo.IndexedAncestryFromRPC(indexed)
+	require.NoError(t, err)
+	ancestry[0].InputIndices = []uint32{0}
+	outpoint, err := ancestry[0].TreePath.Root.GetNonAnchorOutpoint()
+	require.NoError(t, err)
+
+	return ancestry, *outpoint
 }
 
 // buildSignedTestIncomingPackage constructs an incoming package whose
@@ -1412,14 +1471,19 @@ func buildSignedTestIncomingPackageChain(t *testing.T) (PackageArtifact,
 
 	t.Helper()
 
-	return buildSignedTestIncomingPackageChainWithChildAmount(t, 10_000)
+	child, parent, _ := buildSignedTestIncomingPackageChainWithChildAmount(
+		t, 10_000,
+	)
+
+	return child, parent
 }
 
 // buildSignedTestIncomingPackageChainWithChildAmount constructs a signed
 // parent and child while allowing the child to self-declare a different input
 // value from the parent's real output.
 func buildSignedTestIncomingPackageChainWithChildAmount(t *testing.T,
-	childAmount btcutil.Amount) (PackageArtifact, PackageArtifact) {
+	childAmount btcutil.Amount) (PackageArtifact, PackageArtifact,
+	[]vtxo.Ancestry) {
 
 	t.Helper()
 
@@ -1436,12 +1500,15 @@ func buildSignedTestIncomingPackageChainWithChildAmount(t *testing.T,
 	require.NoError(t, err)
 
 	const parentAmount = btcutil.Amount(10_000)
+	input := newTestTransferInput(
+		t, parentInputOwner, operatorKey.PubKey(), wire.OutPoint{},
+		parentAmount,
+	)
+	ancestry, spent := testCheckpointFunding(t, input.VTXO)
 	parentArk, parentCheckpoints, parentRecipients :=
 		buildSignedTestIncomingPackage(
-			t, operatorKey, parentInputOwner, wire.OutPoint{
-				Hash:  chainhash.Hash{0x31},
-				Index: 0,
-			}, parentAmount, childInputOwner,
+			t, operatorKey, parentInputOwner, spent, parentAmount,
+			childInputOwner,
 		)
 
 	childArk, childCheckpoints, _ := buildSignedTestIncomingPackage(
@@ -1466,7 +1533,7 @@ func buildSignedTestIncomingPackageChainWithChildAmount(t *testing.T,
 		childCheckpoints,
 	)
 
-	return child, parent
+	return child, parent, ancestry
 }
 
 // buildTestIncomingMaterializationMultiInput is the two-checkpoint
@@ -1643,9 +1710,9 @@ func TestMaterializeIncomingBooksTheReceive(t *testing.T) {
 
 	ctx := t.Context()
 
-	arkPSBT, finalCheckpoints, recipients, parentCommitment, recipientKey,
+	arkPSBT, finalCheckpoints, recipients, ancestry, recipientKey,
 		operatorKey :=
-		buildTestIncomingMaterialization(t)
+		buildFundedTestIncomingMaterialization(t)
 
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	sink := actor.NewChannelTellOnlyRef[ledger.LedgerMsg](
@@ -1685,11 +1752,9 @@ func TestMaterializeIncomingBooksTheReceive(t *testing.T) {
 
 			return IncomingVTXOMetadata{
 				RoundID:        "round-incoming",
-				CommitmentTxID: parentCommitment,
-				Ancestry: validTestIncomingAncestry(
-					parentCommitment,
-				),
-				CreatedHeight: 700,
+				CommitmentTxID: ancestry[0].CommitmentTxID,
+				Ancestry:       ancestry,
+				CreatedHeight:  700,
 			}, nil
 		},
 	}

@@ -547,37 +547,6 @@ func (h *LocalPersistenceOutboxHandler) materializeIncoming(ctx context.Context,
 		metadataByOutput[match.OutputIndex] = match.Metadata
 	}
 
-	if h.PackageStore != nil {
-		err := h.persistIncomingAncestorPackages(
-			ctx, msg.AncestorPackages,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		err = h.PackageStore.UpsertPackage(
-			ctx, PackageDirectionIncoming, sessionIDHash,
-			msg.ArkPSBT, msg.FinalCheckpointPSBTs,
-		)
-		if err != nil {
-			isDirectionConflict := errors.Is(
-				err, libtypes.ErrOORPackageDirectionConflict,
-			)
-			if isDirectionConflict {
-				logger(ctx).DebugS(
-					ctx, "Reusing outgoing package for "+
-						"incoming materialization",
-					slog.String(
-						"session_id",
-						msg.SessionID.String(),
-					),
-				)
-			} else {
-				return nil, err
-			}
-		}
-	}
-
 	for i := range msg.Recipients {
 		recipient := msg.Recipients[i]
 		clientKey, err := h.ResolveIncomingClientKey(ctx, recipient)
@@ -702,6 +671,24 @@ func (h *LocalPersistenceOutboxHandler) materializeIncoming(ctx context.Context,
 		)
 		if err != nil {
 			return nil, err
+		}
+
+		// All recipients share one package graph. Verify it against the
+		// first owned output's authenticated ancestry before saving any
+		// artifacts, including on redelivery and seed recovery.
+		if len(materializedOutpoints) == 0 {
+			err := validateCheckpointFunding(
+				msg.FinalCheckpointPSBTs, msg.AncestorPackages,
+				metadata.Ancestry,
+			)
+			if err != nil {
+				return nil, &terminalOutboxError{cause: err}
+			}
+			if err := h.persistIncomingPackages(
+				ctx, msg,
+			); err != nil {
+				return nil, err
+			}
 		}
 
 		stored, shouldNotify, err := h.persistIncomingDescriptor(
@@ -874,6 +861,35 @@ func (h *LocalPersistenceOutboxHandler) emitVTXOsReceived(ctx context.Context,
 	}
 
 	return nil
+}
+
+// persistIncomingPackages saves the verified recovery graph before recording
+// its first wallet output. A self-transfer can reuse the sender's package.
+func (h *LocalPersistenceOutboxHandler) persistIncomingPackages(
+	ctx context.Context, msg *MaterializeIncomingVTXOsRequest) error {
+
+	if h.PackageStore == nil {
+		return nil
+	}
+	err := h.persistIncomingAncestorPackages(ctx, msg.AncestorPackages)
+	if err != nil {
+		return err
+	}
+	err = h.PackageStore.UpsertPackage(
+		ctx, PackageDirectionIncoming, chainhash.Hash(msg.SessionID),
+		msg.ArkPSBT, msg.FinalCheckpointPSBTs,
+	)
+	if errors.Is(err, libtypes.ErrOORPackageDirectionConflict) {
+		logger(ctx).DebugS(
+			ctx,
+			"Reusing outgoing package for incoming materialization",
+			slog.String("session_id", msg.SessionID.String()),
+		)
+
+		return nil
+	}
+
+	return err
 }
 
 // persistIncomingAncestorPackages stores chained OOR artifacts before the

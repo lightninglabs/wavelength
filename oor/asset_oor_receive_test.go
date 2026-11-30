@@ -32,7 +32,7 @@ func buildTestIncomingAssetGraph(t *testing.T, recipientKey *btcec.PublicKey,
 	operatorPriv *btcec.PrivateKey, exitDelay uint32,
 	assetRoot chainhash.Hash, assetRef string, assetAmount uint64,
 	extraOutputs ...oortx.RecipientOutput) (*psbt.Packet, []*psbt.Packet,
-	[]byte, []byte, []byte, *oortx.TaprootAssetTransfer) {
+	[]byte, []byte, []byte, *oortx.TaprootAssetTransfer, []vtxo.Ancestry) {
 
 	t.Helper()
 
@@ -61,6 +61,9 @@ func buildTestIncomingAssetGraph(t *testing.T, recipientKey *btcec.PublicKey,
 		assetAmount,
 		oortx.CarrierOriginRound,
 	)
+
+	ancestry, spent := testCheckpointFunding(t, inVTXO.VTXO)
+	inVTXO.VTXO.Outpoint = spent
 
 	collabLeaf, err := arkscript.MultiSigCollabTapLeaf(
 		senderPriv.PubKey(), operatorKey,
@@ -143,7 +146,7 @@ func buildTestIncomingAssetGraph(t *testing.T, recipientKey *btcec.PublicKey,
 	}
 
 	return arkPSBT, []*psbt.Packet{cpArtifact.PSBT}, recipPolicyBytes,
-		routingPkScript, composedPkScript, xfer
+		routingPkScript, composedPkScript, xfer, ancestry
 }
 
 // TestStartTransferRequestPreparedSubmitTLVRoundTrip verifies that
@@ -166,7 +169,7 @@ func TestStartTransferRequestPreparedSubmitTLVRoundTrip(t *testing.T) {
 	cpRoot := chainhash.Hash{0xbb}
 	const assetRef = "asset-usd"
 
-	arkPSBT, cps, recipPolicy, _, composedScript, _ :=
+	arkPSBT, cps, recipPolicy, _, composedScript, _, _ :=
 		buildTestIncomingAssetGraph(
 			t, recipPriv.PubKey(), operatorPriv, exitDelay,
 			assetRoot, assetRef, 500,
@@ -293,7 +296,7 @@ func TestIncomingTransferEventFromResponseAssetValidation(t *testing.T) {
 	const assetRef = "asset-usd"
 	const assetAmount = uint64(750)
 
-	arkPSBT, cps, recipPolicy, routingScript, composedScript, xfer :=
+	arkPSBT, cps, recipPolicy, routingScript, composedScript, xfer, _ :=
 		buildTestIncomingAssetGraph(
 			t, recipPriv.PubKey(), operatorPriv, exitDelay,
 			assetRoot, assetRef, assetAmount,
@@ -438,7 +441,8 @@ func TestLocalPersistenceHandlerIncomingAssetMaterialization(t *testing.T) {
 	const assetRef = "asset-usd"
 	const assetAmount = uint64(600)
 
-	arkPSBT, cps, recipPolicy, routingScript, composedScript, xfer :=
+	arkPSBT, cps, recipPolicy, routingScript, composedScript, xfer,
+		ancestry :=
 		buildTestIncomingAssetGraph(
 			t, recipPriv.PubKey(), operatorPriv, exitDelay,
 			assetRoot, assetRef, assetAmount,
@@ -457,7 +461,7 @@ func TestLocalPersistenceHandlerIncomingAssetMaterialization(t *testing.T) {
 		},
 	}}
 
-	commitmentID := chainhash.Hash{0x55}
+	commitmentID := ancestry[0].CommitmentTxID
 	baseMatch := IncomingMetadataMatch{
 		OutputIndex: 0,
 		Metadata: IncomingVTXOMetadata{
@@ -465,7 +469,7 @@ func TestLocalPersistenceHandlerIncomingAssetMaterialization(t *testing.T) {
 			CommitmentTxID: commitmentID,
 			ChainDepth:     1,
 			OperatorKey:    operatorPriv.PubKey(),
-			Ancestry:       validTestIncomingAncestry(commitmentID),
+			Ancestry:       ancestry,
 		},
 	}
 
@@ -633,10 +637,11 @@ func TestMultiEventIncomingReceivePass(t *testing.T) {
 	plainScript := bytes.Repeat([]byte{0x52}, 34)
 	plainScriptHash := sha256.Sum256(plainScript)
 
-	arkPSBT, cps, _, routingScript, _, xfer := buildTestIncomingAssetGraph(
-		t, recipPriv.PubKey(), operatorPriv, 144, chainhash.Hash{0xaa},
-		"asset-usd", 150,
-	)
+	arkPSBT, cps, _, routingScript, _, xfer, _ :=
+		buildTestIncomingAssetGraph(
+			t, recipPriv.PubKey(), operatorPriv, 144,
+			chainhash.Hash{0xaa}, "asset-usd", 150,
+		)
 	sessionID := SessionID(arkPSBT.UnsignedTx.TxHash())
 	hintA := NewIncomingHintKey(routingScript, 1)
 	hintB := NewIncomingHintKey(secondScript, 1)
@@ -911,7 +916,7 @@ func TestIncomingPersistSkipsTerminalAndCanonicalizesAssetRef(t *testing.T) {
 	assetRoot := chainhash.Hash{0xbb}
 	const assetRef = "asset-usd"
 	const assetAmount = uint64(200)
-	arkPSBT, cps, recipPolicy, _, composedScript, xfer :=
+	arkPSBT, cps, recipPolicy, _, composedScript, xfer, ancestry :=
 		buildTestIncomingAssetGraph(
 			t, recipPriv.PubKey(), operatorPriv, exitDelay,
 			assetRoot, assetRef, assetAmount,
@@ -958,7 +963,7 @@ func TestIncomingPersistSkipsTerminalAndCanonicalizesAssetRef(t *testing.T) {
 		},
 	}
 
-	commitmentID := chainhash.Hash{0x66}
+	commitmentID := ancestry[0].CommitmentTxID
 	matches := []IncomingMetadataMatch{
 		{
 			OutputIndex: assetIdx,
@@ -967,9 +972,7 @@ func TestIncomingPersistSkipsTerminalAndCanonicalizesAssetRef(t *testing.T) {
 				CommitmentTxID: commitmentID,
 				ChainDepth:     1,
 				OperatorKey:    operatorPriv.PubKey(),
-				Ancestry: validTestIncomingAncestry(
-					commitmentID,
-				),
+				Ancestry:       ancestry,
 			},
 		},
 		{
@@ -979,9 +982,7 @@ func TestIncomingPersistSkipsTerminalAndCanonicalizesAssetRef(t *testing.T) {
 				CommitmentTxID: commitmentID,
 				ChainDepth:     1,
 				OperatorKey:    operatorPriv.PubKey(),
-				Ancestry: validTestIncomingAncestry(
-					commitmentID,
-				),
+				Ancestry:       ancestry,
 			},
 		},
 	}
