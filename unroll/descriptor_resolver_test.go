@@ -5,10 +5,13 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/internal/expiryfixture"
 	"github.com/lightninglabs/wavelength/lib/tree"
+	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/stretchr/testify/require"
 )
@@ -227,8 +230,18 @@ func TestDescriptorResolverChainDepthZeroSkipsArtifactStore(t *testing.T) {
 
 	desc := makeValidDescriptor(t)
 	desc.ChainDepth = 0
+	treePath := emptyTree("zero")
+	treePath.Root.Outputs = []*wire.TxOut{{
+		Value: 1,
+		PkScript: []byte{
+			0x51,
+		},
+	}}
+	targetTxID, err := treePath.Root.TXID()
+	require.NoError(t, err)
+	desc.Outpoint = wire.OutPoint{Hash: targetTxID, Index: 0}
 	desc.Ancestry = []vtxo.Ancestry{{
-		TreePath:       emptyTree("zero"),
+		TreePath:       treePath,
 		CommitmentTxID: chainhash.HashH([]byte("commit-zero")),
 		TreeDepth:      1,
 	}}
@@ -250,6 +263,64 @@ func TestDescriptorResolverChainDepthZeroSkipsArtifactStore(t *testing.T) {
 		t, 0, artifacts.resolveCalls,
 		"ChainDepth=0 must not invoke ArtifactStore",
 	)
+}
+
+// TestDescriptorResolverLegacyZeroDepthLoadsArtifacts verifies a descriptor
+// persisted before receive-side depth authentication can still build a full
+// proof. Its target is absent from the round trees, so the resolver must load
+// the locally persisted OOR package even though ChainDepth is zero.
+func TestDescriptorResolverLegacyZeroDepthLoadsArtifacts(t *testing.T) {
+	t.Parallel()
+
+	candidate, _ := expiryfixture.Merge(t, false)
+	ancestry, err := vtxo.IndexedAncestryFromRPC(candidate)
+	require.NoError(t, err)
+	require.Len(t, candidate.GetAncestryPackages(), 1)
+
+	var targetHash chainhash.Hash
+	copy(targetHash[:], candidate.GetOutpoint().GetTxid())
+	target := wire.OutPoint{
+		Hash:  targetHash,
+		Index: candidate.GetOutpoint().GetVout(),
+	}
+
+	arkPacket, err := psbtutil.Parse(
+		candidate.GetAncestryPackages()[0].GetArkPsbt(),
+	)
+	require.NoError(t, err)
+	artifacts := &fakeArtifactStore{
+		packages: []*db.OORPackageBundle{{
+			SessionID: arkPacket.UnsignedTx.TxHash(),
+			ArkPSBT:   arkPacket,
+		}},
+	}
+	desc := &vtxo.Descriptor{
+		Outpoint:       target,
+		Amount:         btcutil.Amount(candidate.GetValueSat()),
+		PkScript:       candidate.GetPkScript(),
+		Ancestry:       ancestry,
+		RoundID:        candidate.GetRoundId(),
+		CommitmentTxID: ancestry[0].CommitmentTxID,
+		BatchExpiry:    1,
+		RelativeExpiry: 1,
+		ChainDepth:     0,
+		CreatedHeight:  1,
+		Status:         vtxo.VTXOStatusLive,
+	}
+	assembler := &LocalProofAssembler{
+		VTXOStore: &mockVTXOStore{
+			desc: desc,
+		},
+		ArtifactStore: artifacts,
+	}
+
+	proof, err := assembler.EnsureProof(t.Context(), target)
+	require.NoError(t, err)
+	require.Equal(t, 1, artifacts.resolveCalls)
+	output, err := proof.TargetOutput()
+	require.NoError(t, err)
+	require.Equal(t, int64(candidate.GetValueSat()), output.Value)
+	require.Equal(t, candidate.GetPkScript(), output.PkScript)
 }
 
 // TestDescriptorResolverChainDepthRequiresArtifactStore verifies that

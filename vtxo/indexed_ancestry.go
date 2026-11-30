@@ -82,6 +82,32 @@ func IndexedAncestryFromRPC(candidate *arkrpc.VTXO) ([]Ancestry, error) {
 	return ancestry, nil
 }
 
+// IndexedAncestryAndChainDepthFromRPC authenticates an indexed target and
+// returns a conservative OOR chain depth for local persistence. Each validated
+// ancestry package contributes at most one sequential OOR hop. Counting every
+// package can overstate a branched graph, which only reserves more exit time.
+// A larger advertised depth remains a conservative reserve for compatibility,
+// but it cannot decrease the authenticated floor.
+func IndexedAncestryAndChainDepthFromRPC(candidate *arkrpc.VTXO) ([]Ancestry,
+	uint32, error) {
+
+	ancestry, err := IndexedAncestryFromRPC(candidate)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	chainDepth := max(
+		candidate.GetChainDepth(),
+		uint32(
+			len(
+				candidate.GetAncestryPackages(),
+			),
+		),
+	)
+
+	return ancestry, chainDepth, nil
+}
+
 // expiryPackageTransaction reconstructs the signed wire transaction without
 // trusting PSBT prevout metadata. The target proof supplies actual parent
 // outputs to the script engine, so a forged WitnessUtxo cannot authenticate a

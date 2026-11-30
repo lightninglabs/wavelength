@@ -55,3 +55,26 @@ func TestRecoveryDescriptorFromIndexerRebuildsIndexerScript(t *testing.T) {
 
 	require.Equal(t, terms.VTXOExitDelay, desc.RelativeExpiry)
 }
+
+// TestRecoveryDescriptorFromIndexerFloorsChainDepth verifies wallet recovery
+// cannot recreate an OOR descriptor with less depth than its authenticated
+// package evidence.
+func TestRecoveryDescriptorFromIndexerFloorsChainDepth(t *testing.T) {
+	t.Parallel()
+
+	clientKey := testKeyDescriptor(t, 212)
+	operatorKey := testKeyDescriptor(t, 213)
+	terms := &libtypes.OperatorTerms{
+		PubKey:        operatorKey.PubKey,
+		VTXOExitDelay: recoveryTestExitDelay,
+	}
+	indexed, _ := expiryfixture.Merge(t, false)
+	indexed.ChainDepth = 0
+
+	desc, ok, err := recoveryDescriptorFromIndexer(
+		indexed, clientKey, terms,
+	)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, 1, desc.ChainDepth)
+}

@@ -163,7 +163,8 @@ func incomingMetadataFromRPC(candidate *arkrpc.VTXO) (IncomingVTXOMetadata,
 			"missing commitment txid")
 	}
 
-	ancestry, err := vtxo.IndexedAncestryFromRPC(candidate)
+	ancestry, chainDepth, err :=
+		vtxo.IndexedAncestryAndChainDepthFromRPC(candidate)
 	if err != nil {
 		return IncomingVTXOMetadata{}, fmt.Errorf("convert ancestry "+
 			"paths: %w", err)
@@ -183,7 +184,7 @@ func incomingMetadataFromRPC(candidate *arkrpc.VTXO) (IncomingVTXOMetadata,
 		RoundID:        candidate.GetRoundId(),
 		CommitmentTxID: commitmentTxID,
 		BatchExpiry:    0,
-		ChainDepth:     int(candidate.GetChainDepth()),
+		ChainDepth:     int(chainDepth),
 		CreatedHeight:  candidate.GetCreatedHeight(),
 		OperatorKey:    operatorKey,
 		Ancestry:       ancestry,

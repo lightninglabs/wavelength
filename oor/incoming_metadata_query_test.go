@@ -1,6 +1,7 @@
 package oor
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -8,6 +9,7 @@ import (
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/internal/expiryfixture"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestIsIncomingMetadataCorrelationID verifies only durable incoming metadata
@@ -71,6 +73,39 @@ func TestIncomingMetadataFromRPCRejectsInvalidOperatorKey(t *testing.T) {
 	candidate.OperatorPubkey = []byte{0x02}
 	_, err := incomingMetadataFromRPC(candidate)
 	require.ErrorContains(t, err, "parse indexer vtxo operator pubkey")
+}
+
+// TestIncomingMetadataFromRPCFloorsChainDepth verifies the durable receive
+// path persists the package-authenticated OOR depth while preserving a larger
+// indexer report.
+func TestIncomingMetadataFromRPCFloorsChainDepth(t *testing.T) {
+	t.Parallel()
+
+	candidate, _ := expiryfixture.Merge(t, false)
+	require.Len(t, candidate.GetAncestryPackages(), 1)
+
+	for _, reported := range []uint32{0, 3} {
+		reported := reported
+		t.Run(fmt.Sprintf("reported_%d", reported), func(t *testing.T) {
+			t.Parallel()
+
+			candidate, ok := proto.Clone(candidate).(*arkrpc.VTXO)
+			require.True(t, ok)
+			candidate.ChainDepth = reported
+
+			metadata, err := incomingMetadataFromRPC(candidate)
+			require.NoError(t, err)
+			require.Equal(
+				t,
+				int(
+					max(
+						reported, uint32(1),
+					),
+				),
+				metadata.ChainDepth,
+			)
+		})
+	}
 }
 
 // TestIncomingMetadataFromRPCRejectsZeroTreeDepth is the unit-level

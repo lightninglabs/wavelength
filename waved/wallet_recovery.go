@@ -510,7 +510,8 @@ func recoveryDescriptorFromIndexer(indexed *arkrpc.VTXO,
 		return nil, false, fmt.Errorf("encode policy: %w", err)
 	}
 
-	ancestry, err := vtxo.IndexedAncestryFromRPC(indexed)
+	ancestry, chainDepth, err :=
+		vtxo.IndexedAncestryAndChainDepthFromRPC(indexed)
 	if err != nil {
 		return nil, false, fmt.Errorf("convert ancestry: %w", err)
 	}
@@ -535,7 +536,7 @@ func recoveryDescriptorFromIndexer(indexed *arkrpc.VTXO,
 		CommitmentTxID: *commitmentTxID,
 		BatchExpiry:    0,
 		RelativeExpiry: exitDelay,
-		ChainDepth:     int(indexed.GetChainDepth()),
+		ChainDepth:     int(chainDepth),
 		CreatedHeight:  indexed.GetCreatedHeight(),
 		Status:         status,
 
