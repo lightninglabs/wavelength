@@ -186,6 +186,20 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   ready, `initEmbeddedAssets` calls `ResumeReceives` after `ResumeTransfers`.
   The engine then holds one mailbox stream open per stored address and works
   on the receives an earlier run left unfinished.
+- `assetSendConfig` (`asset_receive_native.go`) hands the engine its
+  `embedded.SendConfig`: the courier dialer of the receive configuration, and
+  `anchorWallet` (`asset_sends.go`), which pays for the anchor transaction of
+  a send from the daemon wallet through `depositFunder`. The engine hands the
+  wallet the outputs of the anchor transaction only, so the outputs-only
+  funding of deposits applies, under `anchorInputLockID` for
+  `anchorInputLeaseExpiry`. When the wallet's confirmed Taproot and P2WPKH
+  coins, each counted at its value less the fee for spending it, cannot fund
+  those outputs and the fee of one more Taproot input and a change output,
+  `FundAnchor` fails with an `anchorFundsError`. Its shortfall, at least 330
+  sats, funds the send in one payment. On regtest and simnet, whose chain backend often has no fee
+  estimate, the anchor wallet falls back to 2 sat/vB; elsewhere a send fails
+  without an estimate. The js/wasm build returns no send configuration, and
+  `Server.assetSender` stays nil there.
 - `assetKeyRing.ECDH` and `SignMessageSchnorr` decrypt a mailbox message and
   answer a mailbox challenge with the script key of an address. An lnd
   wallet uses lnd's signer (`DeriveSharedKey`, and `SignMessage` for a

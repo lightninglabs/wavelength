@@ -235,6 +235,11 @@ type Server struct {
 	// addresses and receives at them.
 	assetAddresses bool
 
+	// assetSender pays Taproot Asset addresses from the asset engine,
+	// with the daemon wallet paying for the anchor transactions. It is nil
+	// unless the engine has a send configuration.
+	assetSender assetSender
+
 	// assetClaimer claims asset deposits and asset VTXOs back to the
 	// asset wallet of the asset backend, nil when assets are disabled.
 	assetClaimer assetClaimer

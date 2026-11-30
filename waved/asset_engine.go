@@ -73,6 +73,10 @@ func (s *Server) initEmbeddedAssets(ctx context.Context, store *db.Store) (
 	if err != nil {
 		return nil, err
 	}
+	send, err := s.assetSendConfig()
+	if err != nil {
+		return nil, err
+	}
 	client, err := embedded.NewClient(&embedded.Config{
 		Network:   tapsdk.Network(s.cfg.Network),
 		Store:     engineStore,
@@ -82,6 +86,7 @@ func (s *Server) initEmbeddedAssets(ctx context.Context, store *db.Store) (
 		GroupKeys: groupKeys,
 		Logger:    &assetEngineLogger{log: s.log},
 		Receive:   receive,
+		Send:      send,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create asset engine: %w", err)
@@ -110,6 +115,9 @@ func (s *Server) initEmbeddedAssets(ctx context.Context, store *db.Store) (
 	s.assetClient = client
 	s.embeddedAssets = client
 	s.assetAddresses = receive != nil
+	if send != nil {
+		s.assetSender = client
+	}
 	s.assetVTXOVerifier = &groupTrustingVerifier{
 		verifier: verifier,
 		engine:   client,
