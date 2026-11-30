@@ -13,7 +13,6 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkrpc"
@@ -163,6 +162,10 @@ type IncomingVTXOExtras struct {
 	// fails the validateProofDescriptorShape gate; the unroll FSM
 	// rejects empty-ancestry targets before advancing.
 	Ancestry []Ancestry
+
+	// IndexedCommitmentTxID selects the primary parent of a cross-round
+	// output. It is only a hint until matched against Ancestry.
+	IndexedCommitmentTxID []byte
 
 	// CreatedHeight is the earliest locally confirmed commitment
 	// height after the production fetcher authenticates the ancestry.
@@ -369,14 +372,6 @@ func (h *IncomingVTXOHandler) prepare(ctx context.Context,
 		return fn.Ok[*Descriptor](nil)
 	}
 
-	// Use the commitment tx ID from the event, which references
-	// the round's commitment transaction. This is distinct from
-	// the leaf txid in the outpoint.
-	var commitTxID chainhash.Hash
-	if len(evt.CommitmentTxid) == chainhash.HashSize {
-		copy(commitTxID[:], evt.CommitmentTxid)
-	}
-
 	policyTemplate, err := arkscript.EncodeStandardVTXOTemplate(
 		rec.ClientKey.PubKey, operatorKey, exitDelay,
 	)
@@ -398,7 +393,6 @@ func (h *IncomingVTXOHandler) prepare(ctx context.Context,
 		OperatorKey:    operatorKey,
 		TapScript:      tapscript,
 		RoundID:        evt.RoundId,
-		CommitmentTxID: commitTxID,
 		BatchExpiry:    0,
 		RelativeExpiry: exitDelay,
 		Status:         VTXOStatusLive,
@@ -467,6 +461,13 @@ func (h *IncomingVTXOHandler) prepare(ctx context.Context,
 			),
 		)
 	}
+	commitment, err := PrimaryCommitment(
+		extras.Ancestry, extras.IndexedCommitmentTxID,
+	)
+	if err != nil {
+		return fn.Err[*Descriptor](err)
+	}
+	desc.CommitmentTxID = commitment
 	desc.Ancestry = extras.Ancestry
 	desc.CreatedHeight = extras.CreatedHeight
 	desc.BatchExpiry = extras.BatchExpiry

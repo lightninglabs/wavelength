@@ -198,9 +198,8 @@ func ancestryFragmentKeyFromBytes(commitment chainhash.Hash,
 // that wrote (or upserted) the parent vtxos row to preserve referential
 // integrity.
 //
-// An empty slice deletes any existing rows but inserts none. This
-// matches the round-create path where the VTXO manager has not yet
-// filled in finalized lineage.
+// A minimal round descriptor can arrive before or after the full proof.
+// An empty slice leaves any previously stored proof intact.
 //
 // The function performs three defensive checks before any row is
 // inserted: the slice is at most maxAncestryRowsPerVTXO long, every
@@ -217,6 +216,10 @@ func ancestryFragmentKeyFromBytes(commitment chainhash.Hash,
 func upsertAncestryPaths(ctx context.Context, q ancestryStore,
 	outpointHash []byte, outpointIndex int32,
 	ancestry []vtxo.Ancestry) error {
+
+	if len(ancestry) == 0 {
+		return nil
+	}
 
 	if len(ancestry) > maxAncestryRowsPerVTXO {
 		return fmt.Errorf("ancestry has %d rows, max %d", len(ancestry),

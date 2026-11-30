@@ -114,6 +114,14 @@ func (m *mockVTXOSaver) GetVTXO(_ context.Context, outpoint wire.OutPoint) (
 	return nil, ErrVTXONotFound
 }
 
+// testReceiveAncestry supplies one verified commitment for tests that stub
+// the chain lookup and exercise durable event handling.
+func testReceiveAncestry() []Ancestry {
+	id := chainhash.Hash{1}
+
+	return []Ancestry{{CommitmentTxID: id}}
+}
+
 // TestIncomingVTXOHandlerRetriesAuthenticatedExpiryWrite proves a failed save
 // does not consume the event or lose the authenticated scalar. Redelivery
 // recomputes the proof and persists the same expiry before notification.
@@ -150,9 +158,7 @@ func TestIncomingVTXOHandlerRetriesAuthenticatedExpiryWrite(t *testing.T) {
 					Value:    50_000,
 					PkScript: pkScript,
 				},
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:    testReceiveAncestry(),
 				BatchExpiry: 800_144,
 			}, nil
 		},
@@ -216,9 +222,7 @@ func TestIncomingVTXODurableBehaviorPostponesAuthenticationFailure(
 					Value:    50_000,
 					PkScript: pkScript,
 				},
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:    testReceiveAncestry(),
 				BatchExpiry: 900_144,
 			}, nil
 		},
@@ -247,6 +251,7 @@ func TestIncomingVTXODurableBehaviorPostponesAuthenticationFailure(
 	// An older binary may have saved the indexer's different height
 	// before losing the ack. Derived metadata is not output identity.
 	saver.saved[0].CreatedHeight = 900_100
+	msg.Event.CommitmentTxid = nil
 	_, err = behavior.Receive(t.Context(), msg, exec).Unpack()
 	require.NoError(t, err)
 	require.Equal(t, 1, exec.commits)
@@ -292,9 +297,7 @@ func TestIncomingVTXODurableBehaviorReloadsTerminatedReplay(t *testing.T) {
 						Value:    50_000,
 						PkScript: pkScript,
 					},
-					Ancestry: []Ancestry{
-						{},
-					},
+					Ancestry:    testReceiveAncestry(),
 					BatchExpiry: 900_144,
 				}, nil
 			},
@@ -319,10 +322,12 @@ func TestIncomingVTXODurableBehaviorReloadsTerminatedReplay(t *testing.T) {
 
 	saver.saved[0].Status = VTXOStatusSpent
 	saver.saved[0].CreatedHeight = 900_100
+	msg.Event.CommitmentTxid = nil
 	_, err = behavior.Receive(t.Context(), msg, exec).Unpack()
 	require.NoError(t, err)
 	require.Len(t, manager.captured(), 1)
 	require.Equal(t, VTXOStatusSpent, saver.saved[0].Status)
+	require.Equal(t, chainhash.Hash{1}, saver.saved[0].CommitmentTxID)
 }
 
 // TestIncomingVTXOCodecRoundTrip proves the complete push event survives the
@@ -410,9 +415,7 @@ func TestIncomingVTXOHandlerOwnedScript(t *testing.T) {
 				},
 				CreatedHeight: 799_500,
 				BatchExpiry:   800_000,
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:      testReceiveAncestry(),
 			}, nil
 		},
 	})
@@ -534,6 +537,7 @@ func testIncomingVTXOCreationHeight(t *testing.T, createdHeight int32) {
 	require.NoError(t, err)
 	require.Len(t, saver.saved, 1)
 	desc := saver.saved[0]
+	require.Equal(t, commitment.TxHash(), desc.CommitmentTxID)
 	require.EqualValues(t, createdHeight, desc.CreatedHeight)
 	require.EqualValues(t, batchExpiry, desc.BatchExpiry)
 	expiryCfg := DefaultExpiryConfig()
@@ -633,6 +637,7 @@ func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {
 	var txid chainhash.Hash
 	txid[0] = 0x01
 
+	ancestry := testReceiveAncestry()
 	for _, expiry := range []int32{0, -1} {
 		t.Run(fmt.Sprintf("expiry %d", expiry), func(t *testing.T) {
 			t.Parallel()
@@ -648,10 +653,8 @@ func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {
 						IncomingVTXOExtras, error) {
 
 						return IncomingVTXOExtras{
-							Output: output,
-							Ancestry: []Ancestry{
-								{},
-							},
+							Output:      output,
+							Ancestry:    ancestry,
 							BatchExpiry: 800_144,
 						}, nil
 					},

@@ -28,6 +28,10 @@ import (
 	"github.com/lightningnetwork/lnd/keychain"
 )
 
+// ErrVTXOCommitmentConflict identifies a replay incompatible with the stored
+// proof. Retrying the same data cannot reconcile these two identities.
+var ErrVTXOCommitmentConflict = errors.New("VTXO commitment conflict")
+
 // VTXOPersistenceStore implements the vtxo.VTXOStore interface using the
 // BatchedTx pattern for transaction-safe VTXO lifecycle operations.
 type VTXOPersistenceStore struct {
@@ -92,8 +96,8 @@ func (s *VTXOPersistenceStore) logger(ctx context.Context) btclog.Logger {
 	return s.Log.UnwrapOr(build.LoggerFromContext(ctx))
 }
 
-// SaveVTXO persists a new VTXO to storage. Called when a VTXO actor is created.
-// Returns error if a VTXO with the same outpoint already exists.
+// SaveVTXO inserts or enriches a descriptor and its ancestry in one
+// transaction. Replays must preserve the existing commitment identity.
 func (s *VTXOPersistenceStore) SaveVTXO(
 	ctx context.Context, desc *vtxo.Descriptor,
 ) error {
@@ -1122,7 +1126,7 @@ func (s *VTXOPersistenceStore) descriptorToInsertParams(ctx context.Context,
 	if err != nil {
 		return InsertVTXOParams{}, err
 	}
-	if err := validateAssetVTXOReplay(ctx, q, desc); err != nil {
+	if err := validateVTXOReplay(ctx, q, desc); err != nil {
 		return InsertVTXOParams{}, err
 	}
 	var assetRoot []byte
@@ -1161,7 +1165,7 @@ func (s *VTXOPersistenceStore) descriptorToInsertParams(ctx context.Context,
 		BatchExpiry:    desc.BatchExpiry,
 		ChainDepth:     int32(desc.ChainDepth),
 		CreatedHeight:  desc.CreatedHeight,
-		CommitmentTxid: desc.CommitmentTxID[:],
+		CommitmentTxid: commitmentBytes(desc.CommitmentTxID),
 		Spent:          false,
 		CreationTime:   nowUnix,
 		LastUpdateTime: nowUnix,
@@ -1414,3 +1418,94 @@ func (s *VTXOPersistenceStore) deriveDescriptorParts(ctx context.Context,
 
 // Compile-time check that VTXOPersistenceStore implements vtxo.VTXOStore.
 var _ vtxo.VTXOStore = (*VTXOPersistenceStore)(nil)
+
+// commitmentBytes encodes an unknown commitment as the empty blob expected
+// by InsertVTXO. A partial writer can then enrich other fields without
+// overwriting an existing identity with 32 zero bytes.
+func commitmentBytes(id chainhash.Hash) []byte {
+	if id == (chainhash.Hash{}) {
+		return []byte{}
+	}
+
+	return id[:]
+}
+
+// validateVTXOReplay checks immutable fields in the serializable transaction
+// that writes both the descriptor and its ancestry. Both round finalization
+// and wallet saves pass through this check.
+func validateVTXOReplay(ctx context.Context, q RoundStore,
+	desc *vtxo.Descriptor) error {
+
+	row, err := q.GetVTXO(ctx, sqlc.GetVTXOParams{
+		OutpointHash:  desc.Outpoint.Hash[:],
+		OutpointIndex: int32(desc.Outpoint.Index),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := validateCommitmentReplay(ctx, q, row, desc); err != nil {
+		return err
+	}
+
+	return validateAssetVTXOReplay(row, desc)
+}
+
+// validateCommitmentReplay permits a missing identity to be filled. An older
+// wallet could also save a nonzero notification ID beside the correct proof.
+// Replace that ID only when the stored proof names the incoming commitment
+// and excludes the old one. A conflicting write rolls back both tables.
+func validateCommitmentReplay(ctx context.Context, q RoundStore, row VTXORow,
+	desc *vtxo.Descriptor) error {
+
+	var zero chainhash.Hash
+	primary := desc.CommitmentTxID
+	stored := row.CommitmentTxid
+	if primary == zero && len(desc.Ancestry) == 0 {
+		return nil
+	}
+	// A writer replacing proof rows must retain the fragment backing its
+	// primary commitment. Partial descriptors carry no replacement proof.
+	if len(desc.Ancestry) > 0 && primary != zero &&
+		!slices.ContainsFunc(
+			desc.Ancestry,
+			func(path vtxo.Ancestry) bool {
+				return path.CommitmentTxID == primary
+			},
+		) {
+		return fmt.Errorf("%w: replacement ancestry for %s is missing "+
+			"primary commitment", ErrVTXOCommitmentConflict,
+			desc.Outpoint)
+	}
+	if len(stored) == 0 || bytes.Equal(stored, zero[:]) ||
+		bytes.Equal(stored, primary[:]) {
+		return nil
+	}
+
+	paths, err := q.ListVTXOAncestryPaths(
+		ctx, sqlc.ListVTXOAncestryPathsParams{
+			VtxoOutpointHash:  row.OutpointHash,
+			VtxoOutpointIndex: row.OutpointIndex,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	var backed bool
+	for _, path := range paths {
+		if bytes.Equal(path.CommitmentTxid, stored) {
+			backed = false
+			break
+		}
+		if bytes.Equal(path.CommitmentTxid, primary[:]) {
+			backed = true
+		}
+	}
+	if backed && primary != zero {
+		return nil
+	}
+
+	return fmt.Errorf("%w for %s", ErrVTXOCommitmentConflict, desc.Outpoint)
+}

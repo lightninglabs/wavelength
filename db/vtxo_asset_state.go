@@ -2,14 +2,11 @@ package db
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/vtxo"
 )
 
@@ -97,21 +94,8 @@ func decodeAssetVTXOState(row VTXORow) (*vtxo.Descriptor, error) {
 	return desc, nil
 }
 
-// validateAssetVTXOReplay keeps an outpoint's asset identity immutable while
-// allowing a minimal round row to be enriched with its verified leaf state.
-func validateAssetVTXOReplay(ctx context.Context, q RoundStore,
-	desc *vtxo.Descriptor) error {
-
-	row, err := q.GetVTXO(ctx, sqlc.GetVTXOParams{
-		OutpointHash:  desc.Outpoint.Hash[:],
-		OutpointIndex: int32(desc.Outpoint.Index),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+// validateAssetVTXOReplay checks stored asset fields before enriching a row.
+func validateAssetVTXOReplay(row VTXORow, desc *vtxo.Descriptor) error {
 	if row.TaprootAssetRoot == nil && desc.TaprootAssetRoot == nil {
 		return nil
 	}
