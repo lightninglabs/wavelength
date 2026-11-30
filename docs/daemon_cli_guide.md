@@ -492,6 +492,28 @@ wavecli dev daemon SyncAssetReceives
 wavecli dev daemon ListAssetReceives
 ```
 
+### `dev daemon EstimateAssetSend` / `SendAsset` / `ListAssetSends`
+
+Pay a version 2 Taproot Asset address from the daemon's asset wallet. The units
+can come from every issuance of the asset. The daemon wallet pays the miner fee
+of the anchor transaction and the satoshis that the recipient's anchor output
+holds.
+
+`EstimateAssetSend` reports both before anything is sent. When the daemon
+wallet holds too little, it reports the shortfall instead, with a daemon wallet
+address to fund. `SendAsset` pays the address once per `request_id`: a retry
+with the same ID returns the first send, and another address or amount under
+it fails. An address of the daemon's own asset wallet is refused.
+Once the anchor transaction confirms, the daemon hands the proofs to the proof
+courier the address names. `ListAssetSends` lists the sends with the units sent
+and the height of the confirming block.
+
+```bash
+wavecli dev daemon EstimateAssetSend --address <address> --amount 25
+wavecli dev daemon SendAsset --request_id pay-1 --address <address> --amount 25
+wavecli dev daemon ListAssetSends
+```
+
 ### `dev daemon deposit-asset` / `dev daemon list-asset-deposits`
 
 Fund a boarding output holding a Taproot Asset from the asset wallet, and list

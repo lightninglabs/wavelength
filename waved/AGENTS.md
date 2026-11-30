@@ -222,6 +222,21 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   text.
 - `SyncAssetReceives` runs one mailbox pass (`embedded.Client.SyncReceives`)
   and maps a failed pass to `Unavailable`.
+- `SendAsset` pays a Taproot Asset address through the engine's `SendAsset`,
+  which `anchorWallet` funds. The engine records each send under the label
+  `asset-send/<fingerprint>/<request_id>` before it broadcasts, where the
+  fingerprint hashes the address and amount, and returns a recorded send
+  even when its broadcast fails. Under `RPCServer.assetSendMu`, a retry of a
+  request ID finds the first send by that label, and another address or
+  amount under the same ID fails with `AlreadyExists`. `ListAssetSends`
+  reads the sends from the engine's transfers with that label; the units
+  sent are those of the outputs whose script key the wallet does not hold,
+  which is why a send or estimate to an address of the wallet itself is
+  refused. `EstimateAssetSend` runs the engine's `EstimateSend`. When the
+  anchor wallet fails with an `anchorFundsError`, it reports the shortfall
+  with a new daemon wallet address (`NewWalletAddress`), which is why the
+  call is granted as a write. All three calls return `Unimplemented` where
+  the engine has no send configuration.
 - The engine's `Logger.Errorf` covers every failure the engine retries, a
   dropped mailbox stream included, so `assetEngineLogger` writes it at Info.
 - The engine follows a confirmed receive through re-orgs. When the
