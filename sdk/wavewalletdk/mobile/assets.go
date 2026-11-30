@@ -126,6 +126,76 @@ func SyncAssetReceives() error {
 	return client.SyncAssetReceives(ctx)
 }
 
+// EstimateAssetSend reports what paying a Taproot Asset address costs the
+// backing wallet, and sends nothing. reqJSON decodes to
+// wavewalletdk.EstimateAssetSendRequest; the response is
+// wavewalletdk.AssetSendEstimate.
+func EstimateAssetSend(reqJSON []byte) ([]byte, error) {
+	client, parentCtx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	var req wavewalletdk.EstimateAssetSendRequest
+	if err := decode(reqJSON, &req); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, assetWriteTimeout)
+	defer cancel()
+
+	estimate, err := client.EstimateAssetSend(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(estimate)
+}
+
+// SendAsset pays a Taproot Asset address from the asset wallet. reqJSON
+// decodes to wavewalletdk.SendAssetRequest; the response is
+// wavewalletdk.AssetSend. A retry with the same RequestID returns the first
+// send instead of paying again.
+func SendAsset(reqJSON []byte) ([]byte, error) {
+	client, parentCtx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	var req wavewalletdk.SendAssetRequest
+	if err := decode(reqJSON, &req); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, assetWriteTimeout)
+	defer cancel()
+
+	send, err := client.SendAsset(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(send)
+}
+
+// ListAssetSends returns the sends of the asset wallet, oldest first, as a
+// JSON array of wavewalletdk.AssetSend.
+func ListAssetSends() ([]byte, error) {
+	client, parentCtx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := readContext(parentCtx)
+	defer cancel()
+
+	sends, err := client.ListAssetSends(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(sends)
+}
+
 // DepositAsset funds a boarding output holding a Taproot Asset. reqJSON
 // decodes to wavewalletdk.DepositAssetRequest; the response is
 // wavewalletdk.AssetDeposit. A retry with the same RequestID resumes the

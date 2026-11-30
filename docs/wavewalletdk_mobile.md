@@ -34,7 +34,7 @@ The package is gated behind three build tags — `mobile`, `wavewalletrpc`, and
 
 | Shape | Convention | Verbs |
 |-------|-----------|-------|
-| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `NewAssetFundingAddress`, `ListOwnedAssets`, `NewAssetAddress`, `ListAssetAddresses`, `ListAssetReceives`, `DepositAsset`, `ListAssetDeposits`, `BoardAssetDeposit` |
+| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `NewAssetFundingAddress`, `ListOwnedAssets`, `NewAssetAddress`, `ListAssetAddresses`, `ListAssetReceives`, `EstimateAssetSend`, `SendAsset`, `ListAssetSends`, `DepositAsset`, `ListAssetDeposits`, `BoardAssetDeposit` |
 | Lifecycle JSON | **JSON `[]byte` in / out** (throwing) | `StartExternalSeedWallet` |
 | Streaming | **pull handle** `Subscription{ next() []byte; close() }` | `Subscribe` |
 | Hot-path scalars | **plain `int64`/`bool`** | `ConfirmedBalanceSat`, `PendingInboundSat`, `WalletReady`, `IsRunning` |
@@ -239,6 +239,17 @@ return `AssetAddress` and `AssetReceive` arrays. `SyncAssetReceives` takes
 and returns nothing: it reads the mailboxes once, and an app calls it when it
 returns to the foreground, where no mailbox connection survived. A browser
 opens no connection to a courier, so the address verbs are not part of the
+WebAssembly host.
+
+`SendAsset` pays a version 2 Taproot Asset address, with units of every
+issuance of the asset, and takes a `RequestID`: a retry with the same ID
+returns the first send instead of paying again. The wallet's own Bitcoin pays
+the miner fee of the anchor transaction and the satoshis of the recipient's
+anchor output. `EstimateAssetSend` reports both before the user confirms,
+and when the wallet holds too little, reports `FundingShortfallSat` with a
+`FundingAddress` to fund instead. `ListAssetSends` returns the sends as
+`AssetSend` objects, with a `ConfirmationHeight` of zero until the anchor
+transaction confirms. Like the address verbs, these are not part of the
 WebAssembly host.
 
 ## Building the bindings
