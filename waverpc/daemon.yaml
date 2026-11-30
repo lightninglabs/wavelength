@@ -134,6 +134,15 @@ http:
     - selector: waverpc.DaemonService.SyncAssetReceives
       post: /v1/daemon/sync-asset-receives
       body: "*"
+    - selector: waverpc.DaemonService.EstimateAssetSend
+      post: /v1/daemon/estimate-asset-send
+      body: "*"
+    - selector: waverpc.DaemonService.SendAsset
+      post: /v1/daemon/send-asset
+      body: "*"
+    - selector: waverpc.DaemonService.ListAssetSends
+      post: /v1/daemon/list-asset-sends
+      body: "*"
     - selector: waverpc.DaemonService.JoinNextRound
       post: /v1/daemon/join-next-round
       body: "*"

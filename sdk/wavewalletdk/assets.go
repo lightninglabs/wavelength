@@ -115,6 +115,90 @@ type AssetReceive struct {
 	ConfirmationHeight uint32
 }
 
+// EstimateAssetSendRequest names a payment to a Taproot Asset address whose
+// cost to estimate.
+type EstimateAssetSendRequest struct {
+	// Address is the version 2 Taproot Asset address to pay.
+	Address string
+
+	// Amount is the number of asset units to send. An address that names
+	// an amount takes zero or that amount.
+	Amount AssetUnits
+
+	// SatPerVByte is the fee rate of the anchor transaction. Zero uses
+	// the chain backend's estimate for confirmation within 6 blocks.
+	SatPerVByte uint64
+}
+
+// AssetSendEstimate is what paying a Taproot Asset address costs the backing
+// wallet: the miner fee of the anchor transaction and the satoshis that the
+// recipient's anchor output holds. A backing wallet that holds too little
+// reports its shortfall instead, with an address to fund.
+type AssetSendEstimate struct {
+	// SatPerVByte is the fee rate of the anchor transaction, rounded up.
+	SatPerVByte uint64
+
+	// ChainFeeSat is the miner fee of the anchor transaction, zero when
+	// the backing wallet holds too little.
+	ChainFeeSat int64
+
+	// RecipientAnchorSat is the satoshis that the recipient's anchor
+	// output holds, zero when the backing wallet holds too little.
+	RecipientAnchorSat int64
+
+	// FundingShortfallSat is how many more satoshis the backing wallet
+	// needs for the send, zero when it can pay.
+	FundingShortfallSat int64
+
+	// FundingAddress is a backing-wallet address that takes the
+	// shortfall, empty when there is none.
+	FundingAddress string
+}
+
+// SendAssetRequest pays a Taproot Asset address from the asset wallet.
+type SendAssetRequest struct {
+	// RequestID identifies the send and is required. A retry with the
+	// same ID returns the first send instead of paying again, and another
+	// address or amount under it fails.
+	RequestID string
+
+	// Address is the version 2 Taproot Asset address to pay.
+	Address string
+
+	// Amount is the number of asset units to send. An address that names
+	// an amount takes zero or that amount.
+	Amount AssetUnits
+
+	// SatPerVByte is the fee rate of the anchor transaction. Zero uses
+	// the chain backend's estimate for confirmation within 6 blocks.
+	SatPerVByte uint64
+}
+
+// AssetSend is a payment of the asset wallet to a Taproot Asset address.
+type AssetSend struct {
+	// RequestID is the ID the send was made under.
+	RequestID string
+
+	// AnchorTxid is the ID of the transaction that anchors the send.
+	AnchorTxid string
+
+	// AssetRef is the group key of a grouped asset, else the asset ID.
+	AssetRef string
+
+	// Amount is the number of asset units sent.
+	Amount AssetUnits
+
+	// ChainFeeSat is the miner fee of the anchor transaction.
+	ChainFeeSat int64
+
+	// ConfirmationHeight is the height of the block that confirms the
+	// anchor transaction, zero while it is unconfirmed.
+	ConfirmationHeight uint32
+
+	// Timestamp is when the wallet recorded the send, in Unix seconds.
+	Timestamp int64
+}
+
 // DepositAssetRequest funds a boarding output holding a Taproot Asset.
 type DepositAssetRequest struct {
 	// RequestID identifies the deposit; a retry with the same ID resumes
@@ -281,6 +365,66 @@ func (c *Client) SyncAssetReceives(ctx context.Context) error {
 	return nil
 }
 
+// EstimateAssetSend reports what paying a Taproot Asset address costs the
+// backing wallet, and sends nothing.
+func (c *Client) EstimateAssetSend(ctx context.Context,
+	req EstimateAssetSendRequest) (*AssetSendEstimate, error) {
+
+	resp, err := c.daemon.EstimateAssetSend(
+		ctx, &waverpc.EstimateAssetSendRequest{
+			Address:     req.Address,
+			Amount:      uint64(req.Amount),
+			SatPerVbyte: req.SatPerVByte,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("estimate asset send: %w", err)
+	}
+
+	return &AssetSendEstimate{
+		SatPerVByte:         resp.GetSatPerVbyte(),
+		ChainFeeSat:         resp.GetChainFeeSat(),
+		RecipientAnchorSat:  resp.GetRecipientAnchorSat(),
+		FundingShortfallSat: resp.GetFundingShortfallSat(),
+		FundingAddress:      resp.GetFundingAddress(),
+	}, nil
+}
+
+// SendAsset pays a Taproot Asset address from the asset wallet, once per
+// request ID. The backing wallet pays for the anchor transaction.
+func (c *Client) SendAsset(ctx context.Context, req SendAssetRequest) (
+	*AssetSend, error) {
+
+	resp, err := c.daemon.SendAsset(ctx, &waverpc.SendAssetRequest{
+		RequestId:   req.RequestID,
+		Address:     req.Address,
+		Amount:      uint64(req.Amount),
+		SatPerVbyte: req.SatPerVByte,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("send asset: %w", err)
+	}
+
+	return assetSendFromProto(resp), nil
+}
+
+// ListAssetSends returns the sends of the asset wallet, oldest first.
+func (c *Client) ListAssetSends(ctx context.Context) ([]AssetSend, error) {
+	resp, err := c.daemon.ListAssetSends(
+		ctx, &waverpc.ListAssetSendsRequest{},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list asset sends: %w", err)
+	}
+
+	sends := make([]AssetSend, 0, len(resp.GetSends()))
+	for _, send := range resp.GetSends() {
+		sends = append(sends, *assetSendFromProto(send))
+	}
+
+	return sends, nil
+}
+
 // DepositAsset funds a boarding output holding a Taproot Asset, or resumes
 // the deposit with the same request ID.
 func (c *Client) DepositAsset(ctx context.Context, req DepositAssetRequest) (
@@ -382,6 +526,19 @@ func assetReceiveFromProto(receive *waverpc.AssetReceive) *AssetReceive {
 		AssetID:            receive.GetAssetId(),
 		Amount:             AssetUnits(receive.GetAmount()),
 		ConfirmationHeight: receive.GetConfirmationHeight(),
+	}
+}
+
+// assetSendFromProto converts an asset send to its wrapper type.
+func assetSendFromProto(send *waverpc.AssetSend) *AssetSend {
+	return &AssetSend{
+		RequestID:          send.GetRequestId(),
+		AnchorTxid:         send.GetAnchorTxid(),
+		AssetRef:           send.GetAssetRef(),
+		Amount:             AssetUnits(send.GetAmount()),
+		ChainFeeSat:        send.GetChainFeeSat(),
+		ConfirmationHeight: send.GetConfirmationHeight(),
+		Timestamp:          send.GetTimestamp(),
 	}
 }
 

@@ -133,6 +133,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/wave
   those addresses and `Config.AssetCourierEndpoints` the couriers reached at
   another host or with their own TLS certificate; the daemon names no
   courier by default, and a browser host receives at no address.
+  `EstimateAssetSend`, `SendAsset` and `ListAssetSends` pay a Taproot Asset
+  address (`AssetSendEstimate`, `AssetSend`). `SendAsset` takes a
+  `RequestID`, and a retry with the same ID returns the first send. The
+  backing wallet pays for the anchor transaction; an estimate for a wallet
+  that holds too little reports the shortfall and an address to fund. A
+  browser host pays no address.
 - `ErrWalletRPCUnavailable` — sentinel returned by every wallet method
   on builds without the `wavewalletrpc` tag.
 - `ErrSwapRuntimeUnavailable` — back-compat alias for

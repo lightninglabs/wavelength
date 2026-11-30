@@ -186,6 +186,20 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   ready, `initEmbeddedAssets` calls `ResumeReceives` after `ResumeTransfers`.
   The engine then holds one mailbox stream open per stored address and works
   on the receives an earlier run left unfinished.
+- `assetSendConfig` (`asset_receive_native.go`) hands the engine its
+  `embedded.SendConfig`: the courier dialer of the receive configuration, and
+  `anchorWallet` (`asset_sends.go`), which pays for the anchor transaction of
+  a send from the daemon wallet through `depositFunder`. The engine hands the
+  wallet the outputs of the anchor transaction only, so the outputs-only
+  funding of deposits applies, under `anchorInputLockID` for
+  `anchorInputLeaseExpiry`. When the wallet's confirmed Taproot and P2WPKH
+  coins, each counted at its value less the fee for spending it, cannot fund
+  those outputs and the fee of one more Taproot input and a change output,
+  `FundAnchor` fails with an `anchorFundsError`. Its shortfall, at least 330
+  sats, funds the send in one payment. On regtest and simnet, whose chain backend often has no fee
+  estimate, the anchor wallet falls back to 2 sat/vB; elsewhere a send fails
+  without an estimate. The js/wasm build returns no send configuration, and
+  `Server.assetSender` stays nil there.
 - `assetKeyRing.ECDH` and `SignMessageSchnorr` decrypt a mailbox message and
   answer a mailbox challenge with the script key of an address. An lnd
   wallet uses lnd's signer (`DeriveSharedKey`, and `SignMessage` for a
@@ -208,6 +222,21 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   text.
 - `SyncAssetReceives` runs one mailbox pass (`embedded.Client.SyncReceives`)
   and maps a failed pass to `Unavailable`.
+- `SendAsset` pays a Taproot Asset address through the engine's `SendAsset`,
+  which `anchorWallet` funds. The engine records each send under the label
+  `asset-send/<fingerprint>/<request_id>` before it broadcasts, where the
+  fingerprint hashes the address and amount, and returns a recorded send
+  even when its broadcast fails. Under `RPCServer.assetSendMu`, a retry of a
+  request ID finds the first send by that label, and another address or
+  amount under the same ID fails with `AlreadyExists`. `ListAssetSends`
+  reads the sends from the engine's transfers with that label; the units
+  sent are those of the outputs whose script key the wallet does not hold,
+  which is why a send or estimate to an address of the wallet itself is
+  refused. `EstimateAssetSend` runs the engine's `EstimateSend`. When the
+  anchor wallet fails with an `anchorFundsError`, it reports the shortfall
+  with a new daemon wallet address (`NewWalletAddress`), which is why the
+  call is granted as a write. All three calls return `Unimplemented` where
+  the engine has no send configuration.
 - The engine's `Logger.Errorf` covers every failure the engine retries, a
   dropped mailbox stream included, so `assetEngineLogger` writes it at Info.
 - The engine follows a confirmed receive through re-orgs. When the

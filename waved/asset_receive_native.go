@@ -25,6 +25,37 @@ func (s *Server) assetReceiveConfig(store *db.AssetEngineStore,
 	if err != nil {
 		return nil, err
 	}
+	dial, err := s.assetCourierDialer()
+	if err != nil {
+		return nil, err
+	}
+
+	return &embedded.ReceiveConfig{
+		Store:          store,
+		Keys:           keys,
+		Dial:           dial,
+		DefaultCourier: defaultCourier,
+	}, nil
+}
+
+// assetSendConfig returns what the asset engine needs to pay Taproot Asset
+// addresses: a dialer of the proof couriers the addresses name, and the
+// daemon wallet, which pays for the anchor transactions.
+func (s *Server) assetSendConfig() (*embedded.SendConfig, error) {
+	dial, err := s.assetCourierDialer()
+	if err != nil {
+		return nil, err
+	}
+
+	return &embedded.SendConfig{
+		Dial:   dial,
+		Wallet: s.newAnchorWallet(),
+	}, nil
+}
+
+// assetCourierDialer returns a dialer of proof couriers over gRPC, which
+// reaches a courier listed in assets.courier.endpoints at its target.
+func (s *Server) assetCourierDialer() (embedded.CourierDialer, error) {
 	overrides, err := s.cfg.Assets.Courier.endpoints()
 	if err != nil {
 		return nil, err
@@ -46,12 +77,7 @@ func (s *Server) assetReceiveConfig(store *db.AssetEngineStore,
 		endpoints[host] = endpoint
 	}
 
-	return &embedded.ReceiveConfig{
-		Store:          store,
-		Keys:           keys,
-		Dial:           courier.NewDialer(endpoints),
-		DefaultCourier: defaultCourier,
-	}, nil
+	return courier.NewDialer(endpoints), nil
 }
 
 // courierTLSConfig returns a TLS configuration that trusts only the

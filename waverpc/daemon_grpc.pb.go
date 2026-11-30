@@ -59,6 +59,9 @@ const (
 	DaemonService_ListAssetAddresses_FullMethodName                             = "/waverpc.DaemonService/ListAssetAddresses"
 	DaemonService_ListAssetReceives_FullMethodName                              = "/waverpc.DaemonService/ListAssetReceives"
 	DaemonService_SyncAssetReceives_FullMethodName                              = "/waverpc.DaemonService/SyncAssetReceives"
+	DaemonService_EstimateAssetSend_FullMethodName                              = "/waverpc.DaemonService/EstimateAssetSend"
+	DaemonService_SendAsset_FullMethodName                                      = "/waverpc.DaemonService/SendAsset"
+	DaemonService_ListAssetSends_FullMethodName                                 = "/waverpc.DaemonService/ListAssetSends"
 	DaemonService_JoinNextRound_FullMethodName                                  = "/waverpc.DaemonService/JoinNextRound"
 	DaemonService_SweepBoardingUTXOs_FullMethodName                             = "/waverpc.DaemonService/SweepBoardingUTXOs"
 	DaemonService_ListBoardingSweeps_FullMethodName                             = "/waverpc.DaemonService/ListBoardingSweeps"
@@ -262,6 +265,24 @@ type DaemonServiceClient interface {
 	// or proofs are not available yet is left to a later call without an
 	// error.
 	SyncAssetReceives(ctx context.Context, in *SyncAssetReceivesRequest, opts ...grpc.CallOption) (*SyncAssetReceivesResponse, error)
+	// EstimateAssetSend reports what SendAsset costs the daemon wallet for
+	// the same address, amount and fee rate, and sends nothing. The daemon
+	// wallet pays the miner fee of the anchor transaction and the satoshis
+	// of the recipient's anchor output. When it holds too little, the
+	// estimate reports the shortfall and an address of the daemon wallet to
+	// fund. Requires an asset backend that pays addresses.
+	EstimateAssetSend(ctx context.Context, in *EstimateAssetSendRequest, opts ...grpc.CallOption) (*AssetSendEstimate, error)
+	// SendAsset pays a Taproot Asset address from the daemon's asset wallet,
+	// with units of every issuance of the asset. The daemon wallet pays for
+	// the anchor transaction, and the daemon hands the proofs to the
+	// address's proof courier once it confirms. A retry with the same
+	// request_id returns the send of the first call instead of paying again.
+	// An address of the daemon's own asset wallet is refused. Requires an
+	// asset backend that pays addresses.
+	SendAsset(ctx context.Context, in *SendAssetRequest, opts ...grpc.CallOption) (*AssetSend, error)
+	// ListAssetSends returns the sends of the daemon's asset wallet, oldest
+	// first.
+	ListAssetSends(ctx context.Context, in *ListAssetSendsRequest, opts ...grpc.CallOption) (*ListAssetSendsResponse, error)
 	// JoinNextRound asks the client round FSM to commit any currently
 	// queued round intents and emit a JoinRoundRequest to the operator.
 	// Useful after queueing refresh or leave intents that intentionally
@@ -745,6 +766,36 @@ func (c *daemonServiceClient) SyncAssetReceives(ctx context.Context, in *SyncAss
 	return out, nil
 }
 
+func (c *daemonServiceClient) EstimateAssetSend(ctx context.Context, in *EstimateAssetSendRequest, opts ...grpc.CallOption) (*AssetSendEstimate, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AssetSendEstimate)
+	err := c.cc.Invoke(ctx, DaemonService_EstimateAssetSend_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) SendAsset(ctx context.Context, in *SendAssetRequest, opts ...grpc.CallOption) (*AssetSend, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AssetSend)
+	err := c.cc.Invoke(ctx, DaemonService_SendAsset_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ListAssetSends(ctx context.Context, in *ListAssetSendsRequest, opts ...grpc.CallOption) (*ListAssetSendsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAssetSendsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ListAssetSends_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) JoinNextRound(ctx context.Context, in *JoinNextRoundRequest, opts ...grpc.CallOption) (*JoinNextRoundResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(JoinNextRoundResponse)
@@ -1135,6 +1186,24 @@ type DaemonServiceServer interface {
 	// or proofs are not available yet is left to a later call without an
 	// error.
 	SyncAssetReceives(context.Context, *SyncAssetReceivesRequest) (*SyncAssetReceivesResponse, error)
+	// EstimateAssetSend reports what SendAsset costs the daemon wallet for
+	// the same address, amount and fee rate, and sends nothing. The daemon
+	// wallet pays the miner fee of the anchor transaction and the satoshis
+	// of the recipient's anchor output. When it holds too little, the
+	// estimate reports the shortfall and an address of the daemon wallet to
+	// fund. Requires an asset backend that pays addresses.
+	EstimateAssetSend(context.Context, *EstimateAssetSendRequest) (*AssetSendEstimate, error)
+	// SendAsset pays a Taproot Asset address from the daemon's asset wallet,
+	// with units of every issuance of the asset. The daemon wallet pays for
+	// the anchor transaction, and the daemon hands the proofs to the
+	// address's proof courier once it confirms. A retry with the same
+	// request_id returns the send of the first call instead of paying again.
+	// An address of the daemon's own asset wallet is refused. Requires an
+	// asset backend that pays addresses.
+	SendAsset(context.Context, *SendAssetRequest) (*AssetSend, error)
+	// ListAssetSends returns the sends of the daemon's asset wallet, oldest
+	// first.
+	ListAssetSends(context.Context, *ListAssetSendsRequest) (*ListAssetSendsResponse, error)
 	// JoinNextRound asks the client round FSM to commit any currently
 	// queued round intents and emit a JoinRoundRequest to the operator.
 	// Useful after queueing refresh or leave intents that intentionally
@@ -1337,6 +1406,15 @@ func (UnimplementedDaemonServiceServer) ListAssetReceives(context.Context, *List
 }
 func (UnimplementedDaemonServiceServer) SyncAssetReceives(context.Context, *SyncAssetReceivesRequest) (*SyncAssetReceivesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SyncAssetReceives not implemented")
+}
+func (UnimplementedDaemonServiceServer) EstimateAssetSend(context.Context, *EstimateAssetSendRequest) (*AssetSendEstimate, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EstimateAssetSend not implemented")
+}
+func (UnimplementedDaemonServiceServer) SendAsset(context.Context, *SendAssetRequest) (*AssetSend, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SendAsset not implemented")
+}
+func (UnimplementedDaemonServiceServer) ListAssetSends(context.Context, *ListAssetSendsRequest) (*ListAssetSendsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListAssetSends not implemented")
 }
 func (UnimplementedDaemonServiceServer) JoinNextRound(context.Context, *JoinNextRoundRequest) (*JoinNextRoundResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method JoinNextRound not implemented")
@@ -2139,6 +2217,60 @@ func _DaemonService_SyncAssetReceives_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_EstimateAssetSend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EstimateAssetSendRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).EstimateAssetSend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_EstimateAssetSend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).EstimateAssetSend(ctx, req.(*EstimateAssetSendRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_SendAsset_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendAssetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).SendAsset(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_SendAsset_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).SendAsset(ctx, req.(*SendAssetRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ListAssetSends_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAssetSendsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ListAssetSends(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ListAssetSends_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ListAssetSends(ctx, req.(*ListAssetSendsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_JoinNextRound_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(JoinNextRoundRequest)
 	if err := dec(in); err != nil {
@@ -2658,6 +2790,18 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SyncAssetReceives",
 			Handler:    _DaemonService_SyncAssetReceives_Handler,
+		},
+		{
+			MethodName: "EstimateAssetSend",
+			Handler:    _DaemonService_EstimateAssetSend_Handler,
+		},
+		{
+			MethodName: "SendAsset",
+			Handler:    _DaemonService_SendAsset_Handler,
+		},
+		{
+			MethodName: "ListAssetSends",
+			Handler:    _DaemonService_ListAssetSends_Handler,
 		},
 		{
 			MethodName: "JoinNextRound",

@@ -837,6 +837,40 @@ func (c *DaemonServiceClient) SyncAssetReceives(ctx context.Context,
 	return out, err
 }
 
+// EstimateAssetSend reports what paying a Taproot Asset address costs the
+// daemon wallet.
+func (c *DaemonServiceClient) EstimateAssetSend(ctx context.Context,
+	in *waverpc.EstimateAssetSendRequest, _ ...grpc.CallOption) (
+	*waverpc.AssetSendEstimate, error) {
+
+	out := new(waverpc.AssetSendEstimate)
+	err := c.client.Post(ctx, "/v1/daemon/estimate-asset-send", in, out)
+
+	return out, err
+}
+
+// SendAsset pays a Taproot Asset address from the daemon's asset wallet.
+func (c *DaemonServiceClient) SendAsset(ctx context.Context,
+	in *waverpc.SendAssetRequest, _ ...grpc.CallOption) (*waverpc.AssetSend,
+	error) {
+
+	out := new(waverpc.AssetSend)
+	err := c.client.Post(ctx, "/v1/daemon/send-asset", in, out)
+
+	return out, err
+}
+
+// ListAssetSends returns the sends of the daemon's asset wallet.
+func (c *DaemonServiceClient) ListAssetSends(ctx context.Context,
+	in *waverpc.ListAssetSendsRequest, _ ...grpc.CallOption) (
+	*waverpc.ListAssetSendsResponse, error) {
+
+	out := new(waverpc.ListAssetSendsResponse)
+	err := c.client.Post(ctx, "/v1/daemon/list-asset-sends", in, out)
+
+	return out, err
+}
+
 // JoinNextRound commits queued round intents and joins the next round.
 func (c *DaemonServiceClient) JoinNextRound(ctx context.Context,
 	in *waverpc.JoinNextRoundRequest, _ ...grpc.CallOption) (

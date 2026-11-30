@@ -150,6 +150,44 @@ func TestAssetReceiveFromProto(t *testing.T) {
 	}
 }
 
+// TestAssetSendFromProto maps a send to the wrapper type, and decodes a send
+// request whose amount is a decimal string.
+func TestAssetSendFromProto(t *testing.T) {
+	t.Parallel()
+
+	send := assetSendFromProto(&waverpc.AssetSend{
+		RequestId:          "pay-1",
+		AnchorTxid:         "cc",
+		AssetRef:           "tapr1ref",
+		Amount:             1<<53 + 1,
+		ChainFeeSat:        715,
+		ConfirmationHeight: 121,
+		Timestamp:          1_700_000_000,
+	})
+	require.Equal(t, &AssetSend{
+		RequestID:          "pay-1",
+		AnchorTxid:         "cc",
+		AssetRef:           "tapr1ref",
+		Amount:             1<<53 + 1,
+		ChainFeeSat:        715,
+		ConfirmationHeight: 121,
+		Timestamp:          1_700_000_000,
+	}, send)
+
+	var (
+		req     SendAssetRequest
+		decoded any = &req
+	)
+	reqJSON := `{"RequestID":"pay-1","Address":"taprt1addr",` +
+		`"Amount":"9007199254740993"}`
+	require.NoError(t, json.Unmarshal([]byte(reqJSON), decoded))
+	require.Equal(t, SendAssetRequest{
+		RequestID: "pay-1",
+		Address:   "taprt1addr",
+		Amount:    1<<53 + 1,
+	}, req)
+}
+
 // TestAssetDepositFromProto maps a deposit and its lifecycle stage to the
 // wrapper type.
 func TestAssetDepositFromProto(t *testing.T) {

@@ -115,6 +115,10 @@ type RPCServer struct {
 	// asset create one address.
 	assetAddressMu sync.Mutex
 
+	// assetSendMu serializes SendAsset, so a retry of a request ID finds
+	// the send of the first call instead of paying again.
+	assetSendMu sync.Mutex
+
 	// receiveScriptLocksMu guards receiveScriptLocks. The keyed locks keep
 	// two exact NewReceiveScript retries from using the same mailbox
 	// correlation id concurrently.
