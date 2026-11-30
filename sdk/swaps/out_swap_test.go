@@ -155,6 +155,129 @@ func TestStartReceiveRejectsPayerFeeOverflow(t *testing.T) {
 	require.ErrorContains(t, err, "overflows int64")
 }
 
+// TestStartReceiveBindsQuotedVHTLCAmount verifies invoice admission binds the
+// promised vHTLC funding to the requested principal plus attached credit. It
+// also reloads accepted sessions to prove the durable reconstruction uses the
+// same amount as fresh admission.
+func TestStartReceiveBindsQuotedVHTLCAmount(t *testing.T) {
+	t.Parallel()
+
+	const amountSat = uint64(42_000)
+
+	tests := []struct {
+		name               string
+		requestedAmountSat uint64
+		attachedCreditSat  uint64
+		vhtlcAmountSat     uint64
+		wantExpectedSat    uint64
+		wantErr            string
+	}{
+		{
+			name:            "legacy omitted amounts",
+			wantExpectedSat: amountSat,
+		},
+		{
+			name:               "zero credit",
+			requestedAmountSat: amountSat,
+			vhtlcAmountSat:     amountSat,
+			wantExpectedSat:    amountSat,
+		},
+		{
+			name:               "zero credit underfunded",
+			requestedAmountSat: amountSat,
+			vhtlcAmountSat:     1,
+			wantErr:            "does not equal requested amount",
+		},
+		{
+			name:               "attached credit",
+			requestedAmountSat: amountSat,
+			attachedCreditSat:  800,
+			vhtlcAmountSat:     amountSat + 800,
+			wantExpectedSat:    amountSat + 800,
+		},
+		{
+			name:               "attached credit underfunded",
+			requestedAmountSat: amountSat,
+			attachedCreditSat:  800,
+			vhtlcAmountSat:     amountSat,
+			wantErr:            "does not equal requested amount",
+		},
+		{
+			name:               "attached credit overflow",
+			requestedAmountSat: amountSat,
+			attachedCreditSat:  math.MaxUint64,
+			vhtlcAmountSat:     amountSat,
+			wantErr:            "attached credit overflows",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			clientPriv, err := btcec.NewPrivateKey()
+			require.NoError(t, err)
+
+			operatorPriv, err := btcec.NewPrivateKey()
+			require.NoError(t, err)
+
+			serverPriv, err := btcec.NewPrivateKey()
+			require.NoError(t, err)
+
+			creator := &testInvoiceCreator{
+				invoice: &invoices.Invoice{
+					PaymentRequest: []byte("lnrtest1swap"),
+				},
+			}
+			serverConn := &testSwapServerConn{
+				hint: &RouteHint{
+					NodeID: serverPriv.PubKey().
+						SerializeCompressed(),
+					ChannelID:       99,
+					FeeBaseMsat:     1,
+					FeePropPpm:      2,
+					CltvExpiryDelta: 40,
+				},
+				requestedAmountSat: testCase.requestedAmountSat,
+				attachedCreditSat:  testCase.attachedCreditSat,
+				vhtlcAmountSat:     testCase.vhtlcAmountSat,
+			}
+			daemonConn := &testDaemonConn{
+				identityKey: clientPriv.PubKey(),
+				operatorKey: operatorPriv.PubKey(),
+			}
+			client := NewSwapClientWithStore(
+				serverConn, daemonConn, nil, creator,
+				newTestSwapStore(t),
+			)
+
+			session, err := client.StartReceiveViaLightning(
+				t.Context(), btcutil.Amount(amountSat),
+			)
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, testCase.wantErr)
+				require.Nil(t, session)
+				require.Nil(t, creator.lastHintPaths)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(
+				t, testCase.wantExpectedSat,
+				session.expectedVHTLCSat,
+			)
+
+			resumed, err := client.ResumeReceiveViaLightning(
+				t.Context(), session.PaymentHash,
+			)
+			require.NoError(t, err)
+			require.Equal(
+				t, testCase.wantExpectedSat,
+				resumed.expectedVHTLCSat,
+			)
+		})
+	}
+}
+
 // TestStartReceiveDerivesReceiveAuthKeyPerPaymentHash verifies new receive
 // sessions use payment-scoped auth keys.
 func TestStartReceiveDerivesReceiveAuthKeyPerPaymentHash(t *testing.T) {
@@ -1395,6 +1518,8 @@ func TestForfeitSignaturePayloadFromVTXORequest(t *testing.T) {
 	require.Equal(t, payload.RequestID, payloadAgain.RequestID)
 }
 
+// testReceiveForfeitSignaturePayload builds a complete request bound to the
+// supplied receive payment hash.
 func testReceiveForfeitSignaturePayload(t *testing.T,
 	paymentHash lntypes.Hash) *ForfeitSignaturePayload {
 
@@ -1483,21 +1608,24 @@ func testReceiveForfeitResponder(t *testing.T,
 }
 
 type testSwapServerConn struct {
-	hint           *RouteHint
-	hintPaths      [][]*RouteHint
-	payerFeeMsat   uint64
-	cfg            *VHTLCConfig
-	htlcAmountSat  uint64
-	waitErr        error
-	ackErr         error
-	ackErrs        []error
-	serverAckErr   error
-	serverAckErrs  []error
-	ackCursor      uint64
-	waitCalls      int
-	ackCalls       int
-	serverAckCalls int
-	lastAckCursor  uint64
+	hint               *RouteHint
+	hintPaths          [][]*RouteHint
+	payerFeeMsat       uint64
+	requestedAmountSat uint64
+	attachedCreditSat  uint64
+	vhtlcAmountSat     uint64
+	cfg                *VHTLCConfig
+	htlcAmountSat      uint64
+	waitErr            error
+	ackErr             error
+	ackErrs            []error
+	serverAckErr       error
+	serverAckErrs      []error
+	ackCursor          uint64
+	waitCalls          int
+	ackCalls           int
+	serverAckCalls     int
+	lastAckCursor      uint64
 
 	lastVhtlcPubkey     *btcec.PublicKey
 	lastAmountSat       btcutil.Amount
@@ -1525,6 +1653,7 @@ type testIncomingEventReceiver struct {
 
 type blockingOutSwapEventReceiver struct{}
 
+// WaitOutSwapHtlc blocks until its caller cancels the receive wait.
 func (r *blockingOutSwapEventReceiver) WaitOutSwapHtlc(ctx context.Context,
 	_ lntypes.Hash, _ *btcec.PublicKey) (*OutSwapHtlcNotification, error) {
 
@@ -1533,6 +1662,8 @@ func (r *blockingOutSwapEventReceiver) WaitOutSwapHtlc(ctx context.Context,
 	return nil, ctx.Err()
 }
 
+// AckOutSwapHtlc rejects an acknowledgment because this receiver never
+// delivers an event.
 func (r *blockingOutSwapEventReceiver) AckOutSwapHtlc(_ context.Context,
 	_ lntypes.Hash, _ *btcec.PublicKey, _ uint64) error {
 
@@ -1581,9 +1712,12 @@ func (c *testSwapServerConn) RequestChannelID(_ context.Context,
 	}
 
 	return &OutSwapQuote{
-		RouteHintPaths:   hintPaths,
-		ReceiveAmountSat: amountSat,
-		PayerFeeMsat:     c.payerFeeMsat,
+		RouteHintPaths:     hintPaths,
+		ReceiveAmountSat:   amountSat,
+		PayerFeeMsat:       c.payerFeeMsat,
+		RequestedAmountSat: c.requestedAmountSat,
+		AttachedCreditSat:  c.attachedCreditSat,
+		VHTLCAmountSat:     c.vhtlcAmountSat,
 	}, nil
 }
 

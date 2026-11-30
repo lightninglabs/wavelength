@@ -632,6 +632,8 @@ func (s *ReceiveSession) runUntil(ctx context.Context,
 	return nil
 }
 
+// receiveTargetNeedsForfeitResponder reports whether advancing to target can
+// overlap a server request to refresh the accepted vHTLC.
 func receiveTargetNeedsForfeitResponder(target ReceiveState) bool {
 	return target == ReceiveStateVHTLCFunded ||
 		target == ReceiveStateClaimInitiated ||
@@ -770,8 +772,11 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		return fmt.Errorf("route quote attached credit overflows " +
 			"vHTLC amount")
 	}
-	if quote.AttachedCreditSat > 0 &&
-		expectedVHTLCSat != requestedAmountSat+quote.AttachedCreditSat {
+	// Bind the amount the server promises to fund before publishing the
+	// invoice. The payer commits to requestedAmountSat while an attached
+	// credit increases the receiver's vHTLC by the agreed credit amount.
+	// Persisted sessions reconstruct this same sum after a restart.
+	if expectedVHTLCSat != requestedAmountSat+quote.AttachedCreditSat {
 		return fmt.Errorf("route quote vHTLC amount %d does not equal "+
 			"requested amount %d plus attached credit %d",
 			expectedVHTLCSat, requestedAmountSat,
@@ -1399,12 +1404,12 @@ func (s *ReceiveSession) acceptInArkHtlcEvent(ctx context.Context,
 				nil,
 			)
 		}
-		// Note that expectedVHTLCSat is not persisted directly: a
-		// restored session reconstructs it as requested plus
-		// attachedCredit, so a padded quote with zero attached credit
-		// would lose its padding across a restart. No server produces
-		// that shape today; if one ever does, the expected amount
-		// needs its own column.
+		// Fresh quote admission and durable reload both bind the
+		// expected vHTLC amount to requested principal plus attached
+		// credit. With attached credit excluded above, an admitted
+		// session therefore expects the invoice amount. Keep the guard
+		// local so callers cannot route contradictory session state
+		// through the legacy direct-p2p path.
 		if s.expectedVHTLCSat != 0 &&
 			s.expectedVHTLCSat != uint64(s.amountSat) {
 			return s.failTerminal(
