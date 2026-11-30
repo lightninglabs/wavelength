@@ -297,6 +297,27 @@ func generatedRegistry() []serviceSpec {
 					Comments: "SyncAssetReceives reads the proof courier mailbox of every Taproot\nAsset address once and works once on every unfinished receive. The\ndaemon also receives on its own while it runs. A transfer whose block\nor proofs are not available yet is left to a later call without an\nerror.",
 				},
 				{
+					Name:     "EstimateAssetSend",
+					Aliases:  []string{"estimate-asset-send"},
+					Input:    "waverpc.EstimateAssetSendRequest",
+					Output:   "waverpc.AssetSendEstimate",
+					Comments: "EstimateAssetSend reports what SendAsset costs the daemon wallet for\nthe same address, amount and fee rate, and sends nothing. The daemon\nwallet pays the miner fee of the anchor transaction and the satoshis\nof the recipient's anchor output. When it holds too little, the\nestimate reports the shortfall and an address of the daemon wallet to\nfund. Requires an asset backend that pays addresses.",
+				},
+				{
+					Name:     "SendAsset",
+					Aliases:  []string{"send-asset"},
+					Input:    "waverpc.SendAssetRequest",
+					Output:   "waverpc.AssetSend",
+					Comments: "SendAsset pays a Taproot Asset address from the daemon's asset wallet,\nwith units of every issuance of the asset. The daemon wallet pays for\nthe anchor transaction, and the daemon hands the proofs to the\naddress's proof courier once it confirms. A retry with the same\nrequest_id returns the send of the first call instead of paying again.\nAn address of the daemon's own asset wallet is refused. Requires an\nasset backend that pays addresses.",
+				},
+				{
+					Name:     "ListAssetSends",
+					Aliases:  []string{"list-asset-sends"},
+					Input:    "waverpc.ListAssetSendsRequest",
+					Output:   "waverpc.ListAssetSendsResponse",
+					Comments: "ListAssetSends returns the sends of the daemon's asset wallet, oldest\nfirst.",
+				},
+				{
 					Name:     "JoinNextRound",
 					Aliases:  []string{"join-next-round"},
 					Input:    "waverpc.JoinNextRoundRequest",

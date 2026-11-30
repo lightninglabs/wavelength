@@ -104,6 +104,12 @@ type DaemonServiceMailboxServer interface {
 	ListAssetReceives(ctx context.Context, req *ListAssetReceivesRequest) (*ListAssetReceivesResponse, error)
 	// SyncAssetReceives handles SyncAssetReceives.
 	SyncAssetReceives(ctx context.Context, req *SyncAssetReceivesRequest) (*SyncAssetReceivesResponse, error)
+	// EstimateAssetSend handles EstimateAssetSend.
+	EstimateAssetSend(ctx context.Context, req *EstimateAssetSendRequest) (*AssetSendEstimate, error)
+	// SendAsset handles SendAsset.
+	SendAsset(ctx context.Context, req *SendAssetRequest) (*AssetSend, error)
+	// ListAssetSends handles ListAssetSends.
+	ListAssetSends(ctx context.Context, req *ListAssetSendsRequest) (*ListAssetSendsResponse, error)
 	// JoinNextRound handles JoinNextRound.
 	JoinNextRound(ctx context.Context, req *JoinNextRoundRequest) (*JoinNextRoundResponse, error)
 	// SweepBoardingUTXOs handles SweepBoardingUTXOs.
@@ -547,6 +553,36 @@ func RegisterDaemonServiceMailboxServer(r rpc.Router, impl DaemonServiceMailboxS
 		}
 
 		return impl.SyncAssetReceives(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "EstimateAssetSend", func() proto.Message {
+		return &EstimateAssetSendRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*EstimateAssetSendRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.EstimateAssetSend(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "SendAsset", func() proto.Message {
+		return &SendAssetRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*SendAssetRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.SendAsset(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "ListAssetSends", func() proto.Message {
+		return &ListAssetSendsRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*ListAssetSendsRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.ListAssetSends(ctx, req)
 	})
 	r.Handle("waverpc.DaemonService", "JoinNextRound", func() proto.Message {
 		return &JoinNextRoundRequest{}
@@ -1663,6 +1699,75 @@ func (c *DaemonServiceMailboxClient) SyncAssetReceives(ctx context.Context, req 
 	}
 
 	resp := new(SyncAssetReceivesResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// EstimateAssetSend calls the EstimateAssetSend RPC.
+func (c *DaemonServiceMailboxClient) EstimateAssetSend(ctx context.Context, req *EstimateAssetSendRequest, opts ...rpc.RPCOptions) (*AssetSendEstimate, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "EstimateAssetSend",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(AssetSendEstimate)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// SendAsset calls the SendAsset RPC.
+func (c *DaemonServiceMailboxClient) SendAsset(ctx context.Context, req *SendAssetRequest, opts ...rpc.RPCOptions) (*AssetSend, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "SendAsset",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(AssetSend)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// ListAssetSends calls the ListAssetSends RPC.
+func (c *DaemonServiceMailboxClient) ListAssetSends(ctx context.Context, req *ListAssetSendsRequest, opts ...rpc.RPCOptions) (*ListAssetSendsResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "ListAssetSends",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(ListAssetSendsResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}
