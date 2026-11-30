@@ -243,6 +243,28 @@ service DaemonService {
     rpc SyncAssetReceives (SyncAssetReceivesRequest)
         returns (SyncAssetReceivesResponse);
 
+    // EstimateAssetSend reports what SendAsset costs the daemon wallet for
+    // the same address, amount and fee rate, and sends nothing. The daemon
+    // wallet pays the miner fee of the anchor transaction and the satoshis
+    // of the recipient's anchor output. When it holds too little, the
+    // estimate reports the shortfall and an address of the daemon wallet to
+    // fund. Requires an asset backend that pays addresses.
+    rpc EstimateAssetSend (EstimateAssetSendRequest)
+        returns (AssetSendEstimate);
+
+    // SendAsset pays a Taproot Asset address from the daemon's asset wallet,
+    // with units of every issuance of the asset. The daemon wallet pays for
+    // the anchor transaction, and the daemon hands the proofs to the
+    // address's proof courier once it confirms. A retry with the same
+    // request_id returns the send of the first call instead of paying again.
+    // An address of the daemon's own asset wallet is refused. Requires an
+    // asset backend that pays addresses.
+    rpc SendAsset (SendAssetRequest) returns (AssetSend);
+
+    // ListAssetSends returns the sends of the daemon's asset wallet, oldest
+    // first.
+    rpc ListAssetSends (ListAssetSendsRequest) returns (ListAssetSendsResponse);
+
     // JoinNextRound asks the client round FSM to commit any currently
     // queued round intents and emit a JoinRoundRequest to the operator.
     // Useful after queueing refresh or leave intents that intentionally
@@ -2205,6 +2227,94 @@ message SyncAssetReceivesRequest {
 }
 
 message SyncAssetReceivesResponse {
+}
+
+message EstimateAssetSendRequest {
+    // address is the version 2 Taproot Asset address to pay.
+    string address = 1;
+
+    // amount is the number of asset units to send. An address that names
+    // an amount takes zero or that amount.
+    uint64 amount = 2;
+
+    // sat_per_vbyte is the fee rate of the anchor transaction. Zero uses
+    // the chain backend's estimate for confirmation within 6 blocks.
+    uint64 sat_per_vbyte = 3;
+}
+
+// AssetSendEstimate is what a send costs the daemon wallet.
+message AssetSendEstimate {
+    // sat_per_vbyte is the fee rate of the anchor transaction, rounded up.
+    uint64 sat_per_vbyte = 1;
+
+    // chain_fee_sat is the miner fee of the anchor transaction. It is zero
+    // when the daemon wallet holds too little to fund the transaction.
+    int64 chain_fee_sat = 2;
+
+    // recipient_anchor_sat is the satoshis that the recipient's anchor
+    // output holds, which the sender pays besides the fee. It is zero when
+    // the daemon wallet holds too little to fund the transaction.
+    int64 recipient_anchor_sat = 3;
+
+    // funding_shortfall_sat is how many more satoshis the daemon wallet
+    // needs to fund the send, zero when it can.
+    int64 funding_shortfall_sat = 4;
+
+    // funding_address is an address of the daemon wallet that takes the
+    // shortfall, empty when there is none.
+    string funding_address = 5;
+}
+
+message SendAssetRequest {
+    // request_id identifies the send and is required. A retry with the
+    // same ID returns the send of the first call. Another address or amount
+    // under the same ID fails.
+    string request_id = 1;
+
+    // address is the version 2 Taproot Asset address to pay.
+    string address = 2;
+
+    // amount is the number of asset units to send. An address that names
+    // an amount takes zero or that amount.
+    uint64 amount = 3;
+
+    // sat_per_vbyte is the fee rate of the anchor transaction. Zero uses
+    // the chain backend's estimate for confirmation within 6 blocks.
+    uint64 sat_per_vbyte = 4;
+}
+
+// AssetSend is a payment of the daemon's asset wallet to a Taproot Asset
+// address.
+message AssetSend {
+    // request_id is the ID the send was made under.
+    string request_id = 1;
+
+    // anchor_txid is the ID of the transaction that anchors the send.
+    string anchor_txid = 2;
+
+    // asset_ref is the asset sent: the group key of a grouped asset, else
+    // the asset ID.
+    string asset_ref = 3;
+
+    // amount is the number of asset units sent.
+    uint64 amount = 4;
+
+    // chain_fee_sat is the miner fee of the anchor transaction.
+    int64 chain_fee_sat = 5;
+
+    // confirmation_height is the height of the block that confirms the
+    // anchor transaction, zero while it is unconfirmed.
+    uint32 confirmation_height = 6;
+
+    // timestamp is when the daemon recorded the send, in Unix seconds.
+    int64 timestamp = 7;
+}
+
+message ListAssetSendsRequest {
+}
+
+message ListAssetSendsResponse {
+    repeated AssetSend sends = 1;
 }
 
 message JoinNextRoundRequest {
