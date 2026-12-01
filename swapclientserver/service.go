@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -128,6 +129,16 @@ type swapClientService struct {
 	// deduplication.
 	pendingReceives   []lntypes.Hash
 	pendingReceiveSet map[string]struct{}
+
+	// retryReceives holds failed workers behind all unvisited durable
+	// receives. Excess retries are rediscovered from the durable store
+	// after the earlier backlog has drained.
+	retryReceives   []lntypes.Hash
+	retryReceiveSet map[string]struct{}
+	// An omitted retry waits for the current queue to get one attempt
+	// before a full durable scan can rediscover it.
+	retryRescanNeeded  bool
+	retryPassRemaining int
 
 	// receiveQueueOverflow records that a restart scan found more pending
 	// receives than the bounded FIFO could retain. receiveRefillRunning
@@ -2289,7 +2300,7 @@ func (s *swapClientService) startPayWorker(hash lntypes.Hash) {
 		defer s.markInactive(key)
 		defer s.publishHash(hash)
 
-		s.runSwapWorker(hash, "pay", func(ctx context.Context) error {
+		drive := func(ctx context.Context) error {
 			session, err := s.client.ResumePayViaLightning(
 				ctx, hash,
 			)
@@ -2300,7 +2311,12 @@ func (s *swapClientService) startPayWorker(hash lntypes.Hash) {
 			_, err = session.Wait(ctx)
 
 			return err
-		})
+		}
+		for {
+			if !s.runSwapAttempt(hash, "pay", drive) {
+				return
+			}
+		}
 	})
 }
 
@@ -2340,7 +2356,7 @@ func (s *swapClientService) runReceiveWorker(hash lntypes.Hash, key string) {
 		defer s.finishReceiveWorker(key)
 		defer s.publishHash(hash)
 
-		s.runSwapWorker(
+		retry := s.runSwapAttempt(
 			hash, "receive",
 			func(ctx context.Context) error {
 				session, err :=
@@ -2356,60 +2372,100 @@ func (s *swapClientService) runReceiveWorker(hash lntypes.Hash, key string) {
 				return err
 			},
 		)
+		if retry {
+			s.requeueFailedReceive(hash)
+		}
 	})
 }
 
-// runSwapWorker drives one durable swap until the SDK reports success, the
-// persisted FSM becomes terminal, or the daemon stops. A Wait or resume error
-// alone is not terminal: transport loss can interrupt the process-local driver
-// while the durable FSM remains resumable.
-func (s *swapClientService) runSwapWorker(hash lntypes.Hash, direction string,
-	drive func(context.Context) error) {
+// runSwapAttempt drives a durable swap once. It returns true after a retry
+// delay when the persisted FSM remains pending, so a pay worker can retry in
+// place and a receive worker can yield its bounded slot to the FIFO.
+func (s *swapClientService) runSwapAttempt(hash lntypes.Hash, direction string,
+	drive func(context.Context) error) bool {
 
 	key := hex.EncodeToString(hash[:])
-	for {
-		err := drive(s.rootCtx)
-		if err == nil || errors.Is(err, context.Canceled) ||
-			s.rootCtx.Err() != nil {
-			return
-		}
-
-		summary, summaryErr := s.client.GetSwapSummary(s.rootCtx, hash)
-		if errors.Is(summaryErr, swaps.ErrSwapSummaryNotFound) {
-			return
-		}
-		if summaryErr == nil && !summary.Pending {
-			return
-		}
-
-		if summaryErr != nil {
-			s.log.Warnf("%s swap %s stopped and durable state "+
-				"could not be checked: %v (driver error: %v)",
-				direction, key, summaryErr, err)
-		} else {
-			s.log.Warnf("%s swap %s stopped while still pending; "+
-				"retrying: %v", direction, key, err)
-		}
-
-		delay := s.workerRetryDelay
-		if delay <= 0 {
-			delay = defaultWorkerRetryDelay
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-s.rootCtx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-
-			return
-
-		case <-timer.C:
-		}
+	err := drive(s.rootCtx)
+	if err == nil || s.rootCtx.Err() != nil {
+		return false
 	}
+
+	summary, summaryErr := s.client.GetSwapSummary(s.rootCtx, hash)
+	if errors.Is(summaryErr, swaps.ErrSwapSummaryNotFound) {
+		return false
+	}
+	if summaryErr == nil && !summary.Pending {
+		return false
+	}
+
+	if summaryErr != nil {
+		s.log.InfoS(s.rootCtx, "Swap worker state unavailable; "+
+			"retrying", summaryErr,
+			slog.String("direction", direction),
+			slog.String("payment_hash", key),
+			btclog.Fmt("driver_error", "%v", err),
+		)
+	} else {
+		s.log.InfoS(s.rootCtx, "Pending swap worker retrying",
+			err,
+			slog.String("direction", direction),
+			slog.String("payment_hash", key),
+		)
+	}
+
+	delay := s.workerRetryDelay
+	if delay <= 0 {
+		delay = defaultWorkerRetryDelay
+	}
+	timer := time.NewTimer(delay)
+	select {
+	case <-s.rootCtx.Done():
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+
+		return false
+
+	case <-timer.C:
+	}
+
+	return s.rootCtx.Err() == nil
+}
+
+// requeueFailedReceive yields a failed worker's slot to older queued and
+// overflow work. The retry queue is considered only after the durable scan
+// reaches its end, so the failed hash cannot overtake unseen rows.
+func (s *swapClientService) requeueFailedReceive(hash lntypes.Hash) {
+	key := hex.EncodeToString(hash[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.rootCtx.Err() != nil {
+		return
+	}
+	if _, queued := s.pendingReceiveSet[key]; queued {
+		return
+	}
+	if _, queued := s.retryReceiveSet[key]; queued {
+		return
+	}
+	if len(s.retryReceives) >= maxPendingReceiveWorkers {
+		if !s.retryRescanNeeded {
+			s.retryRescanNeeded = true
+			s.retryPassRemaining = len(s.retryReceives)
+		}
+
+		return
+	}
+
+	if s.retryReceiveSet == nil {
+		s.retryReceiveSet = make(map[string]struct{})
+	}
+	s.retryReceives = append(s.retryReceives, hash)
+	s.retryReceiveSet[key] = struct{}{}
 }
 
 // markActive records that the daemon has an in-process worker responsible for
@@ -2435,7 +2491,8 @@ func (s *swapClientService) reserveReceiveWorker() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	backlog := len(s.pendingReceives) > 0 || s.receiveQueueOverflow ||
+	backlog := len(s.pendingReceives) > 0 || len(s.retryReceives) > 0 ||
+		s.retryRescanNeeded || s.receiveQueueOverflow ||
 		s.receiveRefillRunning
 	if s.rootCtx.Err() != nil || backlog ||
 		s.activeReceives >= s.maxActiveReceives {
@@ -2470,8 +2527,12 @@ func (s *swapClientService) markActiveReceive(key string,
 	if _, ok := s.pendingReceiveSet[key]; ok {
 		return workerDuplicate
 	}
+	if _, ok := s.retryReceiveSet[key]; ok {
+		return workerDuplicate
+	}
 	if !reserved {
 		backlog := len(s.pendingReceives) > 0 ||
+			len(s.retryReceives) > 0 || s.retryRescanNeeded ||
 			s.receiveQueueOverflow || s.receiveRefillRunning
 		if backlog || s.activeReceives >= s.maxActiveReceives {
 			return workerExhausted
@@ -2499,16 +2560,33 @@ func (s *swapClientService) finishReceiveWorker(key string) {
 
 		return
 	}
-	if len(s.pendingReceives) > 0 {
+	s.prepareRetryRescanLocked()
+	switch {
+	case len(s.pendingReceives) > 0:
 		hash := s.pendingReceives[0]
 		s.pendingReceives = s.pendingReceives[1:]
 		nextKey := hex.EncodeToString(hash[:])
 		delete(s.pendingReceiveSet, nextKey)
 		s.active[nextKey] = struct{}{}
 		next = &hash
-	} else {
+
+	case len(s.retryReceives) > 0 && !s.receiveQueueOverflow &&
+		!s.receiveRefillRunning:
+
+		hash := s.retryReceives[0]
+		s.retryReceives = s.retryReceives[1:]
+		nextKey := hex.EncodeToString(hash[:])
+		delete(s.retryReceiveSet, nextKey)
+		s.active[nextKey] = struct{}{}
+		next = &hash
+		if s.retryRescanNeeded && s.retryPassRemaining > 0 {
+			s.retryPassRemaining--
+		}
+
+	default:
 		s.activeReceives--
 	}
+	s.prepareRetryRescanLocked()
 
 	// Refill in batches so a large durable backlog does not force a full
 	// database rescan after every worker completion.
@@ -2551,9 +2629,15 @@ func (s *swapClientService) enqueuePendingReceive(
 
 		return workerDuplicate
 	}
+	if _, ok := s.retryReceiveSet[key]; ok {
+		s.mu.Unlock()
+
+		return workerDuplicate
+	}
 
 	if s.activeReceives < s.maxActiveReceives &&
-		len(s.pendingReceives) == 0 && !s.receiveQueueOverflow &&
+		len(s.pendingReceives) == 0 && len(s.retryReceives) == 0 &&
+		!s.retryRescanNeeded && !s.receiveQueueOverflow &&
 		!s.receiveRefillRunning {
 
 		s.activeReceives++
@@ -2682,6 +2766,11 @@ func (s *swapClientService) completeReceiveScan() {
 	var next []lntypes.Hash
 	if s.rootCtx.Err() == nil {
 		next = s.activateQueuedReceivesLocked()
+		s.prepareRetryRescanLocked()
+		if !s.receiveQueueOverflow && len(s.pendingReceives) == 0 {
+			next = append(next, s.activateRetryReceivesLocked()...)
+			s.prepareRetryRescanLocked()
+		}
 	}
 	// A configured pool can exceed one FIFO batch. Keep the scan owner
 	// while filling those free slots, without waiting for a worker exit.
@@ -2696,6 +2785,21 @@ func (s *swapClientService) completeReceiveScan() {
 	if refill {
 		s.launchWorker(s.refillPendingReceives)
 	}
+}
+
+// prepareRetryRescanLocked makes excess failed workers discoverable once the
+// earlier durable FIFO and overflow have drained. The caller must hold s.mu.
+func (s *swapClientService) prepareRetryRescanLocked() {
+	if !s.retryRescanNeeded || len(s.pendingReceives) > 0 ||
+		s.receiveQueueOverflow || s.receiveRefillRunning ||
+		(len(s.retryReceives) > 0 && s.retryPassRemaining > 0) {
+		return
+	}
+
+	s.receiveScanCursor = nil
+	s.receiveQueueOverflow = true
+	s.retryRescanNeeded = false
+	s.retryPassRemaining = 0
 }
 
 // activateQueuedReceivesLocked fills free worker slots from the persisted FIFO.
@@ -2716,6 +2820,35 @@ func (s *swapClientService) activateQueuedReceivesLocked() []lntypes.Hash {
 		delete(s.pendingReceiveSet, key)
 		s.active[key] = struct{}{}
 		s.activeReceives++
+	}
+
+	return next
+}
+
+// activateRetryReceivesLocked fills remaining slots from failed workers only
+// after the durable FIFO and any overflow have been visited.
+func (s *swapClientService) activateRetryReceivesLocked() []lntypes.Hash {
+	available := s.maxActiveReceives - s.activeReceives
+	if available > len(s.retryReceives) {
+		available = len(s.retryReceives)
+	}
+	if available <= 0 {
+		return nil
+	}
+
+	next := append([]lntypes.Hash(nil), s.retryReceives[:available]...)
+	s.retryReceives = s.retryReceives[available:]
+	for _, hash := range next {
+		key := hex.EncodeToString(hash[:])
+		delete(s.retryReceiveSet, key)
+		s.active[key] = struct{}{}
+		s.activeReceives++
+	}
+	if s.retryRescanNeeded {
+		s.retryPassRemaining -= len(next)
+		if s.retryPassRemaining < 0 {
+			s.retryPassRemaining = 0
+		}
 	}
 
 	return next

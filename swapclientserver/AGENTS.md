@@ -99,9 +99,12 @@ protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
   `ResumePending` itself) so the daemon gRPC server begins accepting calls
   with persisted receives admitted to the bounded worker pool or FIFO.
   At most `MaxActiveReceiveSwaps` (default 128) receive workers run, with
-  another 128 payment hashes queued. A single refill owner scans durable
-  summaries; its creation-time/payment-hash cursor visits overflow before
-  retrying older failed workers. New receives cannot bypass the backlog.
+  another 128 payment hashes queued. Failed workers move to a separate bounded
+  retry FIFO after a pause, releasing their slots to queued receives. Excess
+  retries are rediscovered from durable state after the earlier backlog. A
+  single refill owner scans durable summaries; its creation-time/payment-hash
+  cursor visits overflow before retrying older failed workers. New receives
+  cannot bypass either backlog.
   Failed scans retry on the daemon context; shutdown starts no queued work.
 - Swap state, persistence, and protocol behavior are never duplicated in this
   layer — they stay in `sdk/swaps`. This package is a worker registry and RPC
