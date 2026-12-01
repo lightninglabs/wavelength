@@ -12,7 +12,7 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/google/uuid"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/lib/types"
@@ -25,8 +25,8 @@ import (
 
 // ClientStateTransition is a type alias for the verbose
 // protofsm.StateTransition type used throughout the client round FSM. The
-// baselib protofsm uses 3 type parameters: InternalEvent, OutboxEvent, and Env.
-// In our case:
+// stateactor protofsm uses 3 type parameters: InternalEvent, OutboxEvent, and
+// Env. In our case:
 //   - InternalEvent = ClientEvent (events that drive the FSM).
 //   - OutboxEvent = ClientOutMsg (outbox messages emitted by transitions).
 //   - Env = *ClientEnvironment.

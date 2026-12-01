@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
-	"github.com/lightninglabs/wavelength/baselib/tlvutil"
+	"github.com/lightninglabs/stateactor/actor"
+	"github.com/lightninglabs/stateactor/tlvutil"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"

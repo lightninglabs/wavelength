@@ -2,7 +2,7 @@ package waved
 
 import (
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/btcwbackend"
 	"github.com/lightninglabs/wavelength/chainbackends"
 	"github.com/lightninglabs/wavelength/chainfees"

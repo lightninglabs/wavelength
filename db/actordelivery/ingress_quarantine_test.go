@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"
 	"github.com/stretchr/testify/require"

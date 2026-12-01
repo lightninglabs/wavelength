@@ -2,7 +2,7 @@ package oor
 
 import (
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // SessionActorIDPrefix is the deterministic prefix for a per-session OOR actor

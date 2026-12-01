@@ -38,7 +38,7 @@ communication alongside the raw registration API.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (ActorSystem, ActorBehavior, ServiceKey),
+- **Depends on**: `stateactor/actor` (ActorSystem, ActorBehavior, ServiceKey),
   `build` (logger-from-context helper).
 - **Depended on by**: `round`, `vtxo`, `wallet`, `fraud`, `txconfirm`,
   `unroll` (monitoring), `chainbackends`, `btcwbackend`, `lwwallet` (each

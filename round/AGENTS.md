@@ -172,7 +172,7 @@ state transitions and validation rules live under [Invariants](#invariants).
 
 ## Relationships
 
-- **Depends on**: `baselib/protofsm` (FSM engine), `baselib/actor` (actor
+- **Depends on**: `stateactor/protofsm` (FSM engine), `stateactor/actor` (actor
   primitives: `ActorRef`, `ActorSystem`, `BaseMessage`), `lib/actormsg`
   (mailbox marker interfaces), `lib/tree`, `lib/types`, `lib/arkscript`,
   `lib/bip322` (join-round BIP-322 auth signing plus `DefaultMaxProofInputs`,

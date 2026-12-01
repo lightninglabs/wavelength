@@ -3,7 +3,7 @@ package waved
 import (
 	"context"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/credit"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/timeout"

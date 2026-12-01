@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // LazyChainResolver is a forwarding TellOnlyRef for ExpiringNotification

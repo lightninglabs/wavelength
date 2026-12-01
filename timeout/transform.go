@@ -1,7 +1,7 @@
 package timeout
 
 import (
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // MapTimeoutExpired creates a transformed TellOnlyRef that converts timeout

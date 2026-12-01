@@ -22,7 +22,7 @@ module.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor`, `db` (real backends for integration tests),
+- **Depends on**: `stateactor/actor`, `db` (real backends for integration tests),
   `btcwallet/walletdb` (the interface sqlbase implements), `arkrpc` / `lib/tree` /
   `lib/arkscript` (expiryfixture's signed ancestry).
 - **Depended on by**: internal module packages only, plus `lwwallet` (all

@@ -764,5 +764,5 @@ type TLVMessage interface {
 
 - [Durable Actor Architecture](durable_actor_architecture.md) - Detailed concepts
 - [Actor Delivery Store Schema](../db/actor_delivery_store.md) - Database tables
-- `baselib/actor/` - Source code
-- `baselib/actor/*_test.go` - Test examples
+- `stateactor/actor/` - Source code
+- `stateactor/actor/*_test.go` - Test examples

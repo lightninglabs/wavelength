@@ -38,7 +38,7 @@ package may import from a higher layer.
 
 | Package | Purpose |
 |---------|---------|
-| [`baselib`](baselib/) | Actor framework (`baselib/actor`) and protofsm state machine engine (`baselib/protofsm`) |
+| [`stateactor`](https://github.com/lightninglabs/stateactor) (external module) | Actor framework (`stateactor/actor`) and protofsm state machine engine (`stateactor/protofsm`) |
 | [`build`](build/) | Cross-cutting build metadata and logging infrastructure: deployment mode, build-tag-controlled log type/level, context logger propagation, subsystem logger factory, version string. Imports no repo package |
 | [`chainsource`](chainsource/) | `ChainBackend` interface: fee estimation, block/conf/spend notifications |
 | [`chainbackends`](chainbackends/) | LND-backed `ChainBackend` implementation plus lndclient adapters (`TxBroadcaster`, `PackageSubmitter`) |
@@ -139,7 +139,7 @@ waved (orchestrator)
 │   └── db          │ (unilateral_exit_jobs store)
 ├── txconfirm       │ (shared tx confirmation + CPFP actor; wired by waved)
 ├── ledger          │
-│   ├── baselib/actor (durable mailbox, TLV codec)
+│   ├── stateactor/actor (durable mailbox, TLV codec)
 │   └── db          │ (LedgerStoreDB + UTXOAuditStoreDB adapters)
 ├── serverconn      │
 │   ├── mailbox     │ (protocol primitives)
@@ -157,12 +157,12 @@ waved (orchestrator)
 ### Protofsm State Machines
 Business logic lives in pure FSM transition functions that take `(State, Event)
 → (State, []OutboxEvent)`. Side effects are separated into outbox messages
-dispatched by the actor runtime. See `baselib/protofsm`.
+dispatched by the actor runtime. See `stateactor/protofsm`.
 
 ### Actor System
 Concurrent, message-driven components communicate via `Tell` (fire-and-forget)
 and `Ask` (request-response). Actors are registered with a `Receptionist` for
-service discovery. See `baselib/actor`.
+service discovery. See `stateactor/actor`.
 
 ### Durable Actors
 Crash-safe actors persist FSM state + outbox atomically. On restart, undelivered
@@ -207,8 +207,8 @@ corresponding state transition being durable.
 | `BoardingAddress` | wallet | 2-of-2 multisig (client+operator) with CSV timeout |
 | `Envelope` | mailbox/pb | Durable unit of mailbox transport |
 | `RPCClient` | mailbox/rpc | SendRPC/AwaitRPC interface for generated stubs |
-| `Message` | baselib/actor | Sealed interface for actor messages |
-| `Ref[Msg, Resp]` | baselib/actor | Typed actor reference (Tell, Ask) |
+| `Message` | stateactor/actor | Sealed interface for actor messages |
+| `Ref[Msg, Resp]` | stateactor/actor | Typed actor reference (Tell, Ask) |
 | `ClientWallet` | round | MuSig2 signing + key derivation interface for round participation |
 | `OwnedScriptChecker` | round | Data-driven pkScript ownership lookup used by the round FSM at confirmation time (replaces the old `IsOwner` flag) |
 | `OwnedScriptRegistrar` | round | Persists locally-owned pkScripts when the round actor builds/accepts VTXO intents so the checker recognizes them on confirmation |

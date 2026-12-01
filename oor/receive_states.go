@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 
 	"github.com/btcsuite/btcd/psbt/v2"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/protofsm"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 )
 

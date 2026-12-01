@@ -4,7 +4,6 @@ FROM golang:1.27.3-alpine AS builder
 RUN apk add --no-cache git
 WORKDIR /build
 COPY go.mod go.sum go.work go.work.sum* ./
-COPY baselib/go.mod baselib/go.sum ./baselib/
 COPY tools/go.mod tools/go.sum ./tools/
 RUN go mod download
 COPY . .

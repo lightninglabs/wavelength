@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	adsqlc "github.com/lightninglabs/wavelength/db/actordelivery/sqlc"
 	"github.com/lightninglabs/wavelength/internal/actortest"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"

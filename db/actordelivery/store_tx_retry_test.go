@@ -11,7 +11,7 @@ import (
 	"github.com/btcsuite/btclog/v2"
 	"github.com/jackc/pgerrcode"
 	pgconnv5 "github.com/jackc/pgx/v5/pgconn"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db"
 	adsqlc "github.com/lightninglabs/wavelength/db/actordelivery/sqlc"
 	"github.com/lightningnetwork/lnd/clock"

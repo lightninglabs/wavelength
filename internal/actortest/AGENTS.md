@@ -33,7 +33,7 @@ state+outbox checkpointing.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor`, `db` / `db/actordelivery` (real backends,
+- **Depends on**: `stateactor/actor`, `db` / `db/actordelivery` (real backends,
   not mocks), `ledger` (`LedgerActor` e2e coverage).
 - **Depended on by**: nothing (test-only).
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcwallet/chain"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/stretchr/testify/require"
 )

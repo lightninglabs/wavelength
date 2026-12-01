@@ -1,6 +1,6 @@
 package chainsource
 
-import "github.com/lightninglabs/wavelength/baselib/actor"
+import "github.com/lightninglabs/stateactor/actor"
 
 // MapConfirmationEvent creates a transformed TellOnlyRef that accepts
 // ConfirmationEvent and transforms it to the caller's desired output message

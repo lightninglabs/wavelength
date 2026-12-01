@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/google/uuid"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightningnetwork/lnd/fn/v2"
 )
 

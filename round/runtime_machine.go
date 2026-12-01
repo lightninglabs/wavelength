@@ -3,8 +3,8 @@ package round
 import (
 	"context"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/actor"
+	"github.com/lightninglabs/stateactor/protofsm"
 )
 
 // roundStateMachine lets durable owners run transitions inline without changing

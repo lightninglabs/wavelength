@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // mailboxPressureGrace lets retained callbacks absorb brief queue bursts before

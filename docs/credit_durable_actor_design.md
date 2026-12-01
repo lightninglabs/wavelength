@@ -199,7 +199,7 @@ deliberately no `Start*` or `Drive*` message into the child.
 
 ## 4. The operation state machine on protofsm
 
-Each operation is a state machine built from `baselib/protofsm`'s types, the same
+Each operation is a state machine built from `stateactor/protofsm`'s types, the same
 way `round` builds the boarding machine. The durable per-operation actor drives
 it.
 

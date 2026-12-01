@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db/actordelivery"
 	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightningnetwork/lnd/clock"
@@ -378,7 +378,7 @@ func replayAckByID(t *testing.T, store actor.TxAwareDeliveryStore,
 }
 
 // replayCommit models the durable actor's Read/Commit consume step against the
-// real store, mirroring execCore.commit in baselib/actor: inside one writer
+// real store, mirroring execCore.commit in stateactor/actor: inside one writer
 // transaction it acks the row and, only when that ack consumed a row, records
 // the dedup mark. The ack op is chosen by lease token exactly as production
 // ackMessage routes it -- a leased delivery acks under its lease fence

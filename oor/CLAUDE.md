@@ -5,7 +5,7 @@
 Client-side out-of-round (OOR) VTXO transfer coordination: lets a client send
 VTXOs to one or more recipients without waiting for a normal round, while
 keeping transaction construction deterministic and resume semantics
-crash-safe. Built on `baselib/protofsm`: I/O is modeled as outbox requests
+crash-safe. Built on `stateactor/protofsm`: I/O is modeled as outbox requests
 that a durable actor executes and feeds back as events.
 
 ## Key Types
@@ -58,7 +58,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
 
 ## Relationships
 
-- **Depends on**: `baselib/protofsm` (FSM), `baselib/actor` (durable actor
+- **Depends on**: `stateactor/protofsm` (FSM), `stateactor/actor` (durable actor
   framework), `serverconn` (submit/finalize/query transport), `vtxo`
   (materialization + status), `ledger` (`Sink`, accounting emission),
   `timeout` (`TimeoutActor` retry scheduling), `lib/arkscript` (checkpoint

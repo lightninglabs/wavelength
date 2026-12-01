@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	clientdb "github.com/lightninglabs/wavelength/db"
 	"github.com/stretchr/testify/require"
 )

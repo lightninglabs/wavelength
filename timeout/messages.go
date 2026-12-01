@@ -3,7 +3,7 @@ package timeout
 import (
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // ID is a unique identifier for a scheduled timeout. This is intentionally

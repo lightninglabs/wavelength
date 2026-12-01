@@ -11,7 +11,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
@@ -794,7 +794,7 @@ func (r *registryBehavior) admitFresh(ctx context.Context,
 		// Two failure classes here, treated very differently:
 		//
 		//   1. Cancellation race — the admission context ended
-		//      before the child responded. baselib/actor's durable
+		//      before the child responded. stateactor/actor's durable
 		//      Ask persists the message inside mailbox.Send BEFORE
 		//      returning the future, so a context error from Await
 		//      proves only that we stopped waiting; the message is
@@ -1028,7 +1028,7 @@ func (r *registryBehavior) failAdmittedChild(ctx context.Context,
 //     WithTimeout cap rather than an explicit cancel. Same handoff.
 //
 // actor.ErrActorTerminated is intentionally NOT classified as a race:
-// baselib/actor's durable Ask short-circuits and returns that error
+// stateactor/actor's durable Ask short-circuits and returns that error
 // BEFORE calling mailbox.Send when the actor's own ctx is already done,
 // so there is no persisted message to trust. Letting it fall through to
 // failAdmittedChild surfaces a deterministic terminal record instead of

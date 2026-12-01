@@ -36,8 +36,8 @@ require (
 	github.com/lightninglabs/loop v0.33.0-beta
 	github.com/lightninglabs/neutrino v0.18.0
 	github.com/lightninglabs/neutrino/cache v1.1.4
+	github.com/lightninglabs/stateactor v0.1.0
 	github.com/lightninglabs/tap-sdk v0.3.1-0.20261130144623-b8d2a983a306
-	github.com/lightninglabs/wavelength/baselib v0.0.0-00010101000000-000000000000
 	github.com/lightningnetwork/lightning-onion v1.4.0
 	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20260903094101-d66a7c137d32
 	github.com/lightningnetwork/lnd/cert v1.2.2
@@ -234,6 +234,3 @@ require (
 )
 
 replace google.golang.org/protobuf => github.com/lightninglabs/protobuf-go-hex-display v1.33.0-hex-display
-
-// Use local baselib for development and CI.
-replace github.com/lightninglabs/wavelength/baselib => ./baselib

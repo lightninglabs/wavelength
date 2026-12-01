@@ -92,7 +92,7 @@ GOLIST := $(GOCC) list -tags="$(DEV_TAGS)" ./...
 
 # If specific package is being unit tested, construct the full name of the
 # subpackage and narrow GOLIST to just that package.
-# NOTE: Submodules (e.g., baselib/) require go.work to resolve from root.
+# NOTE: Submodules require go.work to resolve from root.
 ifneq ($(pkg),)
 UNITPKG := $(PKG)/$(pkg)
 GOLIST := $(GOCC) list -tags="$(DEV_TAGS)" $(UNITPKG)
@@ -325,7 +325,7 @@ actorblock-test: #? Run the actorblock analyzer unit tests
 
 actorblock-check: actorblock-test actorblock-build #? Fail on actor turns that can block, or on stale actorblock baseline entries
 	@$(call print, "Checking actor turns for blocking calls.")
-	GOWORK=$(CURDIR)/go.work $(ACTORBLOCK_BIN) -baseline $(ACTORBLOCK_BASELINE) -tags $(ACTORBLOCK_TAGS) ./... ./baselib/...
+	GOWORK=$(CURDIR)/go.work $(ACTORBLOCK_BIN) -baseline $(ACTORBLOCK_BASELINE) -tags $(ACTORBLOCK_TAGS) ./...
 
 lint: check-go-version check-migration-version lint-source actorblock-check #? Run static code analysis
 

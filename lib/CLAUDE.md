@@ -63,7 +63,7 @@ message interfaces, and core Ark types.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (actormsg only, for ServiceKey).
+- **Depends on**: `stateactor/actor` (actormsg only, for ServiceKey).
 - **Depended on by**: nearly every client subsystem (`round`, `vtxo`, `oor`,
   `wallet`, `unroll`, `unrollplan`, `txconfirm`, `fraud`, `db`, `sdk`,
   `vhtlcrecovery`, `swapclientserver`, `waved`, `rpc`/`arkrpc`) — `lib`

@@ -4,11 +4,14 @@ This repository uses Go workspaces (`go.work`) to support multiple modules.
 
 ## Why
 
-The `baselib/` directory is a separate Go module with its own `go.mod`. The
-workspace enables:
+The `tools/` directory is a separate Go module with its own `go.mod`. The
+workspace enables targeted package testing across modules.
 
-1. **Targeted package testing**: `make unit pkg=baselib/actor`
-2. **Cross-module imports**: Root can import baselib packages during development
+The actor framework and protofsm engine used to live here as the `baselib/`
+submodule. They are now the external module
+[`github.com/lightninglabs/stateactor`](https://github.com/lightninglabs/stateactor).
+To develop against a local stateactor checkout, add it to your workspace with
+`go work use ../stateactor` and do not commit that change.
 
 ## Files
 
@@ -26,7 +29,7 @@ submodules by cd'ing into each directory, which doesn't require the workspace.
 If the `go.work` file is accidentally deleted, recreate it:
 
 ```bash
-go work init . ./baselib ./tools
+go work init . ./tools
 ```
 
 ## Usage
@@ -35,9 +38,9 @@ go work init . ./baselib ./tools
 # Run all tests (root module + all submodules)
 make unit
 
-# Target a specific package (requires go.work for submodules)
-make unit pkg=baselib/actor
-make unit pkg=baselib/actor case=TestActorStartStop
+# Target a specific package
+make unit pkg=round
+make unit pkg=round case=TestTriggerBoardDoesNotParkOnStalledWallet
 
 # Target root module package
 make unit pkg=db

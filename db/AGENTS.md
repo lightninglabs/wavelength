@@ -210,7 +210,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/db.<Symb
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (DeliveryStore interface), `db/sqlc`
+- **Depends on**: `stateactor/actor` (DeliveryStore interface), `db/sqlc`
   (generated query layer), `db/actordelivery` (actor delivery
   persistence), `ledger` (interfaces + domain types), `wallet` (domain
   types for boarding sweeps and the pending-intent outbox), `vtxo`

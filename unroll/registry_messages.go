@@ -3,7 +3,7 @@ package unroll
 import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // RegistryMsg is the sealed message surface accepted by the unroll registry.

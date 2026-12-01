@@ -54,7 +54,7 @@ the real store:
 
 ## Relationships
 
-- **Depends on**: `db/actordelivery` (real store under test), `baselib/actor`
+- **Depends on**: `db/actordelivery` (real store under test), `stateactor/actor`
   (store interfaces, `ErrLeaseLost`), `db/sqlc` (backend type constants).
 - **Depended on by**: nothing (test-only package, invoked via
   `go test ./p-models/durableactor/bridge`).
@@ -64,7 +64,7 @@ the real store:
 - Every trace op that can fail hard uses `t.Fatal`; partial replays are not
   allowed to proceed silently.
 - The `commit` op is the sole site where `ExecTx`/ack/`MarkProcessed` are
-  combined — it deliberately mirrors `execCore.commit` in `baselib/actor`,
+  combined — it deliberately mirrors `execCore.commit` in `stateactor/actor`,
   routing the ack to `AckMessage` (leased) or `AckMessageByID` (leaseless,
   empty token) exactly as production `ackMessage` does, so the P model's
   commit-fence scenario stays tied to the real SQL path on both the leased and

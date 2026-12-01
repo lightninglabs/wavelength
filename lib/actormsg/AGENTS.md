@@ -47,7 +47,7 @@ package boundaries. Lives in `lib/` to break import cycles between `vtxo`,
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (ServiceKey, Message interfaces).
+- **Depends on**: `stateactor/actor` (ServiceKey, Message interfaces).
 - **Depended on by**: `vtxo` (re-exports admission types as aliases), `wallet` (sends admission requests), `round` (receives `RoundReceivable` messages), `waved` (wiring service keys).
 
 ## Invariants

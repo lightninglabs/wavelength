@@ -37,7 +37,7 @@ exit through the VTXO manager (`actormsg`) and reads status back from `unroll`.
 
 - **Depends on**: `vhtlcrecovery` (row types and state constants), `lib/actormsg`
   (exit admission: `ForceUnrollRequest`, `ExitPolicy`), `unroll` (status:
-  `GetStatusRequest`, `GetStatusResp`), `baselib/actor` (actor refs for
+  `GetStatusRequest`, `GetStatusResp`), `stateactor/actor` (actor refs for
   `ActorUnrollRegistry`).
 - **Depended on by**: `waved` (instantiates and wires the service; supplies
   the VTXO manager as the `ExitAdmitter` and implements `TargetMaterializer`

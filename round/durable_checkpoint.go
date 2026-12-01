@@ -3,7 +3,7 @@ package round
 import (
 	"fmt"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightningnetwork/lnd/tlv"
 )
 

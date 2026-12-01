@@ -14,7 +14,7 @@ at-least-once delivery. On top of it, this layer gives the application
 exactly-once processing: the effect of a message lands once, however many times
 the message arrives.
 
-The code lives in `baselib/actor`. The connection runtime that carries traffic
+The code lives in `stateactor/actor`. The connection runtime that carries traffic
 to and from the remote Ark server is built on top of this layer; for how a
 server connection becomes a durable actor and how inbound events reach durable
 mailboxes, see

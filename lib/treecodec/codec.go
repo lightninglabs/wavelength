@@ -12,7 +12,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
-	"github.com/lightninglabs/wavelength/baselib/tlvutil"
+	"github.com/lightninglabs/stateactor/tlvutil"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightningnetwork/lnd/tlv"
 )

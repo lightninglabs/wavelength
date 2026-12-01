@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 
 	"github.com/btcsuite/btcd/wire/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/stretchr/testify/require"
 )

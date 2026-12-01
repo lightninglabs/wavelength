@@ -5,7 +5,7 @@ package swapwallet
 import (
 	"context"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/credit"
 	"github.com/lightninglabs/wavelength/db"
 	fn "github.com/lightningnetwork/lnd/fn/v2"

@@ -17,7 +17,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/unroll.<
 ### Per-target actor
 
 - `VTXOUnrollActor` — one durable actor per target outpoint, wrapping
-  `baselib/actor.DurableActor[Msg, Resp]`. Owns the FSM session, proof,
+  `stateactor/actor.DurableActor[Msg, Resp]`. Owns the FSM session, proof,
   planner, and cached sweep transaction for this VTXO. Runs on the durable
   Read/Commit (`TxBehavior`) path: each checkpoint write is a short,
   lock-releasing Stage ahead of the `txconfirm` IO, and the message is
@@ -244,8 +244,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/unroll.<
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (`DurableActor`, `TLVMessage`,
-  codec), `baselib/protofsm`, `lib/recovery`, `unrollplan` (pure
+- **Depends on**: `stateactor/actor` (`DurableActor`, `TLVMessage`,
+  codec), `stateactor/protofsm`, `lib/recovery`, `unrollplan` (pure
   planner + TLV state codec), `txconfirm` (broadcast + CPFP +
   confirmation), `chainsource` (best-height, spend watch, fee
   estimate), `vtxo` (`Descriptor`, `VTXOStore`), `db`

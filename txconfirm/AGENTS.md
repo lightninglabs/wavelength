@@ -76,7 +76,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
 
 ## Relationships
 
-- **Depends on**: `baselib/actor`, `baselib/protofsm`, `chainsource`
+- **Depends on**: `stateactor/actor`, `stateactor/protofsm`, `chainsource`
   (confirmation watches, block epochs, broadcast, package submission,
   fee estimation, preflight), `wallet` (`Utxo`, `OutputLeaser`,
   `LockID`), `lib/tx/arktx` (`TxVersion` constant, `IsAnchorOutput`).

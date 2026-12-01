@@ -50,7 +50,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
 
 ## Relationships
 
-- **Depends on**: `baselib/actor`, `btcwbackend`, `chainbackends`,
+- **Depends on**: `stateactor/actor`, `btcwbackend`, `chainbackends`,
   `chainsource`, `lib/actormsg`, `db`, `ledger`, `round`, `txconfirm`,
   `unroll`, `vtxo`, `wallet`, `walletcore`, `oor`, `serverconn`, `indexer`,
   `arkrpc`, `lndbackend`, `fraud`, `gateway`, `rpc/restclient`,

@@ -3,7 +3,7 @@ package vtxo
 import (
 	"context"
 
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/build"
 )
 

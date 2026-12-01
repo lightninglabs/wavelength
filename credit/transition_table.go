@@ -1,7 +1,7 @@
 package credit
 
 import (
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/protofsm"
 )
 
 // CreditTransitionTable is the static transition table for the credit operation

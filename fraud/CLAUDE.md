@@ -31,7 +31,7 @@ automatically triggers unilateral exit for all affected recipient VTXOs.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (actor framework), `chainsource` (spend
+- **Depends on**: `stateactor/actor` (actor framework), `chainsource` (spend
   event monitoring), `vtxo` (VTXO manager message types and descriptor types),
   `lib/actormsg` (`ForceUnrollRequest` / `ForceUnrollResponse`,
   `UnrollTriggerFraudSpend`), `lib/tree` (ancestry tree walk for watch-point

@@ -27,7 +27,7 @@ timeouts and recurring ticks, delivering `ExpiredMsg` /
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (actor framework).
+- **Depends on**: `stateactor/actor` (actor framework).
 - **Depended on by**: `round` (forfeit/registration timeouts, plus
   non-blocking forfeit-release retry), `oor` (retry timers via
   `SigningOutboxHandler`), `vtxo` (non-blocking retry of child→manager

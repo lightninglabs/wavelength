@@ -8,7 +8,6 @@
 # a line or lower a count when sites are fixed, and never add or raise one
 # for a new site, fix the site or exempt it with a reasoned directive.
 #
-github.com/lightninglabs/wavelength/baselib/protofsm.StateMachine.Receive await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/chainsource.ChainSourceActor.handleRegisterConf await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/chainsource.ChainSourceActor.handleRegisterSpend await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
 github.com/lightninglabs/wavelength/chainsource.ChainSourceActor.handleSubscribeBlocks await=1 # legacy Await in a turn, migrate to AskThen or DetachAskPromise
