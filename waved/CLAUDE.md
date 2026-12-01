@@ -164,7 +164,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   round's asset VTXO (`groupTrustingVerifier`), and from the assets the
   wallet holds.
 - `ListOwnedAssets` lists the asset wallet's on-chain holdings through
-  tap-sdk.
+  tap-sdk. The name and the decimal display of a holding are the ones its
+  issuance declares, which the engine reads from the first proof of the
+  stored file.
 - `NewAssetFundingAddress` hands out a backing-wallet address through
   `NewWalletAddress`. A deposit spends the daemon wallet's coins, and a
   wallet SDK host has no other way to learn an address of that wallet.
@@ -218,8 +220,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   more than one can be confirmed. `receivedOutputs` folds the events of an
   output and address into the state of the one that got furthest, and the
   amounts come from the wallet's asset records at the output, spent ones
-  included. The engine's events carry no asset, no amount and no failure
-  text.
+  included, as do the name, the decimal display and the block time of a
+  confirmed entry. The engine's events carry no asset, no amount and no
+  failure text.
 - `SyncAssetReceives` runs one mailbox pass (`embedded.Client.SyncReceives`)
   and maps a failed pass to `Unavailable`.
 - `SendAsset` pays a Taproot Asset address through the engine's `SendAsset`,

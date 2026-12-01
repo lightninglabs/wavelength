@@ -252,9 +252,13 @@ func TestListAssetReceives(t *testing.T) {
 				IssuanceID: tapsdk.AssetID{
 					assetID,
 				},
+				Tag: fmt.Sprintf("asset-%x", assetID),
 			},
 			Amount:         amount,
 			AnchorOutpoint: &outpoint,
+			AnchorBlockTimestamp: 1_700_000_000 +
+				int64(outpoint.Index),
+			DecimalDisplay: uint32(assetID % 8),
 		}
 	}
 
@@ -313,6 +317,9 @@ func TestListAssetReceives(t *testing.T) {
 		AssetId:            assetIDHex(0xaa),
 		Amount:             100,
 		ConfirmationHeight: 101,
+		Name:               "asset-aa",
+		DecimalDisplay:     2,
+		BlockTimestamp:     1_700_000_001,
 	}, {
 		Outpoint:           twoParts.String(),
 		Address:            addr.Encoded,
@@ -321,6 +328,9 @@ func TestListAssetReceives(t *testing.T) {
 		AssetId:            assetIDHex(0xa1),
 		Amount:             20,
 		ConfirmationHeight: 102,
+		Name:               "asset-a1",
+		DecimalDisplay:     1,
+		BlockTimestamp:     1_700_000_002,
 	}, {
 		Outpoint:           twoParts.String(),
 		Address:            addr.Encoded,
@@ -329,6 +339,9 @@ func TestListAssetReceives(t *testing.T) {
 		AssetId:            assetIDHex(0xa2),
 		Amount:             30,
 		ConfirmationHeight: 102,
+		Name:               "asset-a2",
+		DecimalDisplay:     2,
+		BlockTimestamp:     1_700_000_002,
 	}, {
 		Outpoint:           waiting.String(),
 		Address:            other.Encoded,

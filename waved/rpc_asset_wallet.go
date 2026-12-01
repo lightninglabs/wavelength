@@ -87,6 +87,8 @@ func (r *RPCServer) ListOwnedAssets(ctx context.Context,
 				Outpoint:       utxo.OutPoint.String(),
 				ScriptKey:      held.ScriptKey.PubKey[:],
 				AnchorValueSat: utxo.AmtSat,
+				Name:           held.Genesis.Tag,
+				DecimalDisplay: held.DecimalDisplay,
 			})
 		}
 	}

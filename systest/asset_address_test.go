@@ -99,6 +99,29 @@ func TestAssetAddressReceive(t *testing.T) {
 		require.Equal(t, assetID.String(), receive.AssetId)
 		require.Equal(t, amount, receive.Amount)
 		require.NotZero(t, receive.ConfirmationHeight)
+
+		// The name and the decimal display come from the issuance
+		// proof at the start of the received file.
+		require.Equal(t, assetTestName, receive.Name)
+		require.EqualValues(
+			t, assetTestDecimalDisplay, receive.DecimalDisplay,
+		)
+		block := h.Harness.BlockHeaderByHeight(
+			int64(receive.ConfirmationHeight),
+		)
+		require.Equal(t, block.Time, receive.BlockTimestamp)
+	}
+
+	owned, err := client.ListOwnedAssets(
+		ctx, &waverpc.ListOwnedAssetsRequest{},
+	)
+	require.NoError(t, err)
+	require.Len(t, owned.Assets, 3)
+	for _, held := range owned.Assets {
+		require.Equal(t, assetTestName, held.Name)
+		require.EqualValues(
+			t, assetTestDecimalDisplay, held.DecimalDisplay,
+		)
 	}
 
 	again, err = client.NewAssetAddress(ctx, addrReq)

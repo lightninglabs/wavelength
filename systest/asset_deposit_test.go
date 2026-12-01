@@ -93,6 +93,13 @@ func newAssetTestTapd(t *testing.T, h *SysTestHarness) *tapgrpc.Client {
 	return client
 }
 
+// assetTestName and assetTestDecimalDisplay are the name and the decimal
+// display of the asset that mintAssetTestAsset issues.
+const (
+	assetTestName           = "deposit-test"
+	assetTestDecimalDisplay = 2
+)
+
 // mintAssetTestAsset mints an ungrouped fungible asset in the harness tapd
 // and waits until tapd holds it.
 func mintAssetTestAsset(t *testing.T, h *SysTestHarness, tapd *tapgrpc.Client,
@@ -106,11 +113,12 @@ func mintAssetTestAsset(t *testing.T, h *SysTestHarness, tapd *tapgrpc.Client,
 	_, err := tapd.MintAsset(ctx, &tapsdk.MintAssetRequest{
 		Asset: &tapsdk.MintAsset{
 			AssetType:     tapsdk.AssetTypeNormal,
-			Name:          "deposit-test",
+			Name:          assetTestName,
 			InitialSupply: amount,
 			AssetMeta: &tapsdk.AssetMeta{
 				Data: []byte("deposit test asset"),
 			},
+			DecimalDisplay: assetTestDecimalDisplay,
 		},
 		ShortResponse: true,
 	})
