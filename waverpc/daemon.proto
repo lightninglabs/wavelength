@@ -2139,6 +2139,13 @@ message OwnedAsset {
 
     // anchor_value_sat is the Bitcoin value of the anchor output.
     int64 anchor_value_sat = 6;
+
+    // name is the name the issuance of asset_id gave the asset.
+    string name = 7;
+
+    // decimal_display is the number of decimal places a wallet shows for
+    // the amount, as the issuance of asset_id declares it.
+    uint32 decimal_display = 8;
 }
 
 message NewAssetAddressRequest {
@@ -2221,6 +2228,19 @@ message AssetReceive {
     // anchor output, as the sender announced it until the receive is
     // confirmed.
     uint32 confirmation_height = 7;
+
+    // name is the name the issuance of asset_id gave the asset, empty
+    // unless the receive is confirmed.
+    string name = 8;
+
+    // decimal_display is the number of decimal places a wallet shows for
+    // the amount, as the issuance of asset_id declares it. It is zero
+    // unless the receive is confirmed.
+    uint32 decimal_display = 9;
+
+    // block_timestamp is the time of the block that confirms the anchor
+    // output, in Unix seconds, zero unless the receive is confirmed.
+    int64 block_timestamp = 10;
 }
 
 message SyncAssetReceivesRequest {
