@@ -257,7 +257,6 @@ func (s *Server) startAssetDeposits(ctx context.Context, store *db.Store) (
 	})
 
 	// The subscriber lives as long as the actor system, not this call.
-	//nolint:contextcheck
 	s.assetClaimSubscriber = s.registerAssetClaimSubscriber(
 		s.assetDeposits,
 	)
