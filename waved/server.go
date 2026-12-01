@@ -1428,7 +1428,6 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 	// -------------------------------------------------------
 	// 3. Initialize the actor system.
 	// -------------------------------------------------------
-	//nolint:contextcheck // actor system owns process-root lifecycle
 	s.actorSystem = actor.NewActorSystemWithConfig(actor.SystemConfig{
 		MailboxCapacity: actor.DefaultConfig().MailboxCapacity,
 		Log:             fn.Some(s.subLogger(actor.Subsystem)),
@@ -4267,8 +4266,6 @@ func (s *Server) initRPCClients(ctx context.Context) {
 // framework's durable ask-response handoff (the OOR registry's detached-promise
 // settle path). OOR transport (submit / finalize / ack) does NOT use this path:
 // it Tells the serverconn durable actor directly inside the OOR commit tx.
-//
-//nolint:contextcheck // outbox publisher owns lifecycle after startup
 func (s *Server) startActorOutboxPublisher(ctx context.Context) error {
 	if s.runtime == nil {
 		return fmt.Errorf("serverconn runtime must be initialized")
@@ -4517,8 +4514,6 @@ func (s *Server) connectAndBootstrapMailbox(ctx context.Context) error {
 // The boarding backend is selected based on the wallet type: in lnd
 // mode it uses lndbackend.BoardingBackend, in lwwallet mode it uses
 // the lwwallet's BoardingBackendAdapter.
-//
-//nolint:contextcheck // wallet actor owns lifecycle after registration
 func (s *Server) initWalletActor(ctx context.Context,
 	chainSourceRef actor.ActorRef[
 		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
@@ -4675,8 +4670,6 @@ func signingWorkerCount(walletType string, configured int) int {
 // signing, and forfeit signing. It requires the operator's terms
 // (fetched from the server) and references to the chain source and
 // wallet actors.
-//
-//nolint:contextcheck // round actor owns lifecycle after registration
 func (s *Server) initRoundActor(ctx context.Context,
 	chainSourceRef actor.ActorRef[
 		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
@@ -6355,8 +6348,6 @@ func feeSplitInputScript(
 // initUnrollSubsystem registers shared tx confirmation, the unroll registry,
 // and recovery services before mailbox ingress. Durable replay and the VTXO
 // expiry handoff wait until ingress can answer authenticated material lookups.
-//
-//nolint:contextcheck // unroll actors own lifecycle after registration
 func (s *Server) initUnrollSubsystem(ctx context.Context,
 	chainSourceRef actor.ActorRef[
 		chainsource.ChainSourceMsg, chainsource.ChainSourceResp,
@@ -7056,7 +7047,6 @@ func (s *Server) initFraudWatcher(ctx context.Context,
 		return fmt.Errorf("VTXO manager not initialized")
 	}
 
-	//nolint:contextcheck // watcher owns its own root context lifecycle
 	watcher := fraud.NewWatcherActor(fraud.WatcherConfig{
 		ChainSource:    chainSourceRef,
 		VTXOManagerRef: s.vtxoMgrRef.UnsafeFromSome(),

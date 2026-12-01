@@ -372,7 +372,6 @@ func TestRegistryFailedAdmissionNotifiesRecoverable(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -469,7 +468,6 @@ func TestRegistryReadmitsTargetAfterRecoverableFailure(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, spawnTarget, childBehavior), nil
 	}
 

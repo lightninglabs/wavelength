@@ -56,7 +56,6 @@ func (s *Server) initCreditRegistry(ctx context.Context) error {
 	// The registry actor is daemon-owned: its construction-time restore
 	// and durable mailbox lifetime belong to the actor system, not the
 	// boot ctx threaded into this init, so it must not inherit that ctx.
-	//nolint:contextcheck
 	registry, err := credit.NewRegistry(credit.RegistryConfig{
 		Log:           fn.Some(s.subLogger(creditSubsystem)),
 		Server:        s.cfg.Swap.CreditServer,

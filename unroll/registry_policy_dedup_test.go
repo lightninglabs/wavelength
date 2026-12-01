@@ -600,7 +600,6 @@ func TestRegistryInheritedPolicyReachesStartRequest(t *testing.T) {
 			},
 		)
 
-		//nolint:contextcheck // test child owns its own lifecycle
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 

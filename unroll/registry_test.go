@@ -446,7 +446,6 @@ func newRegistryHarnessWithSpawn(t *testing.T,
 			return nil, err
 		}
 
-		//nolint:contextcheck // test child actor owns its own lifecycle
 		childActor := actor.NewActor(actor.ActorConfig[Msg, Resp]{
 			ID:          actorIDForTarget(target),
 			Behavior:    adaptTx(childBehavior),
@@ -891,7 +890,6 @@ func TestRegistryStatusUsesCachedActiveRecord(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1132,7 +1130,6 @@ func TestRegistryEnsureStartsChildAfterCallerCancellation(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1205,7 +1202,6 @@ func TestRegistryEnsureMarksRealStartErrorFailed(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1475,7 +1471,6 @@ func TestRegistryRestoreFailureLeavesRecordRetryable(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 	registry.behavior.spawnFunc = failingSpawn
@@ -1527,7 +1522,6 @@ func TestRegistryRestoreFailureLeavesRecordRetryable(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 	registry.behavior.spawnFunc = healthySpawn
@@ -1676,7 +1670,6 @@ func TestRegistryEnsureRestoresFailedNonTerminalRecord(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1772,7 +1765,6 @@ func TestRegistryEnsureRetriesAfterInlineRestoreFailure(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1818,7 +1810,6 @@ func TestRegistryEnsureRetriesAfterInlineRestoreFailure(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -1955,7 +1946,6 @@ func TestRegistryRestoreNonTerminalDispatchedThroughActor(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 

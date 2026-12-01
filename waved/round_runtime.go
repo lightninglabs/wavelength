@@ -14,7 +14,6 @@ import (
 func (s *Server) startDurableRoundActor(ctx context.Context,
 	cfg *round.RoundClientConfig) error {
 
-	//nolint:contextcheck // The runtime owns an independent actor lifetime.
 	runtime, err := round.NewDurableRoundClientActor(cfg, s.deliveryStore)
 	if err != nil {
 		return err
