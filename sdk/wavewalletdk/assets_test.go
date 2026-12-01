@@ -117,6 +117,9 @@ func TestAssetReceiveFromProto(t *testing.T) {
 		AssetId:            "aabb",
 		Amount:             1<<53 + 1,
 		ConfirmationHeight: 120,
+		Name:               "USD",
+		DecimalDisplay:     2,
+		BlockTimestamp:     1_700_000_000,
 	})
 	require.Equal(t, &AssetReceive{
 		Outpoint:           "aa:1",
@@ -126,6 +129,9 @@ func TestAssetReceiveFromProto(t *testing.T) {
 		AssetID:            "aabb",
 		Amount:             1<<53 + 1,
 		ConfirmationHeight: 120,
+		Name:               "USD",
+		DecimalDisplay:     2,
+		BlockTimestamp:     1_700_000_000,
 	}, receive)
 
 	var encoded any = *receive
@@ -233,6 +239,8 @@ func TestAssetDepositFromProto(t *testing.T) {
 		Outpoint:       "cc:1",
 		ScriptKey:      []byte{0x02, 0xab},
 		AnchorValueSat: 1_000,
+		Name:           "USD",
+		DecimalDisplay: 2,
 	})
 	require.Equal(t, &OwnedAsset{
 		AssetRef:       "tapr1ref",
@@ -241,6 +249,8 @@ func TestAssetDepositFromProto(t *testing.T) {
 		Outpoint:       "cc:1",
 		ScriptKey:      "02ab",
 		AnchorValueSat: 1_000,
+		Name:           "USD",
+		DecimalDisplay: 2,
 	}, owned)
 }
 
