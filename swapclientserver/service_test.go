@@ -242,7 +242,7 @@ func TestPendingReceiveStartsWhenWorkerFinishes(t *testing.T) {
 	require.Equal(
 		t, workerQueued, service.enqueuePendingReceive(secondHash),
 	)
-	service.finishReceiveWorker(firstKey)
+	service.finishReceiveWorker(firstKey, nil)
 	fakeClient.awaitReceiveResume(t, secondHash)
 
 	require.Equal(t, 1, fakeClient.receiveResumeCount(secondHash))
@@ -282,7 +282,7 @@ func TestPendingReceiveRefillsOverflow(t *testing.T) {
 	}
 	service.receiveQueueOverflow = true
 
-	service.finishReceiveWorker(firstKey)
+	service.finishReceiveWorker(firstKey, nil)
 	fakeClient.awaitReceiveResume(t, queueHead)
 	require.Eventually(t, func() bool {
 		service.mu.Lock()
@@ -358,7 +358,7 @@ func TestPendingReceiveRefillRetriesAfterFailure(t *testing.T) {
 	defer service.cancel()
 
 	service.receiveQueueOverflow = true
-	service.finishReceiveWorker(runningKey)
+	service.finishReceiveWorker(runningKey, nil)
 	require.Eventually(t, func() bool {
 		return fakeClient.listSwapSummaryCount() == 1
 	}, 2*time.Second, 10*time.Millisecond)
@@ -390,7 +390,7 @@ func TestPendingReceiveRefillStopsOnShutdown(t *testing.T) {
 	}
 
 	service.receiveQueueOverflow = true
-	service.finishReceiveWorker(runningKey)
+	service.finishReceiveWorker(runningKey, nil)
 	require.Eventually(t, func() bool {
 		return fakeClient.listSwapSummaryCount() == 1
 	}, 2*time.Second, 10*time.Millisecond)
@@ -606,14 +606,80 @@ func TestReceiveWorkerRetryWaitsForOverflow(t *testing.T) {
 	service.active[failedKey] = struct{}{}
 	defer service.cancel()
 
-	service.requeueFailedReceive(failedHash)
-	service.finishReceiveWorker(failedKey)
+	service.finishReceiveWorker(failedKey, &failedHash)
 	fakeClient.awaitReceiveResume(t, overflowHash)
 	require.Zero(t, fakeClient.receiveResumeCount(failedHash))
 
 	close(overflowDone)
 	fakeClient.awaitReceiveResume(t, failedHash)
 	require.Equal(t, 1, fakeClient.receiveResumeCount(failedHash))
+}
+
+// TestReceiveWorkerRetryKeepsOwnershipUntilRelease verifies another worker
+// cannot restart a failed receive while its predecessor publishes state.
+func TestReceiveWorkerRetryKeepsOwnershipUntilRelease(t *testing.T) {
+	t.Parallel()
+
+	failedHash := testHash(52)
+	otherHash := testHash(53)
+	failedKey := hex.EncodeToString(failedHash[:])
+	otherKey := hex.EncodeToString(otherHash[:])
+	publishing := make(chan struct{})
+	releasePublish := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releasePublish) })
+	defer release()
+
+	fakeClient := newFakeSwapRuntime(swaps.SwapSummary{
+		Direction:   swaps.SwapDirectionReceive,
+		PaymentHash: failedHash,
+		Pending:     true,
+	})
+	sessions := map[lntypes.Hash][]receiveSwapSession{
+		failedHash: {&fakeReceiveSession{
+			hash:    failedHash,
+			waitErr: errors.New("temporary driver failure"),
+		}},
+	}
+	fakeClient.receiveResumeSessions = sessions
+	fakeClient.receiveDone = map[lntypes.Hash]chan struct{}{
+		failedHash: make(chan struct{}),
+	}
+	fakeClient.getSummaryHook = func(hash lntypes.Hash, call int) {
+		if hash == failedHash && call == 2 {
+			close(publishing)
+			<-releasePublish
+		}
+	}
+
+	service := newTestSwapClientService(fakeClient)
+	service.maxActiveReceives = 2
+	service.activeReceives = 2
+	service.active[failedKey] = struct{}{}
+	service.active[otherKey] = struct{}{}
+	service.workerRetryDelay = time.Millisecond
+	defer service.cancel()
+
+	service.runReceiveWorker(failedHash, failedKey)
+	fakeClient.awaitReceiveResume(t, failedHash)
+	select {
+	case <-publishing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed worker did not publish its summary")
+	}
+
+	service.finishReceiveWorker(otherKey, nil)
+	require.Never(t, func() bool {
+		return fakeClient.receiveResumeCount(failedHash) > 1
+	}, 100*time.Millisecond, 5*time.Millisecond)
+	require.Equal(
+		t, workerDuplicate, service.markActiveReceive(failedKey, false),
+	)
+
+	release()
+	fakeClient.awaitReceiveResume(t, failedHash)
+	require.Equal(
+		t, workerDuplicate, service.markActiveReceive(failedKey, false),
+	)
 }
 
 // TestReceiveWorkerRetryQueueOverflow verifies the retry FIFO stays bounded
@@ -636,23 +702,29 @@ func TestReceiveWorkerRetryQueueOverflow(t *testing.T) {
 	defer service.cancel()
 
 	service.retryReceiveSet = make(map[string]struct{})
+	firstDone := make(chan struct{})
 	for i := range maxPendingReceiveWorkers {
 		hash := testHash(byte(i))
 		done := make(chan struct{})
-		close(done)
+		if i == 0 {
+			done = firstDone
+		} else {
+			close(done)
+		}
 		fakeClient.receiveDone[hash] = done
 		service.retryReceives = append(service.retryReceives, hash)
 		service.retryReceiveSet[hex.EncodeToString(hash[:])] =
 			struct{}{}
 	}
-	service.requeueFailedReceive(omittedHash)
-	require.Len(t, service.retryReceives, maxPendingReceiveWorkers)
+	service.finishReceiveWorker(omittedKey, &omittedHash)
+	fakeClient.awaitReceiveResume(t, testHash(0))
+	require.Len(t, service.retryReceives, maxPendingReceiveWorkers-1)
 	require.True(t, service.retryRescanNeeded)
-	require.Equal(t, maxPendingReceiveWorkers,
+	require.Equal(t, maxPendingReceiveWorkers-1,
 		service.retryPassRemaining)
 
-	service.finishReceiveWorker(omittedKey)
-	for i := range maxPendingReceiveWorkers {
+	close(firstDone)
+	for i := 1; i < maxPendingReceiveWorkers; i++ {
 		fakeClient.awaitReceiveResume(t, testHash(byte(i)))
 	}
 	fakeClient.awaitReceiveResume(t, omittedHash)
@@ -2138,6 +2210,7 @@ type fakeSwapRuntime struct {
 	listCreditsCalls      int
 	listCreditsLimit      uint32
 	getSummaryCalls       int
+	getSummaryHook        func(lntypes.Hash, int)
 	listPendingOnly       []bool
 	listSummaryErrs       []error
 	payResumeCalls        map[lntypes.Hash]int
@@ -2315,13 +2388,22 @@ func (f *fakeSwapRuntime) GetSwapSummary(_ context.Context, hash lntypes.Hash) (
 	swaps.SwapSummary, error) {
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
 	f.getSummaryCalls++
+	call := f.getSummaryCalls
+	hook := f.getSummaryHook
 	for _, summary := range f.summaries {
 		if summary.PaymentHash == hash {
+			f.mu.Unlock()
+			if hook != nil {
+				hook(hash, call)
+			}
+
 			return summary, nil
 		}
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		hook(hash, call)
 	}
 
 	return swaps.SwapSummary{}, swaps.ErrSwapSummaryNotFound

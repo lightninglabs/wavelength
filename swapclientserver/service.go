@@ -2353,10 +2353,13 @@ func (s *swapClientService) startReservedReceiveWorker(hash lntypes.Hash) bool {
 // The caller must not hold s.mu; admission acquires it before starting work.
 func (s *swapClientService) runReceiveWorker(hash lntypes.Hash, key string) {
 	s.launchWorker(func() {
-		defer s.finishReceiveWorker(key)
+		var retryHash *lntypes.Hash
+		defer func() {
+			s.finishReceiveWorker(key, retryHash)
+		}()
 		defer s.publishHash(hash)
 
-		retry := s.runSwapAttempt(
+		if s.runSwapAttempt(
 			hash, "receive",
 			func(ctx context.Context) error {
 				session, err :=
@@ -2371,9 +2374,9 @@ func (s *swapClientService) runReceiveWorker(hash lntypes.Hash, key string) {
 
 				return err
 			},
-		)
-		if retry {
-			s.requeueFailedReceive(hash)
+		) {
+
+			retryHash = &hash
 		}
 	})
 }
@@ -2435,17 +2438,11 @@ func (s *swapClientService) runSwapAttempt(hash lntypes.Hash, direction string,
 	return s.rootCtx.Err() == nil
 }
 
-// requeueFailedReceive yields a failed worker's slot to older queued and
-// overflow work. The retry queue is considered only after the durable scan
-// reaches its end, so the failed hash cannot overtake unseen rows.
-func (s *swapClientService) requeueFailedReceive(hash lntypes.Hash) {
+// requeueFailedReceiveLocked puts a failed worker behind older queued and
+// overflow work. The caller must release the worker's ownership under the
+// same lock so another worker cannot restart it before the release completes.
+func (s *swapClientService) requeueFailedReceiveLocked(hash lntypes.Hash) {
 	key := hex.EncodeToString(hash[:])
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.rootCtx.Err() != nil {
-		return
-	}
 	if _, queued := s.pendingReceiveSet[key]; queued {
 		return
 	}
@@ -2507,7 +2504,7 @@ func (s *swapClientService) reserveReceiveWorker() bool {
 // releaseReceiveWorker releases a pre-creation reservation. A reservation has
 // no active hash, so an empty key transfers its slot to queued restart work.
 func (s *swapClientService) releaseReceiveWorker() {
-	s.finishReceiveWorker("")
+	s.finishReceiveWorker("", nil)
 }
 
 // markActiveReceive admits a receive hash. A reserved admission transfers an
@@ -2546,10 +2543,12 @@ func (s *swapClientService) markActiveReceive(key string,
 	return workerStarted
 }
 
-// finishReceiveWorker releases receive worker ownership, transfers its slot to
-// the oldest queued persisted swap, and schedules a refill scan when the
-// bounded queue represents only part of the durable backlog.
-func (s *swapClientService) finishReceiveWorker(key string) {
+// finishReceiveWorker releases receive worker ownership and queues a failed
+// worker for retry in one critical section. It transfers the slot to the
+// oldest queued swap and schedules a refill for the durable backlog.
+func (s *swapClientService) finishReceiveWorker(key string,
+	retryHash *lntypes.Hash) {
+
 	var next *lntypes.Hash
 
 	s.mu.Lock()
@@ -2559,6 +2558,9 @@ func (s *swapClientService) finishReceiveWorker(key string) {
 		s.mu.Unlock()
 
 		return
+	}
+	if retryHash != nil {
+		s.requeueFailedReceiveLocked(*retryHash)
 	}
 	s.prepareRetryRescanLocked()
 	switch {

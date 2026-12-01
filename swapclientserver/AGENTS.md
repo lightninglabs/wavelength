@@ -100,8 +100,10 @@ protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
   with persisted receives admitted to the bounded worker pool or FIFO.
   At most `MaxActiveReceiveSwaps` (default 128) receive workers run, with
   another 128 payment hashes queued. Failed workers move to a separate bounded
-  retry FIFO after a pause, releasing their slots to queued receives. Excess
-  retries are rediscovered from durable state after the earlier backlog. A
+  retry FIFO after a pause. Enqueueing the retry and releasing its active
+  ownership happen under one lock before another worker can restart it. The
+  released slot goes to queued receives. Excess retries are rediscovered from
+  durable state after the earlier backlog. A
   single refill owner scans durable summaries; its creation-time/payment-hash
   cursor visits overflow before retrying older failed workers. New receives
   cannot bypass either backlog.
