@@ -24,10 +24,12 @@ type durableTerms struct {
 	MinConfirmations        uint32
 	VTXOConfirmations       uint32
 	MaxOORLineageVBytes     uint32
+	AssetCarrierFloor       uint64
 }
 
-// records defines the versioned checkpoint fields for operator terms.
-func (v *durableTerms) records() []tlv.Record {
+// requiredRecords defines the original checkpoint fields required in every
+// serialized operator terms blob.
+func (v *durableTerms) requiredRecords() []tlv.Record {
 	return []tlv.Record{
 		tlv.MakePrimitiveRecord(1, &v.PubKey),
 		tlv.MakePrimitiveRecord(3, &v.BoardingExitDelay),
@@ -44,6 +46,14 @@ func (v *durableTerms) records() []tlv.Record {
 		tlv.MakePrimitiveRecord(25, &v.VTXOConfirmations),
 		tlv.MakePrimitiveRecord(27, &v.MaxOORLineageVBytes),
 		tlv.MakePrimitiveRecord(29, &v.Schedule),
+	}
+}
+
+// optionalRecords defines additive checkpoint fields omitted by older client
+// builds so checkpoints written before an upgrade still decode cleanly.
+func (v *durableTerms) optionalRecords() []tlv.Record {
+	return []tlv.Record{
+		tlv.MakePrimitiveRecord(31, &v.AssetCarrierFloor),
 	}
 }
 
@@ -71,12 +81,15 @@ func encodeDurableTerms(terms *types.OperatorTerms) ([]byte, error) {
 		MinConfirmations:        terms.MinConfirmations,
 		VTXOConfirmations:       terms.VTXOConfirmations,
 		MaxOORLineageVBytes:     terms.MaxOORLineageVBytes,
+		AssetCarrierFloor:       uint64(terms.AssetCarrierFloor),
 	}
 	if terms.PubKey != nil {
 		v.PubKey = terms.PubKey.SerializeCompressed()
 	}
 
-	return encodeDurableFields(v.records()...)
+	all := append(v.requiredRecords(), v.optionalRecords()...)
+
+	return encodeDurableFields(all...)
 }
 
 // decodeDurableTerms restores all terms, including explicit zero-valued caps.
@@ -85,7 +98,10 @@ func decodeDurableTerms(raw []byte) (*types.OperatorTerms, error) {
 		return nil, nil
 	}
 	var v durableTerms
-	if err := decodeDurableFields(raw, v.records()...); err != nil {
+	err := decodeDurableFieldsWithOptional(
+		raw, v.requiredRecords(), v.optionalRecords(),
+	)
+	if err != nil {
 		return nil, err
 	}
 	schedule, err := decodePublishedSchedule(v.Schedule)
@@ -107,6 +123,7 @@ func decodeDurableTerms(raw []byte) (*types.OperatorTerms, error) {
 		MinConfirmations:        v.MinConfirmations,
 		VTXOConfirmations:       v.VTXOConfirmations,
 		MaxOORLineageVBytes:     v.MaxOORLineageVBytes,
+		AssetCarrierFloor:       btcutil.Amount(v.AssetCarrierFloor),
 	}
 	if len(v.PubKey) != 0 {
 		key, err := btcec.ParsePubKey(v.PubKey)
