@@ -868,6 +868,10 @@ message VTXOSettlement {
     // VTXOs. Zero when the ledger has no fee row for the round (fee-free
     // rounds, and daemons whose ledger predates fee-by-round attribution).
     int64 fee_sat = 3;
+
+    // confirmed_at_unix is when the wallet persisted confirmation of the
+    // consuming round, in Unix seconds. Zero means the time is unavailable.
+    int64 confirmed_at_unix = 4;
 }
 
 message ListVTXOsRequest {
