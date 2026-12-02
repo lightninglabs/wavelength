@@ -101,13 +101,10 @@ func (s *Server) initEmbeddedAssets(ctx context.Context, store *db.Store) (
 		return nil, err
 	}
 
-	// The claim journal lives in the database beside the deposit journal,
-	// since a browser has no files.
-	claimer, err := s.newAssetClaimer(
-		client, &assetJournal{
-			store: engineStore,
-		},
-	)
+	// The claim journal lives in the database beside direct boarding
+	// address metadata, since a browser has no files.
+	journal := &assetJournal{store: engineStore}
+	claimer, err := s.newAssetClaimer(client, journal)
 	if err != nil {
 		return nil, err
 	}
@@ -115,9 +112,7 @@ func (s *Server) initEmbeddedAssets(ctx context.Context, store *db.Store) (
 	s.assetClient = client
 	s.embeddedAssets = client
 	s.assetAddresses = receive != nil
-	if send != nil {
-		s.assetSender = client
-	}
+	s.assetJournal = journal
 	s.assetVTXOVerifier = &groupTrustingVerifier{
 		verifier: verifier,
 		engine:   client,

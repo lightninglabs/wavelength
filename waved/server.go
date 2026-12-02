@@ -59,6 +59,7 @@ import (
 	"github.com/lightninglabs/wavelength/rpc/roundpb"
 	"github.com/lightninglabs/wavelength/rpcauth"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/timeout"
 	"github.com/lightninglabs/wavelength/txconfirm"
 	"github.com/lightninglabs/wavelength/unroll"
@@ -231,20 +232,20 @@ type Server struct {
 	// embeddedAssets is the asset engine, nil when assets are disabled.
 	embeddedAssets *embedded.Client
 
-	// assetAddresses is set when the asset engine creates Taproot Asset
-	// addresses and receives at them.
+	// assetAddresses is set when the asset engine creates direct Taproot
+	// Asset boarding addresses and watches their proof courier mailboxes.
 	assetAddresses bool
 
-	// assetSender pays Taproot Asset addresses from the asset engine,
-	// with the daemon wallet paying for the anchor transactions. It is nil
-	// unless the engine has a send configuration.
-	assetSender assetSender
+	// assetJournal persists asset claim journals, direct boarding address
+	// metadata, and external unilateral claim destination addresses.
+	assetJournal tapassets.Store
 
-	// assetClaimer claims asset deposits and asset VTXOs back to the
-	// asset wallet of the asset backend, nil when assets are disabled.
+	// assetClaimer claims asset deposits and asset VTXOs to external
+	// Taproot Asset V2 addresses, nil when assets are disabled.
 	assetClaimer assetClaimer
 
-	// assetDeposits funds asset deposits, nil when assets are disabled.
+	// assetDeposits tracks direct asset deposits, nil when assets are
+	// disabled.
 	assetDeposits *assetDepositService
 
 	// assetClaimSubscriber receives txconfirm notifications for asset
