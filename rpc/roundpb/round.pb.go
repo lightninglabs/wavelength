@@ -564,9 +564,14 @@ type ConnectorLeafInfo struct {
 	// radix is the connector tree branching factor used to build the tree.
 	Radix uint32 `protobuf:"varint,5,opt,name=radix,proto3" json:"radix,omitempty"`
 	// leaf_index is the position of this leaf within the connector tree.
-	LeafIndex     uint32 `protobuf:"varint,6,opt,name=leaf_index,json=leafIndex,proto3" json:"leaf_index,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LeafIndex uint32 `protobuf:"varint,6,opt,name=leaf_index,json=leafIndex,proto3" json:"leaf_index,omitempty"`
+	// forfeit_penalty_pk_script overrides the default operator forfeit penalty
+	// output script for this specific forfeited VTXO when non-empty (for
+	// example, an asset-preserving Taproot Asset anchor script). Must be a
+	// valid P2TR script when set.
+	ForfeitPenaltyPkScript []byte `protobuf:"bytes,7,opt,name=forfeit_penalty_pk_script,json=forfeitPenaltyPkScript,proto3" json:"forfeit_penalty_pk_script,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ConnectorLeafInfo) Reset() {
@@ -639,6 +644,13 @@ func (x *ConnectorLeafInfo) GetLeafIndex() uint32 {
 		return x.LeafIndex
 	}
 	return 0
+}
+
+func (x *ConnectorLeafInfo) GetForfeitPenaltyPkScript() []byte {
+	if x != nil {
+		return x.ForfeitPenaltyPkScript
+	}
+	return nil
 }
 
 // ClientConnectorLeafInfo extends ConnectorLeafInfo with client-side fields
@@ -3092,7 +3104,7 @@ const file_round_proto_rawDesc = "" +
 	"\x0ebatch_outpoint\x18\x02 \x01(\v2\x12.round.v1.OutpointR\rbatchOutpoint\x122\n" +
 	"\fbatch_output\x18\x03 \x01(\v2\x0f.round.v1.TxOutR\vbatchOutput\x120\n" +
 	"\x14sweep_tapscript_root\x18\x04 \x01(\fR\x12sweepTapscriptRoot\x12\x1b\n" +
-	"\tasset_ref\x18\x05 \x01(\tR\bassetRef\"\xfe\x01\n" +
+	"\tasset_ref\x18\x05 \x01(\tR\bassetRef\"\xb9\x02\n" +
 	"\x11ConnectorLeafInfo\x127\n" +
 	"\rleaf_outpoint\x18\x01 \x01(\v2\x12.round.v1.OutpointR\fleafOutpoint\x120\n" +
 	"\vleaf_output\x18\x02 \x01(\v2\x0f.round.v1.TxOutR\n" +
@@ -3102,7 +3114,8 @@ const file_round_proto_rawDesc = "" +
 	"num_leaves\x18\x04 \x01(\rR\tnumLeaves\x12\x14\n" +
 	"\x05radix\x18\x05 \x01(\rR\x05radix\x12\x1d\n" +
 	"\n" +
-	"leaf_index\x18\x06 \x01(\rR\tleafIndex\"\xf7\x01\n" +
+	"leaf_index\x18\x06 \x01(\rR\tleafIndex\x129\n" +
+	"\x19forfeit_penalty_pk_script\x18\a \x01(\fR\x16forfeitPenaltyPkScript\"\xf7\x01\n" +
 	"\x17ClientConnectorLeafInfo\x12\x1d\n" +
 	"\n" +
 	"leaf_index\x18\x01 \x01(\x05R\tleafIndex\x12A\n" +
