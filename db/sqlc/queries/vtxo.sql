@@ -11,6 +11,10 @@
 -- columns are NULL whenever the forfeit round is unknown, so consumers must
 -- treat them as optional.
 --
+-- FinalizeRound records its wall-clock time in last_update_time. Only expose
+-- it for a confirmed round so a checkpoint's write time cannot be reported
+-- as a settlement.
+--
 -- settlement_fee_sat is the TOTAL operator fee the client's ledger booked for
 -- the forfeit round (boarding_fee_paid + refresh_fee_paid, joined via the
 -- round_uuid TEXT mirror of the ledger's BLOB round_id). Every VTXO forfeited
@@ -26,6 +30,8 @@
 SELECT sqlc.embed(vtxos),
     rounds.commitment_txid AS settlement_txid,
     rounds.confirmation_height AS settlement_height,
+    CAST(CASE WHEN rounds.status = 'confirmed' AND rounds.confirmation_height > 0
+        THEN rounds.last_update_time ELSE 0 END AS BIGINT) AS settlement_confirmed_at_unix,
     CAST(COALESCE((
         SELECT SUM(le.amount_sat)
         FROM ledger_entries AS le

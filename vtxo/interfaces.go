@@ -497,6 +497,10 @@ type Settlement struct {
 	// Height is the block height at which TxID confirmed.
 	Height int32
 
+	// ConfirmedAtUnix is when the wallet recorded the consuming round's
+	// confirmation, in Unix seconds. Zero means the time is unavailable.
+	ConfirmedAtUnix int64
+
 	// FeeSat is the TOTAL operator fee the client's ledger booked for the
 	// forfeit round. It is a round-level figure: every VTXO forfeited in
 	// the same round carries the same value, so consumers must not sum it

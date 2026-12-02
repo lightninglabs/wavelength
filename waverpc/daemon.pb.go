@@ -2289,9 +2289,12 @@ type VTXOSettlement struct {
 	// same round reports the same value, so consumers must not sum it across
 	// VTXOs. Zero when the ledger has no fee row for the round (fee-free
 	// rounds, and daemons whose ledger predates fee-by-round attribution).
-	FeeSat        int64 `protobuf:"varint,3,opt,name=fee_sat,json=feeSat,proto3" json:"fee_sat,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	FeeSat int64 `protobuf:"varint,3,opt,name=fee_sat,json=feeSat,proto3" json:"fee_sat,omitempty"`
+	// confirmed_at_unix is when the wallet persisted confirmation of the
+	// consuming round, in Unix seconds. Zero means the time is unavailable.
+	ConfirmedAtUnix int64 `protobuf:"varint,4,opt,name=confirmed_at_unix,json=confirmedAtUnix,proto3" json:"confirmed_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *VTXOSettlement) Reset() {
@@ -2341,6 +2344,13 @@ func (x *VTXOSettlement) GetHeight() int32 {
 func (x *VTXOSettlement) GetFeeSat() int64 {
 	if x != nil {
 		return x.FeeSat
+	}
+	return 0
+}
+
+func (x *VTXOSettlement) GetConfirmedAtUnix() int64 {
+	if x != nil {
+		return x.ConfirmedAtUnix
 	}
 	return 0
 }
@@ -12421,11 +12431,12 @@ const file_daemon_proto_rawDesc = "" +
 	"\tasset_ref\x18\x0f \x01(\tR\bassetRef\x12!\n" +
 	"\fasset_amount\x18\x10 \x01(\x04R\vassetAmount\x12\x1d\n" +
 	"\n" +
-	"asset_root\x18\x11 \x01(\tR\tassetRoot\"U\n" +
+	"asset_root\x18\x11 \x01(\tR\tassetRoot\"\x81\x01\n" +
 	"\x0eVTXOSettlement\x12\x12\n" +
 	"\x04txid\x18\x01 \x01(\tR\x04txid\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x05R\x06height\x12\x17\n" +
-	"\afee_sat\x18\x03 \x01(\x03R\x06feeSat\"\xfa\x01\n" +
+	"\afee_sat\x18\x03 \x01(\x03R\x06feeSat\x12*\n" +
+	"\x11confirmed_at_unix\x18\x04 \x01(\x03R\x0fconfirmedAtUnix\"\xfa\x01\n" +
 	"\x10ListVTXOsRequest\x128\n" +
 	"\rstatus_filter\x18\x01 \x01(\x0e2\x13.waverpc.VTXOStatusR\fstatusFilter\x12$\n" +
 	"\x0emin_amount_sat\x18\x02 \x01(\x03R\fminAmountSat\x128\n" +

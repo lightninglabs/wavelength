@@ -365,6 +365,8 @@ const ListVTXOsByStatus = `-- name: ListVTXOsByStatus :many
 SELECT vtxos.outpoint_hash, vtxos.outpoint_index, vtxos.round_id, vtxos.amount, vtxos.pk_script, vtxos.expiry, vtxos.policy_template, vtxos.client_key_id, vtxos.operator_pubkey, vtxos.batch_expiry, vtxos.created_height, vtxos.commitment_txid, vtxos.spent, vtxos.status, vtxos.forfeit_round_id, vtxos.forfeit_tx, vtxos.forfeit_txid, vtxos.replaced_by_hash, vtxos.replaced_by_index, vtxos.creation_time, vtxos.last_update_time, vtxos.chain_depth, vtxos.construction_version, vtxos.taproot_asset_root, vtxos.taproot_asset_ref, vtxos.taproot_asset_amount, vtxos.taproot_asset_sealed_package,
     rounds.commitment_txid AS settlement_txid,
     rounds.confirmation_height AS settlement_height,
+    CAST(CASE WHEN rounds.status = 'confirmed' AND rounds.confirmation_height > 0
+        THEN rounds.last_update_time ELSE 0 END AS BIGINT) AS settlement_confirmed_at_unix,
     CAST(COALESCE((
         SELECT SUM(le.amount_sat)
         FROM ledger_entries AS le
@@ -378,10 +380,11 @@ ORDER BY vtxos.creation_time DESC
 `
 
 type ListVTXOsByStatusRow struct {
-	Vtxo             Vtxo
-	SettlementTxid   []byte
-	SettlementHeight sql.NullInt32
-	SettlementFeeSat int64
+	Vtxo                      Vtxo
+	SettlementTxid            []byte
+	SettlementHeight          sql.NullInt32
+	SettlementConfirmedAtUnix int64
+	SettlementFeeSat          int64
 }
 
 // VTXO status and lifecycle queries.
@@ -394,6 +397,10 @@ type ListVTXOsByStatusRow struct {
 // restart gap between round finalization and VTXO notification. The join
 // columns are NULL whenever the forfeit round is unknown, so consumers must
 // treat them as optional.
+//
+// FinalizeRound records its wall-clock time in last_update_time. Only expose
+// it for a confirmed round so a checkpoint's write time cannot be reported
+// as a settlement.
 //
 // settlement_fee_sat is the TOTAL operator fee the client's ledger booked for
 // the forfeit round (boarding_fee_paid + refresh_fee_paid, joined via the
@@ -446,6 +453,7 @@ func (q *Queries) ListVTXOsByStatus(ctx context.Context, status int32) ([]ListVT
 			&i.Vtxo.TaprootAssetSealedPackage,
 			&i.SettlementTxid,
 			&i.SettlementHeight,
+			&i.SettlementConfirmedAtUnix,
 			&i.SettlementFeeSat,
 		); err != nil {
 			return nil, err
