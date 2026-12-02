@@ -444,9 +444,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/unroll.<
 
 ## Asset carrier safety
 
-Asset-bearing VTXOs require an asset-aware transition. Bitcoin spending,
-forfeit signing, automatic refresh, and expired reclaim refuse them. An
-unroll can materialize its presigned path, but its final Bitcoin sweep is
+Asset-bearing VTXOs require an asset-aware transition. Plain Bitcoin spending,
+non-asset forfeit signing, automatic refresh, and expired reclaim refuse them.
+An unroll can materialize its presigned path, but its final Bitcoin sweep is
 withheld, including a sweep restored from a checkpoint.
 
 With an `AssetClaimer` configured, the matured exit of an asset VTXO is the

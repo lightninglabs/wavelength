@@ -100,7 +100,7 @@ func (s *LiveState) ProcessEvent(ctx context.Context, event VTXOEvent,
 		return s.handleSpendReserve(ctx, evt, env)
 
 	case *PendingForfeitEvent:
-		return s.handlePendingForfeit(ctx, env)
+		return s.handlePendingForfeit(ctx, evt, env)
 
 	case *ForfeitRequestEvent:
 		return s.handleForfeitRequest(ctx, evt, env)
@@ -201,9 +201,10 @@ func (s *LiveState) autoRefreshTransition(height int32, cohortMember bool,
 // round has concrete connector details. The VTXO becomes unavailable for other
 // operations while awaiting the later ForfeitRequestEvent.
 func (s *LiveState) handlePendingForfeit(_ context.Context,
-	_ *VTXOEnvironment) (*VTXOStateTransition, error) {
+	evt *PendingForfeitEvent, _ *VTXOEnvironment) (*VTXOStateTransition,
+	error) {
 
-	if s.VTXO.TaprootAssetRoot != nil {
+	if s.VTXO.TaprootAssetRoot != nil && !evt.AllowAssetTransition {
 		return nil, ErrAssetVTXORequiresTransition
 	}
 
@@ -411,10 +412,6 @@ func (s *LiveState) handleForfeitRequest(ctx context.Context,
 	evt *ForfeitRequestEvent, env *VTXOEnvironment) (*VTXOStateTransition,
 	error) {
 
-	if s.VTXO.TaprootAssetRoot != nil {
-		return nil, ErrAssetVTXORequiresTransition
-	}
-
 	forfeitSpend, err := resolveForfeitSpendPath(s.VTXO, evt)
 	if err != nil {
 		return nil, fmt.Errorf("resolve forfeit spend path: %w", err)
@@ -502,7 +499,13 @@ func resolveForfeitSpendPath(vtxo *Descriptor,
 	}
 
 	if vtxo.TaprootAssetRoot != nil {
-		return nil, ErrAssetVTXORequiresTransition
+		if evt == nil || !evt.AllowAssetTransition {
+			return nil, ErrAssetVTXORequiresTransition
+		}
+		if !txscript.IsPayToTaproot(evt.ServerForfeitPkScript) {
+			return nil, fmt.Errorf("asset forfeit penalty script " +
+				"must be P2TR")
+		}
 	}
 
 	if evt != nil && evt.ForfeitSpend != nil {
@@ -538,6 +541,44 @@ func resolveForfeitSpendPath(vtxo *Descriptor,
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	if vtxo.TaprootAssetRoot != nil {
+		composed, err := arkscript.ComposeWithSiblingRoot(
+			policy.CompiledPolicy, *vtxo.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose asset forfeit "+
+				"policy: %w", err)
+		}
+
+		collabInfo, err := policy.CollabSpendInfo()
+		if err != nil {
+			return nil, err
+		}
+
+		idx := policy.ScriptIndex(collabInfo.WitnessScript)
+		if idx < 0 {
+			return nil, fmt.Errorf("collab script not found in " +
+				"policy tree")
+		}
+
+		spendInfo, err := composed.SpendInfo(idx)
+		if err != nil {
+			return nil, err
+		}
+
+		spendPath := &arkscript.SpendPath{
+			SpendInfo: spendInfo,
+		}
+		if err := spendPath.VerifyBindsToPkScript(
+			vtxo.PkScript,
+		); err != nil {
+			return nil, fmt.Errorf("composed forfeit spend path "+
+				"does not bind to VTXO pkScript: %w", err)
+		}
+
+		return spendPath, nil
 	}
 
 	spendInfo, err := policy.CollabSpendInfo()
@@ -1823,7 +1864,7 @@ func (s *ExpiredState) ProcessEvent(ctx context.Context, event VTXOEvent,
 		}, nil
 
 	case *PendingForfeitEvent:
-		if s.VTXO.TaprootAssetRoot != nil {
+		if s.VTXO.TaprootAssetRoot != nil && !evt.AllowAssetTransition {
 			return nil, ErrAssetVTXORequiresTransition
 		}
 		// The reclaim path: the wallet has committed this expired

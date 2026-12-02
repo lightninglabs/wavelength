@@ -4,7 +4,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/stretchr/testify/require"
 )
 
@@ -200,8 +204,9 @@ func TestAssetVTXOAllowsExplicitAssetSpendReserve(t *testing.T) {
 	assertState[*SpentState](h)
 }
 
-// TestPendingAssetVTXORejectsForfeit protects recovered pending descriptors
-// even when their reservation predates the current process.
+// TestPendingAssetVTXORejectsForfeit rejects non-asset forfeit requests on
+// recovered pending descriptors even when their reservation predates the
+// current process.
 func TestPendingAssetVTXORejectsForfeit(t *testing.T) {
 	t.Parallel()
 	h := newVTXOTestHarness(t)
@@ -212,4 +217,213 @@ func TestPendingAssetVTXORejectsForfeit(t *testing.T) {
 	_, err := h.sendEvent(&ForfeitRequestEvent{})
 	require.ErrorIs(t, err, ErrAssetVTXORequiresTransition)
 	require.Empty(t, h.outboxMessages)
+
+	// Unreserved ExpiredState also rejects non-asset forfeit requests.
+	hExp := newVTXOTestHarness(t)
+	descExp := hExp.newTestDescriptor()
+	descExp.TaprootAssetRoot = &root
+	hExp.withState(&ExpiredState{VTXO: descExp, ObservedHeight: 1001})
+	_, err = hExp.sendEvent(&ForfeitRequestEvent{})
+	require.ErrorIs(t, err, ErrAssetVTXORequiresTransition)
+	require.Empty(t, hExp.outboxMessages)
+}
+
+// TestAssetVTXOForfeitWithComposedSpendPath verifies that an asset-bearing VTXO
+// accepts an explicit asset-preserving forfeit transition with a P2TR penalty
+// script, signs using the composed collaborative spend path, and rejects a
+// non-P2TR penalty script.
+func TestAssetVTXOForfeitWithComposedSpendPath(t *testing.T) {
+	t.Parallel()
+
+	h := newRealVTXOSigningHarness(t)
+	desc := h.newTestDescriptor()
+	assetRoot := chainhash.HashH([]byte("taproot-asset-commitment"))
+	desc.TaprootAssetRoot = &assetRoot
+
+	policy, err := arkscript.NewVTXOPolicy(
+		desc.ClientKey.PubKey, desc.OperatorKey, desc.RelativeExpiry,
+	)
+	require.NoError(t, err)
+	plainScript, err := txscript.PayToTaprootScript(policy.OutputKey())
+	require.NoError(t, err)
+	composed, err := arkscript.ComposeWithSiblingRoot(
+		policy.CompiledPolicy, assetRoot,
+	)
+	require.NoError(t, err)
+	composedScript, err := txscript.PayToTaprootScript(composed.OutputKey())
+	require.NoError(t, err)
+	desc.PkScript = composedScript
+
+	h.withState(&LiveState{VTXO: desc})
+
+	_, err = h.sendEvent(&PendingForfeitEvent{AllowAssetTransition: true})
+	require.NoError(t, err)
+	assertStateReal[*PendingForfeitState](h)
+
+	_, anchorKey := btcec.PrivKeyFromBytes([]byte{0x42})
+	assetPenaltyScript, err := txscript.PayToTaprootScript(anchorKey)
+	require.NoError(t, err)
+	_, connKey := btcec.PrivKeyFromBytes([]byte{0x43})
+	connectorScript, err := txscript.PayToTaprootScript(connKey)
+	require.NoError(t, err)
+	connectorOutpoint := wire.OutPoint{
+		Hash:  chainhash.HashH([]byte("connector")),
+		Index: 0,
+	}
+
+	// Non-P2TR penalty script must be rejected even with opt-in.
+	_, err = h.sendEvent(&ForfeitRequestEvent{
+		RoundID:               "round-asset-forfeit",
+		ConnectorOutpoint:     connectorOutpoint,
+		ConnectorPkScript:     connectorScript,
+		ConnectorAmount:       330,
+		ServerForfeitPkScript: []byte{0x00, 0x14, 0x01, 0x02},
+		AllowAssetTransition:  true,
+	})
+	require.ErrorContains(
+		t, err, "asset forfeit penalty script must be P2TR",
+	)
+	assertStateReal[*PendingForfeitState](h)
+
+	h.outboxMessages = nil
+	_, err = h.sendEvent(&ForfeitRequestEvent{
+		RoundID:               "round-asset-forfeit",
+		ConnectorOutpoint:     connectorOutpoint,
+		ConnectorPkScript:     connectorScript,
+		ConnectorAmount:       330,
+		ServerForfeitPkScript: assetPenaltyScript,
+		AllowAssetTransition:  true,
+	})
+	require.NoError(t, err)
+	assertStateReal[*ForfeitingState](h)
+
+	var submission *ForfeitSignatureSubmission
+	for _, msg := range h.outboxMessages {
+		if sub, ok := msg.(*ForfeitSignatureSubmission); ok {
+			submission = sub
+		}
+	}
+	require.NotNil(t, submission)
+	require.Equal(
+		t, assetPenaltyScript, submission.ForfeitTx.TxOut[0].PkScript,
+	)
+	require.NotNil(t, submission.Signature)
+	require.NotNil(t, submission.SpendPath)
+	require.NoError(
+		t, submission.SpendPath.VerifyBindsToPkScript(composedScript),
+	)
+	require.Error(
+		t, submission.SpendPath.VerifyBindsToPkScript(plainScript),
+	)
+
+	// Verify the produced Schnorr signature by assembling the full 2-of-2
+	// collaborative witness with the operator's signature and executing
+	// Bitcoin's tapscript engine against the composed output script.
+	forfeitTx := submission.ForfeitTx.Copy()
+	prevOuts := txscript.NewMultiPrevOutFetcher(
+		map[wire.OutPoint]*wire.TxOut{
+			desc.Outpoint: {
+				Value:    int64(desc.Amount),
+				PkScript: composedScript,
+			},
+			connectorOutpoint: {
+				Value:    330,
+				PkScript: connectorScript,
+			},
+		},
+	)
+	sigHashes := txscript.NewTxSigHashes(forfeitTx, prevOuts)
+	tapLeaf := txscript.NewBaseTapLeaf(submission.SpendPath.WitnessScript)
+	opSigBytes, err := txscript.RawTxInTapscriptSignature(
+		forfeitTx, sigHashes, 0, int64(desc.Amount), composedScript,
+		tapLeaf, txscript.SigHashDefault, h.operatorPrivKey,
+	)
+	require.NoError(t, err)
+	forfeitTx.TxIn[0].Witness = wire.TxWitness{
+		opSigBytes,
+		submission.Signature.Serialize(),
+		submission.SpendPath.WitnessScript,
+		submission.SpendPath.ControlBlock,
+	}
+	vm, err := txscript.NewEngine(
+		composedScript, forfeitTx, 0, txscript.StandardVerifyFlags, nil,
+		sigHashes, int64(desc.Amount), prevOuts,
+	)
+	require.NoError(t, err)
+	require.NoError(t, vm.Execute())
+}
+
+// TestAssetVTXOForfeitCustomSpendPath verifies that an explicit custom
+// ForfeitSpend on an asset-bearing VTXO must bind to the composed output
+// script: an uncomposed path is rejected and a composed path is signed.
+func TestAssetVTXOForfeitCustomSpendPath(t *testing.T) {
+	t.Parallel()
+
+	h := newRealVTXOSigningHarness(t)
+	desc := h.newTestDescriptor()
+	assetRoot := chainhash.HashH([]byte("custom-asset-commitment"))
+	desc.TaprootAssetRoot = &assetRoot
+
+	policy, err := arkscript.NewVTXOPolicy(
+		desc.ClientKey.PubKey, desc.OperatorKey, desc.RelativeExpiry,
+	)
+	require.NoError(t, err)
+	collabInfo, err := policy.CollabSpendInfo()
+	require.NoError(t, err)
+	uncomposedPath := &arkscript.SpendPath{SpendInfo: collabInfo}
+
+	composed, err := arkscript.ComposeWithSiblingRoot(
+		policy.CompiledPolicy, assetRoot,
+	)
+	require.NoError(t, err)
+	idx := policy.ScriptIndex(collabInfo.WitnessScript)
+	require.GreaterOrEqual(t, idx, 0)
+	composedInfo, err := composed.SpendInfo(idx)
+	require.NoError(t, err)
+	composedPath := &arkscript.SpendPath{SpendInfo: composedInfo}
+
+	composedScript, err := txscript.PayToTaprootScript(composed.OutputKey())
+	require.NoError(t, err)
+	desc.PkScript = composedScript
+
+	_, anchorKey := btcec.PrivKeyFromBytes([]byte{0x44})
+	assetPenaltyScript, err := txscript.PayToTaprootScript(anchorKey)
+	require.NoError(t, err)
+	_, connKey := btcec.PrivKeyFromBytes([]byte{0x45})
+	connectorScript, err := txscript.PayToTaprootScript(connKey)
+	require.NoError(t, err)
+	connectorOutpoint := wire.OutPoint{
+		Hash:  chainhash.HashH([]byte("connector-custom")),
+		Index: 0,
+	}
+
+	h.withState(&PendingForfeitState{VTXO: desc})
+
+	// Uncomposed custom ForfeitSpend must fail script binding.
+	_, err = h.sendEvent(&ForfeitRequestEvent{
+		RoundID:               "round-custom-asset",
+		ConnectorOutpoint:     connectorOutpoint,
+		ConnectorPkScript:     connectorScript,
+		ConnectorAmount:       330,
+		ServerForfeitPkScript: assetPenaltyScript,
+		ForfeitSpend:          uncomposedPath,
+		AllowAssetTransition:  true,
+	})
+	require.Error(t, err)
+	assertStateReal[*PendingForfeitState](h)
+
+	// Composed custom ForfeitSpend succeeds and signs against
+	// composedScript.
+	h.outboxMessages = nil
+	_, err = h.sendEvent(&ForfeitRequestEvent{
+		RoundID:               "round-custom-asset",
+		ConnectorOutpoint:     connectorOutpoint,
+		ConnectorPkScript:     connectorScript,
+		ConnectorAmount:       330,
+		ServerForfeitPkScript: assetPenaltyScript,
+		ForfeitSpend:          composedPath,
+		AllowAssetTransition:  true,
+	})
+	require.NoError(t, err)
+	assertStateReal[*ForfeitingState](h)
 }
