@@ -106,7 +106,16 @@ type OperatorTerms struct {
 	// advertised in GetInfo for out-of-round Taproot Asset transfers. Nil
 	// means the operator does not advertise an OOR carrier float.
 	OORCarrierPubKey *btcec.PublicKey
+
+	// AssetCarrierFloor is the operator-advertised minimum Bitcoin carrier
+	// value for an asset-bearing VTXO output, independent of MinVTXOAmount
+	// for plain Bitcoin VTXOs. Zero falls back to MinVTXOAmountFloor.
+	AssetCarrierFloor btcutil.Amount
 }
+
+// taprootDustFloorSat is Bitcoin Core's standard dust threshold for a P2TR
+// output (34-byte scriptPubKey at 3 sat/vB).
+const taprootDustFloorSat btcutil.Amount = 330
 
 // MinVTXOAmountFloor returns the effective minimum for a VTXO output. The
 // advertised VTXO minimum is authoritative when it is above dust, but dust
@@ -121,6 +130,21 @@ func (t *OperatorTerms) MinVTXOAmountFloor() btcutil.Amount {
 	}
 
 	return t.MinVTXOAmount
+}
+
+// EffectiveAssetCarrierFloor returns the minimum Bitcoin carrier value for an
+// asset-bearing VTXO output. When advertised, it applies independently of
+// MinVTXOAmount down to the 330-satoshi P2TR dust threshold. When unset
+// (zero), it falls back to MinVTXOAmountFloor for older operators.
+func (t *OperatorTerms) EffectiveAssetCarrierFloor() btcutil.Amount {
+	if t == nil {
+		return 0
+	}
+	if t.AssetCarrierFloor > 0 {
+		return max(t.AssetCarrierFloor, taprootDustFloorSat)
+	}
+
+	return t.MinVTXOAmountFloor()
 }
 
 // VTXOTargetConfirmations returns the depth at which round VTXOs become
