@@ -47,9 +47,33 @@ type CompiledPolicy struct {
 	// derivation.
 	leafHashes []chainhash.Hash
 
+	// rootLeft and rootRight store the direct child hashes of the root
+	// tap branch when len(Leaves) > 1.
+	rootLeft  chainhash.Hash
+	rootRight chainhash.Hash
+
 	// merkleProofs contains the inclusion proofs for each leaf. Each proof
 	// is a list of sibling hashes from leaf to root.
 	merkleProofs [][]chainhash.Hash
+}
+
+// RootBranchHashes returns the two direct child hashes of the policy's root
+// tap branch. For a single-leaf policy, or a policy whose cached branch hashes
+// do not reproduce RootHash, it returns ok=false.
+func (p *CompiledPolicy) RootBranchHashes() (chainhash.Hash, chainhash.Hash,
+	bool) {
+
+	if p == nil || len(p.Leaves) <= 1 ||
+		len(p.RootHash) != chainhash.HashSize {
+		return chainhash.Hash{}, chainhash.Hash{}, false
+	}
+
+	branch := tapBranchHash(p.rootLeft, p.rootRight)
+	if !bytes.Equal(branch[:], p.RootHash) {
+		return chainhash.Hash{}, chainhash.Hash{}, false
+	}
+
+	return p.rootLeft, p.rootRight, true
 }
 
 // OutputKey computes the taproot output key for this policy.
@@ -243,14 +267,19 @@ func BuildTree(leaves []PolicyLeaf,
 		merkleProofs[i] = make([]chainhash.Hash, 0)
 	}
 
-	// Build the tree recursively, collecting proofs along the way.
-	rootHash := buildTreeRecursive(leafHashes, 0, merkleProofs)
+	// Build the tree recursively, collecting proofs and the top-level
+	// branch child hashes along the way.
+	rootHash, rootLeft, rootRight := buildTreeRecursive(
+		leafHashes, 0, merkleProofs,
+	)
 
 	return &CompiledPolicy{
 		InternalKey:  internalKey,
 		Leaves:       leaves,
 		RootHash:     rootHash[:],
 		leafHashes:   leafHashes,
+		rootLeft:     rootLeft,
+		rootRight:    rootRight,
 		merkleProofs: merkleProofs,
 	}, nil
 }
@@ -260,13 +289,15 @@ func BuildTree(leaves []PolicyLeaf,
 // - startIndex: the starting leaf index for this subtree.
 // - proofs: accumulator for merkle proofs (modified in place).
 //
-// Returns the root hash of this subtree.
+// Returns the root hash of this subtree and, when len(hashes) > 1, its direct
+// left and right child hashes.
 func buildTreeRecursive(hashes []chainhash.Hash, startIndex int,
-	proofs [][]chainhash.Hash) chainhash.Hash {
+	proofs [][]chainhash.Hash) (chainhash.Hash, chainhash.Hash,
+	chainhash.Hash) {
 
 	n := len(hashes)
 	if n == 1 {
-		return hashes[0]
+		return hashes[0], chainhash.Hash{}, chainhash.Hash{}
 	}
 
 	// Split into left and right halves.
@@ -275,8 +306,10 @@ func buildTreeRecursive(hashes []chainhash.Hash, startIndex int,
 	rightHashes := hashes[mid:]
 
 	// Recursively build left and right subtrees.
-	leftRoot := buildTreeRecursive(leftHashes, startIndex, proofs)
-	rightRoot := buildTreeRecursive(rightHashes, startIndex+mid, proofs)
+	leftRoot, _, _ := buildTreeRecursive(leftHashes, startIndex, proofs)
+	rightRoot, _, _ := buildTreeRecursive(
+		rightHashes, startIndex+mid, proofs,
+	)
 
 	// Add sibling hashes to proofs for leaves in each subtree.
 	// Left subtree leaves get the right root as sibling.
@@ -290,7 +323,7 @@ func buildTreeRecursive(hashes []chainhash.Hash, startIndex int,
 	}
 
 	// Compute the branch hash. BIP-341 specifies sorting: hash(min || max).
-	return tapBranchHash(leftRoot, rightRoot)
+	return tapBranchHash(leftRoot, rightRoot), leftRoot, rightRoot
 }
 
 // tapBranchHash computes the BIP-341 TapBranch hash for two child hashes.

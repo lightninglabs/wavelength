@@ -18,11 +18,15 @@ validated invariants.
     `BuildCustomTransferInputs` to bind a caller-supplied policy to the
     on-chain output before signatures are produced.
 - `CompiledPolicy` — Fully compiled policy with canonical leaf ordering, merkle
-  tree, and control block derivation.
+  tree, and control block derivation. `RootBranchHashes` exposes the top-level
+  branch children for multi-leaf policies.
 - `VTXOPolicy` — Compiled VTXO taproot policy with collab and exit spend paths.
   Provides `CollabSpendInfo()` and `ExitSpendInfo()`.
 - `VHTLCPolicy` — 6-leaf vHTLC policy with claim/refund/unilateral paths for
-  hash-time-locked conditional transfers.
+  hash-time-locked conditional transfers. `ComposeWithSiblingRoot` returns a
+  `ComposedVHTLCPolicy` whose spend paths bind to an output composed with an
+  external tapscript sibling root (such as a Taproot Asset commitment leaf
+  hash).
 - `VHTLCTiming` — the four block-based constraints in a vHTLC policy
   (`RefundLocktime`, `UnilateralClaimDelay`, `UnilateralRefundDelay`,
   `UnilateralRefundWithoutReceiverDelay`), projected from a live policy via
@@ -56,7 +60,12 @@ validated invariants.
     supplying a control block for an unrelated tap tree and obtaining a
     signature over an attacker-chosen tapscript.
 - `StandardVTXOParams` — Decoded parameters for a standard Ark VTXO policy (owner key, operator key, CSV delay). Derived via `DecodeStandardVTXOParams`.
-- `ComposedPolicy` — Composes an existing `CompiledPolicy` with an additional sibling tap branch root, allowing sub-tree aggregation. Built with `ComposeWithSiblingRoot` (which combines roots via `TapBranchHash`).
+- `ComposedPolicy` — Composes an existing `CompiledPolicy` with an additional
+  sibling tap branch root, allowing sub-tree aggregation. Built with
+  `ComposeWithSiblingRoot` (which combines roots via `TapBranchHash`), and
+  exposes `PkScript`, `SpendInfoForNode`, and `SpendPathForNode`.
+  `PolicyTemplate.MatchesComposedPkScript` checks whether a composed template
+  matches a P2TR output script.
 - `ComposedBoardingScript` — Combines a boarding policy with a disclosed asset
   commitment leaf hash to reconstruct the deposit script and Taproot root.
   `ComposedBoardingExitSpend` returns the owner's exit spend of that deposit,

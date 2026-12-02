@@ -35,6 +35,81 @@ func (c *ComposedPolicy) OutputKey() *btcec.PublicKey {
 	)
 }
 
+// PkScript returns the P2TR output script for this composed policy.
+func (c *ComposedPolicy) PkScript() ([]byte, error) {
+	if c == nil || c.InternalKey == nil {
+		return nil, fmt.Errorf("compose: policy is nil")
+	}
+
+	return txscript.PayToTaprootScript(c.OutputKey())
+}
+
+// SpendInfoForNode returns the composed witness-level spend info (script +
+// control block including the external sibling root) for the leaf
+// corresponding to the given AST node.
+func (c *ComposedPolicy) SpendInfoForNode(node Node) (*SpendInfo, error) {
+	if c == nil || c.ArkPolicy == nil {
+		return nil, fmt.Errorf("compose: policy is nil")
+	}
+
+	script, err := node.Script()
+	if err != nil {
+		return nil, err
+	}
+
+	idx := c.ArkPolicy.ScriptIndex(script)
+	if idx < 0 {
+		return nil, fmt.Errorf("node script not found in tree")
+	}
+
+	return c.SpendInfo(idx)
+}
+
+// SpendPathForNode returns a full composed SpendPath for the leaf
+// corresponding to the given AST node, including tx-context (sequence and
+// locktime) derived from the AST and any provided condition witnesses.
+func (c *ComposedPolicy) SpendPathForNode(node Node, conditions [][]byte) (
+	*SpendPath, error) {
+
+	info, err := c.SpendInfoForNode(node)
+	if err != nil {
+		return nil, err
+	}
+
+	return &SpendPath{
+		SpendInfo:        info,
+		RequiredSequence: DeriveSequence(node),
+		RequiredLockTime: ExtractAbsoluteLockTime(node),
+		Conditions:       cloneWitnessItems(conditions),
+	}, nil
+}
+
+// MatchesComposedPkScript compiles the policy, composes it with the given
+// external sibling root (for example, a commitment leaf hash from a verified
+// Taproot Asset proof), and checks whether the resulting P2TR script equals
+// pkScript. Callers must authenticate externalRoot through an asset proof
+// verifier rather than trusting an arbitrary caller-supplied hash.
+func (p *PolicyTemplate) MatchesComposedPkScript(pkScript []byte,
+	externalRoot chainhash.Hash) bool {
+
+	compiled, err := p.Compile()
+	if err != nil {
+		return false
+	}
+
+	composed, err := ComposeWithSiblingRoot(compiled, externalRoot)
+	if err != nil {
+		return false
+	}
+
+	composedScript, err := composed.PkScript()
+	if err != nil {
+		return false
+	}
+
+	return bytes.Equal(composedScript, pkScript)
+}
+
 // SpendInfo returns the spend information for a leaf in the Ark policy
 // subtree. The control block's merkle proof will include the external root
 // as an additional sibling at the root level.

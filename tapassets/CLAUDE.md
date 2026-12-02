@@ -162,11 +162,13 @@ Durable journals retain committed packages for restart recovery.
   derivation info and its inputs carry the derivations journaled with the
   funded template, so a wallet that shares the asset wallet's keys cannot sign an anchor.
   The Onboarder rejects a package that is not caller-funded exact.
-- **Anchor leaves must assemble into their Ark policy tree.** tap-sdk pairs
-  adjacent `TapLeaves`, while arkscript splits a policy's leaves in halves.
-  `anchorPlan` rejects leaves whose two roots differ (any leaf count that is
-  not a power of two, or leaves out of canonical order), since the composed
-  output would not match the policy's control blocks.
+- **Anchor leaves match their Ark policy tree.** tap-sdk pairs adjacent
+  `TapLeaves`, while arkscript splits a policy's leaves in halves. When both
+  layouts produce the same root, `anchorPlan` passes `TapLeaves` directly;
+  otherwise (for non-power-of-two policies such as 6-leaf vHTLCs, or
+  non-canonical caller order), `anchorPlan` serializes the policy's root
+  branch as a TapBranch preimage in `SerializedSibling` so the composed output
+  always matches the policy's control blocks.
 - **A transition merges at most `MaxTransitionInputs` inputs per issuance.**
   Each extra input becomes a co-input path of the proof path step, which
   tap-sdk bounds. Plans above the bound fail with
