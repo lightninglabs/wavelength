@@ -182,8 +182,10 @@ func NewOORProofVerifier(chain ProofChainVerifier, lineage []OORLineageAnchor,
 	return v, nil
 }
 
-// VerifyConfirmedProof checks the confirmed deposit proof chain and derives its
-// confirmed anchor inventory.
+// VerifyConfirmedProof checks the confirmed deposit proof chain. A
+// multi-issuance deposit anchor may hold sibling issuances that this OOR output
+// does not carry, and was already spent by its round's commitment transaction;
+// tip isolation on the live OOR output is enforced by VerifyAnchorProofPaths.
 func (v *oorProofVerifier) VerifyConfirmedProof(ctx context.Context,
 	proofFile []byte) (*customanchor.ConfirmedProofVerification, error) {
 
@@ -195,8 +197,13 @@ func (v *oorProofVerifier) VerifyConfirmedProof(ctx context.Context,
 
 		return nil, wrapped
 	}
+	if err := (&customanchor.ProofPath{
+		ConfirmedBaseProof: proofFile,
+	}).Validate(); err != nil {
+		return nil, err
+	}
 
-	return customanchor.DeriveConfirmedProofInventory(proofFile)
+	return &customanchor.ConfirmedProofVerification{}, nil
 }
 
 // takeChainErr returns and clears the most recent ProofChainVerifier error
@@ -365,6 +372,7 @@ func (v *VTXOVerifier) VerifyOORAssetVTXO(ctx context.Context,
 	}
 	proofVerifier, _ := proofVerifierIface.(*oorProofVerifier)
 
+	paths := make([]*customanchor.ProofPath, len(matchingOutputs))
 	for idx, output := range matchingOutputs {
 		claimInput, err := claimInputFromOutput(committed, output)
 		if err != nil {
@@ -375,30 +383,36 @@ func (v *VTXOVerifier) VerifyOORAssetVTXO(ctx context.Context,
 			return fmt.Errorf("%w: asset output %d proof path: %w",
 				ErrInvalidOORAssetPackage, idx, err)
 		}
+		paths[idx] = claimInput.ProofPath
+	}
 
+	if proofVerifier != nil {
+		_ = proofVerifier.takeChainErr()
+	}
+
+	summaries, err := customanchor.VerifyAnchorProofPaths(
+		ctx, paths, proofVerifierIface,
+	)
+	if err != nil {
+		var chainErr error
 		if proofVerifier != nil {
-			_ = proofVerifier.takeChainErr()
+			chainErr = proofVerifier.takeChainErr()
+		}
+		if ctx.Err() != nil ||
+			errors.Is(err, errProofChainBackend) ||
+			chainErr != nil {
+			return fmt.Errorf("verify asset output proof paths: %w",
+				err)
 		}
 
-		summary, err := claimInput.ProofPath.Verify(
-			ctx, proofVerifierIface,
-		)
-		if err != nil {
-			var chainErr error
-			if proofVerifier != nil {
-				chainErr = proofVerifier.takeChainErr()
-			}
-			if ctx.Err() != nil ||
-				errors.Is(err, errProofChainBackend) ||
-				chainErr != nil {
-				return fmt.Errorf("verify asset output %d "+
-					"proof path: %w", idx, err)
-			}
+		return fmt.Errorf("%w: verify asset output proof paths: %w",
+			ErrInvalidOORAssetPackage, err)
+	}
 
-			return fmt.Errorf("%w: verify asset output %d proof "+
-				"path: %w", ErrInvalidOORAssetPackage, idx, err)
-		}
-		if err := checkProvenOutput(summary, output, ref); err != nil {
+	for idx, output := range matchingOutputs {
+		if err := checkProvenOutput(
+			summaries[idx], output, ref,
+		); err != nil {
 			return fmt.Errorf("%w: asset output %d proven "+
 				"output: %w", ErrInvalidOORAssetPackage, idx,
 				err)

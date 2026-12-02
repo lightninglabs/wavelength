@@ -19,6 +19,7 @@ import (
 // query.
 type fakeOnboardingProofClient struct {
 	utxos     map[string]*tapsdk.ManagedUtxo
+	unique    map[string]*tapsdk.ManagedUtxo
 	hidden    map[tapsdk.Outpoint][]*tapsdk.AssetRecord
 	transfers []*tapsdk.AssetTransfer
 	exported  []tapsdk.Outpoint
@@ -28,21 +29,46 @@ func (f *fakeOnboardingProofClient) ListUtxos(_ context.Context,
 	req *tapsdk.ListUtxosRequest) (map[string]*tapsdk.ManagedUtxo, error) {
 
 	allTypes := req.ScriptKeyType != nil && req.ScriptKeyType.AllTypes
-	utxos := make(map[string]*tapsdk.ManagedUtxo, len(f.utxos))
-	for key, utxo := range f.utxos {
-		if !req.IncludeLeased &&
-			utxo.LeaseExpiryUnix > time.Now().Unix() {
+	onlyUnique := req.ScriptKeyType != nil &&
+		req.ScriptKeyType.ExplicitType != nil &&
+		*req.ScriptKeyType.ExplicitType ==
+			tapsdk.ScriptKeyTypeUniquePedersen
+	onlyBIP86 := req.ScriptKeyType == nil ||
+		(req.ScriptKeyType.ExplicitType != nil &&
+			*req.ScriptKeyType.ExplicitType ==
+				tapsdk.ScriptKeyTypeBIP86)
 
-			continue
+	utxos := make(map[string]*tapsdk.ManagedUtxo)
+	addSet := func(src map[string]*tapsdk.ManagedUtxo) {
+		for key, utxo := range src {
+			if !req.IncludeLeased &&
+				utxo.LeaseExpiryUnix > time.Now().Unix() {
+
+				continue
+			}
+			listed := *utxo
+			listed.Assets = slices.Clone(utxo.Assets)
+			if existing, ok := utxos[key]; ok {
+				existing.Assets = append(
+					existing.Assets, listed.Assets...,
+				)
+			} else {
+				utxos[key] = &listed
+			}
 		}
-		listed := *utxo
-		if allTypes {
-			listed.Assets = append(
-				slices.Clone(utxo.Assets),
-				f.hidden[utxo.OutPoint]...,
+	}
+	if onlyBIP86 || allTypes {
+		addSet(f.utxos)
+	}
+	if onlyUnique || allTypes {
+		addSet(f.unique)
+	}
+	if allTypes {
+		for _, utxo := range utxos {
+			utxo.Assets = append(
+				utxo.Assets, f.hidden[utxo.OutPoint]...,
 			)
 		}
-		utxos[key] = &listed
 	}
 
 	return utxos, nil
@@ -147,8 +173,41 @@ func TestSelectOnboardingProofs(t *testing.T) {
 		ref:    ref,
 		amount: 600,
 		want: []byte{
-			2,
 			3,
+			2,
+		},
+	}, {
+		name: "multi-issuance grouped anchors combine",
+		utxos: []*tapsdk.ManagedUtxo{
+			ownedUtxo(1, tapsdk.AssetID{1}, ref, 800),
+			ownedUtxo(2, tapsdk.AssetID{2}, ref, 800),
+			ownedUtxo(3, tapsdk.AssetID{3}, ref, 800),
+			ownedUtxo(4, tapsdk.AssetID{4}, ref, 800),
+			ownedUtxo(5, tapsdk.AssetID{5}, ref, 800),
+		},
+		ref:    ref,
+		amount: 4000,
+		want: []byte{
+			5,
+			4,
+			3,
+			2,
+			1,
+		},
+	}, {
+		name: "single anchor holding multiple issuances of same group",
+		utxos: []*tapsdk.ManagedUtxo{{
+			OutPoint: proofTestOutpoint(1),
+			Assets: []*tapsdk.AssetRecord{
+				ownedUtxo(0, first, ref, 300).Assets[0],
+				ownedUtxo(0, second, ref, 400).Assets[0],
+			},
+		}},
+		ref:    ref,
+		amount: 600,
+		want: []byte{
+			1,
+			1,
 		},
 	}, {
 		name: "other assets and shared anchors skipped",
@@ -210,7 +269,7 @@ func TestSelectOnboardingProofs(t *testing.T) {
 		},
 		ref:     ref,
 		amount:  500,
-		wantErr: "one issuance holds at most 300 units, need 500",
+		wantErr: "asset wallet holds at most 300 units, need 500",
 	}, {
 		name: "zero amount",
 		utxos: []*tapsdk.ManagedUtxo{
@@ -253,67 +312,126 @@ func TestSelectOnboardingProofs(t *testing.T) {
 	}
 }
 
-// TestSelectOnboardingProofsOneIssuance checks that grouped tranches never
-// fund one onboarding together, and that the input bound holds.
-func TestSelectOnboardingProofsOneIssuance(t *testing.T) {
+// TestSelectOnboardingProofsMultiIssuance checks that grouped tranches fund
+// one onboarding together while enforcing MaxTransitionInputs per issuance.
+func TestSelectOnboardingProofsMultiIssuance(t *testing.T) {
 	t.Parallel()
 
 	first, second := tapsdk.AssetID{1}, tapsdk.AssetID{2}
+	makeAnchor := func(idx byte, issuance tapsdk.AssetID,
+		amount uint64) ownedAssetAnchor {
 
-	tranches := []ownedAssetUtxo{
-		{
-			outpoint:   proofTestOutpoint(1),
-			issuanceID: first,
-			amount:     300,
-		},
-		{
-			outpoint:   proofTestOutpoint(2),
-			issuanceID: second,
-			amount:     300,
-		},
+		op := proofTestOutpoint(idx)
+
+		return ownedAssetAnchor{
+			outpoint: op,
+			records: []ownedAssetRecord{{
+				outpoint:   op,
+				issuanceID: issuance,
+				amount:     amount,
+			}},
+			amount:    amount,
+			issuances: 1,
+		}
 	}
-	_, err := selectOwnedAssetUtxos(tranches, 500)
-	require.ErrorContains(t, err, "one issuance holds at most 300 units")
 
-	tranches = append(tranches, ownedAssetUtxo{
-		outpoint: proofTestOutpoint(3), issuanceID: second, amount: 200,
-	})
-	selected, err := selectOwnedAssetUtxos(tranches, 500)
+	// Two issuances of 300 each cover an onboarding of 500 units.
+	tranches := []ownedAssetAnchor{
+		makeAnchor(1, first, 300),
+		makeAnchor(2, second, 300),
+	}
+	selected, err := selectOwnedAssetAnchors(tranches, 500)
 	require.NoError(t, err)
 	require.Len(t, selected, 2)
-	for _, utxo := range selected {
-		require.Equal(t, second, utxo.issuanceID)
-	}
 
-	dust := make([]ownedAssetUtxo, 0, MaxTransitionInputs+1)
+	// One issuance alone still respects MaxTransitionInputs.
+	dustFirst := make([]ownedAssetAnchor, 0, MaxTransitionInputs+1)
 	for idx := range MaxTransitionInputs + 1 {
-		dust = append(dust, ownedAssetUtxo{
-			outpoint:   proofTestOutpoint(byte(idx)),
-			issuanceID: first,
-			amount:     1,
-		})
+		dustFirst = append(dustFirst, makeAnchor(byte(idx), first, 1))
 	}
-	_, err = selectOwnedAssetUtxos(dust, MaxTransitionInputs)
+	_, err = selectOwnedAssetAnchors(dustFirst, MaxTransitionInputs)
 	require.NoError(t, err)
-	_, err = selectOwnedAssetUtxos(dust, MaxTransitionInputs+1)
+	_, err = selectOwnedAssetAnchors(dustFirst, MaxTransitionInputs+1)
 	require.ErrorIs(t, err, ErrTooManyTransitionInputs)
 
-	// A later issuance that covers the amount with one anchor funds it.
-	whole := ownedAssetUtxo{
-		outpoint:   proofTestOutpoint(0xff),
-		issuanceID: second,
-		amount:     MaxTransitionInputs + 1,
+	// MaxTransitionInputs applies per issuance, so MaxTransitionInputs from
+	// first plus MaxTransitionInputs from second can be combined.
+	dustBoth := slices.Clone(dustFirst[:MaxTransitionInputs])
+	for idx := range MaxTransitionInputs {
+		dustBoth = append(
+			dustBoth,
+			makeAnchor(
+				byte(100+idx), second, 1,
+			),
+		)
 	}
-	selected, err = selectOwnedAssetUtxos(
-		append(dust, whole), MaxTransitionInputs+1,
+	selected, err = selectOwnedAssetAnchors(
+		dustBoth, 2*MaxTransitionInputs,
 	)
 	require.NoError(t, err)
-	require.Equal(t, []ownedAssetUtxo{whole}, selected)
+	require.Len(t, selected, 2*MaxTransitionInputs)
+
+	// A single anchor covering the amount is preferred over dust.
+	whole := makeAnchor(0xff, second, MaxTransitionInputs+1)
+	selected, err = selectOwnedAssetAnchors(
+		append(dustFirst, whole), MaxTransitionInputs+1,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []ownedAssetAnchor{whole}, selected)
 }
 
-// TestExportOnboardedProof checks that the proof of an onboarding output is
-// exported only once its transfer confirms.
-func TestExportOnboardedProof(t *testing.T) {
+// TestExportOnboardedProofsMultiIssuance checks that all issuance leaves on a
+// confirmed onboarding output are exported in deterministic issuance order.
+func TestExportOnboardedProofsMultiIssuance(t *testing.T) {
+	t.Parallel()
+
+	first := tapsdk.AssetID{1}
+	second := tapsdk.AssetID{2}
+	txid := chainhash.Hash{9}
+	outpoint := wire.OutPoint{Hash: txid, Index: 0}
+	transfer := &tapsdk.AssetTransfer{
+		AnchorTxid: txid.String(),
+		AnchorTxBlockHash: [32]byte{
+			1,
+		},
+		AnchorTxBlockHeight: 120,
+		Outputs: []tapsdk.TransferOutput{{
+			AnchorOutpoint: sdkOutpoint(outpoint),
+			IssuanceID:     second,
+			ScriptKey: tapsdk.PubKey{
+				2,
+			},
+			Amount: 400,
+		}, {
+			AnchorOutpoint: sdkOutpoint(outpoint),
+			IssuanceID:     first,
+			ScriptKey: tapsdk.PubKey{
+				1,
+			},
+			Amount: 600,
+		}},
+	}
+	client := &fakeOnboardingProofClient{
+		transfers: []*tapsdk.AssetTransfer{
+			transfer,
+		},
+	}
+
+	proofs, height, err := ExportOnboardedProofs(
+		t.Context(), client, outpoint,
+	)
+	require.NoError(t, err)
+	require.Equal(t, uint32(120), height)
+	require.Len(t, proofs, 2)
+	require.Equal(t, first, proofs[0].IssuanceID)
+	require.EqualValues(t, 600, proofs[0].Amount)
+	require.Equal(t, second, proofs[1].IssuanceID)
+	require.EqualValues(t, 400, proofs[1].Amount)
+}
+
+// TestExportOnboardedProofsPendingAndMissing checks that ExportOnboardedProofs
+// waits for confirmation and rejects unknown outpoints.
+func TestExportOnboardedProofsPendingAndMissing(t *testing.T) {
 	t.Parallel()
 
 	issuance := tapsdk.AssetID{7}
@@ -337,33 +455,204 @@ func TestExportOnboardedProof(t *testing.T) {
 		},
 	}
 
-	_, _, err := ExportOnboardedProof(t.Context(), client, outpoint)
+	_, _, err := ExportOnboardedProofs(t.Context(), client, outpoint)
 	require.ErrorIs(t, err, ErrOnboardedProofPending)
 	require.Empty(t, client.exported)
 
 	transfer.AnchorTxBlockHash = [32]byte{1}
 	transfer.AnchorTxBlockHeight = 120
-	proof, height, err := ExportOnboardedProof(
+	proofs, height, err := ExportOnboardedProofs(
 		t.Context(), client, outpoint,
 	)
 	require.NoError(t, err)
-	require.NotEmpty(t, proof)
+	require.Len(t, proofs, 1)
+	require.NotEmpty(t, proofs[0].ProofFile)
 	require.EqualValues(t, 120, height)
 	require.Equal(
 		t, []tapsdk.Outpoint{sdkOutpoint(outpoint)}, client.exported,
 	)
 
-	_, _, err = ExportOnboardedProof(
+	_, _, err = ExportOnboardedProofs(
 		t.Context(), client, wire.OutPoint{
 			Hash: chainhash.Hash{8},
 		},
 	)
 	require.ErrorContains(t, err, "no asset transfer creates")
+}
 
-	transfer.Outputs = append(transfer.Outputs, tapsdk.TransferOutput{
-		AnchorOutpoint: sdkOutpoint(outpoint),
-		IssuanceID:     tapsdk.AssetID{8},
+// TestSelectOnboardingProofsUniquePedersenAndIssuanceCap verifies that:
+//  1. UniquePedersen change from an earlier multi-issuance deposit is
+//     selectable for the next deposit, while hidden non-spendable siblings
+//     still exclude an anchor.
+//  2. Selecting across more than MaxTransitionInputs distinct issuances fails
+//     with ErrTooManyTransitionInputs before publishing.
+//  3. A clean single-issuance pool is preferred over a fragmented issuance
+//     that would otherwise exhaust per-issuance inputs.
+func TestSelectOnboardingProofsUniquePedersenAndIssuanceCap(t *testing.T) {
+	t.Parallel()
+
+	group := tapsdk.AssetRefFromGroupKey(tapsdk.PubKey{0x02, 0xaa})
+
+	t.Run("unique pedersen change is selectable", func(t *testing.T) {
+		op := tapsdk.Outpoint{Txid: [32]byte{0x41}, Index: 0}
+		burnOp := tapsdk.Outpoint{Txid: [32]byte{0x42}, Index: 0}
+		client := &fakeOnboardingProofClient{
+			utxos: map[string]*tapsdk.ManagedUtxo{},
+			unique: map[string]*tapsdk.ManagedUtxo{
+				"change": {
+					OutPoint: op,
+					Assets: []*tapsdk.AssetRecord{{
+						AssetRef: group,
+						Amount:   50,
+						Genesis: tapsdk.IssuanceGenesis{
+							IssuanceID: tapsdk.AssetID{
+								2,
+							},
+						},
+						ScriptKey: tapsdk.ScriptKey{
+							PubKey: tapsdk.PubKey{
+								0x02,
+								0x11,
+							},
+						},
+					}},
+				},
+				"with-burn": {
+					OutPoint: burnOp,
+					Assets: []*tapsdk.AssetRecord{{
+						AssetRef: group,
+						Amount:   500,
+						Genesis: tapsdk.IssuanceGenesis{
+							IssuanceID: tapsdk.AssetID{
+								3,
+							},
+						},
+						ScriptKey: tapsdk.ScriptKey{
+							PubKey: tapsdk.PubKey{
+								0x02,
+								0x12,
+							},
+						},
+					}},
+				},
+			},
+			hidden: map[tapsdk.Outpoint][]*tapsdk.AssetRecord{
+				burnOp: {{
+					AssetRef: group,
+					Amount:   1,
+				}},
+			},
+		}
+
+		proofs, err := SelectOnboardingProofs(
+			t.Context(), client, group.String(), 50,
+		)
+		require.NoError(t, err)
+		require.Len(t, proofs, 1)
+		require.Equal(t, []tapsdk.Outpoint{op}, client.exported)
 	})
-	_, _, err = ExportOnboardedProof(t.Context(), client, outpoint)
-	require.ErrorContains(t, err, "holds more than one asset")
+
+	t.Run(
+		"rejects more than MaxTransitionInputs issuances",
+		func(t *testing.T) {
+			utxos := make(map[string]*tapsdk.ManagedUtxo)
+			for i := range MaxTransitionInputs + 1 {
+				op := tapsdk.Outpoint{
+					Txid: [32]byte{
+						byte(i + 1),
+					},
+				}
+				utxos[fmt.Sprintf("u-%d", i)] = &tapsdk.ManagedUtxo{
+					OutPoint: op,
+					Assets: []*tapsdk.AssetRecord{{
+						AssetRef: group,
+						Amount:   10,
+						Genesis: tapsdk.IssuanceGenesis{
+							IssuanceID: tapsdk.AssetID{
+								byte(i + 1),
+							},
+						},
+						ScriptKey: tapsdk.ScriptKey{
+							PubKey: tapsdk.PubKey{
+								0x02,
+								byte(i + 1),
+							},
+						},
+					}},
+				}
+			}
+			client := &fakeOnboardingProofClient{utxos: utxos}
+			_, err := SelectOnboardingProofs(
+				t.Context(), client, group.String(),
+				uint64(MaxTransitionInputs+1)*10,
+			)
+			require.ErrorIs(t, err, ErrTooManyTransitionInputs)
+		},
+	)
+
+	t.Run("prefers clean single-issuance pool", func(t *testing.T) {
+		utxos := make(map[string]*tapsdk.ManagedUtxo)
+		// Issuance 1 has 17 anchors of 100 (cannot cover 1650 in 16).
+		for i := range MaxTransitionInputs + 1 {
+			op := tapsdk.Outpoint{
+				Txid: [32]byte{
+					0x10,
+					byte(i + 1),
+				},
+				Index: 0,
+			}
+			utxos[fmt.Sprintf("frag-%d", i)] = &tapsdk.ManagedUtxo{
+				OutPoint: op,
+				Assets: []*tapsdk.AssetRecord{{
+					AssetRef: group,
+					Amount:   100,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: tapsdk.AssetID{
+							1,
+						},
+					},
+					ScriptKey: tapsdk.ScriptKey{
+						PubKey: tapsdk.PubKey{
+							0x02,
+							byte(i + 1),
+						},
+					},
+				}},
+			}
+		}
+		// Issuance 2 has two anchors of 900 (covers 1650 cleanly in 2).
+		for i := range 2 {
+			op := tapsdk.Outpoint{
+				Txid: [32]byte{
+					0x20,
+					byte(i + 1),
+				},
+				Index: 0,
+			}
+			utxos[fmt.Sprintf("clean-%d", i)] = &tapsdk.ManagedUtxo{
+				OutPoint: op,
+				Assets: []*tapsdk.AssetRecord{{
+					AssetRef: group,
+					Amount:   900,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: tapsdk.AssetID{
+							2,
+						},
+					},
+					ScriptKey: tapsdk.ScriptKey{
+						PubKey: tapsdk.PubKey{
+							0x03,
+							byte(i + 1),
+						},
+					},
+				}},
+			}
+		}
+		client := &fakeOnboardingProofClient{utxos: utxos}
+		proofs, err := SelectOnboardingProofs(
+			t.Context(), client, group.String(), 1_650,
+		)
+		require.NoError(t, err)
+		require.Len(t, proofs, 2)
+	})
 }

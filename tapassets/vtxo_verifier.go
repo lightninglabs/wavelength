@@ -94,9 +94,27 @@ func (v *VTXOVerifier) VerifyAssetVTXO(ctx context.Context, assetRef string,
 	if err != nil {
 		return err
 	}
+
+	paths := make([]*customanchor.ProofPath, len(committed.outputs))
 	for idx := range committed.outputs {
-		err := verifyLeafOutputProof(
-			ctx, committed, &committed.outputs[idx], ref, verifier,
+		path, err := leafOutputProofPath(
+			committed, &committed.outputs[idx],
+		)
+		if err != nil {
+			return fmt.Errorf("asset VTXO output %d: %w", idx, err)
+		}
+		paths[idx] = path
+	}
+
+	summaries, err := customanchor.VerifyAnchorProofPaths(
+		ctx, paths, verifier,
+	)
+	if err != nil {
+		return fmt.Errorf("verify asset VTXO proof paths: %w", err)
+	}
+	for idx := range committed.outputs {
+		err := checkProvenOutput(
+			summaries[idx], &committed.outputs[idx], ref,
 		)
 		if err != nil {
 			return fmt.Errorf("asset VTXO output %d: %w", idx, err)
@@ -172,11 +190,10 @@ func checkLeafOutputs(committed *commitResult, ref tapsdk.AssetRef,
 	return nil
 }
 
-// verifyLeafOutputProof extends the proof path of the output's input with the
-// leaf transition and verifies it back to the confirmed deposits.
-func verifyLeafOutputProof(ctx context.Context, committed *commitResult,
-	output *commitOutput, ref tapsdk.AssetRef,
-	verifier *roundProofVerifier) error {
+// leafOutputProofPath extends the proof path of the output's input with the
+// leaf transition.
+func leafOutputProofPath(committed *commitResult,
+	output *commitOutput) (*customanchor.ProofPath, error) {
 
 	var input *commitInput
 	for idx := range committed.inputs {
@@ -187,28 +204,24 @@ func verifyLeafOutputProof(ctx context.Context, committed *commitResult,
 			continue
 		}
 		if input != nil {
-			return fmt.Errorf("leaf transition merges asset inputs")
+			return nil, fmt.Errorf("leaf transition merges asset " +
+				"inputs")
 		}
 		input = candidate
 	}
 	if input == nil {
-		return fmt.Errorf("leaf transition has no asset input")
+		return nil, fmt.Errorf("leaf transition has no asset input")
 	}
 
 	path, err := inputProofPath(input.proofSource)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path.Steps = append(path.Steps, customanchor.ProofPathStep{
 		TransitionProof: bytes.Clone(output.proofBlob),
 	})
 
-	summary, err := path.Verify(ctx, verifier)
-	if err != nil {
-		return fmt.Errorf("verify asset proof path: %w", err)
-	}
-
-	return checkProvenOutput(summary, output, ref)
+	return path, nil
 }
 
 // checkProvenOutput checks that the asset a verified proof path ends in is
@@ -301,17 +314,24 @@ func newRoundProofVerifier(chain ProofChainVerifier, commitmentTx *wire.MsgTx,
 	return verifier, nil
 }
 
-// VerifyConfirmedProof verifies a deposit's proof chain and derives its anchor
-// inventory from the proof, since the deposits of other clients are not in
-// this wallet.
+// VerifyConfirmedProof verifies a confirmed deposit's proof chain. A
+// multi-issuance deposit anchor can hold sibling issuances that this VTXO leaf
+// does not carry, and that anchor was already spent by the round's commitment
+// transaction; tip isolation on the live VTXO leaf is enforced by
+// VerifyAnchorProofPaths.
 func (v *roundProofVerifier) VerifyConfirmedProof(ctx context.Context,
 	proofFile []byte) (*customanchor.ConfirmedProofVerification, error) {
 
 	if err := v.chain.VerifyProofChain(ctx, proofFile); err != nil {
 		return nil, err
 	}
+	if err := (&customanchor.ProofPath{
+		ConfirmedBaseProof: proofFile,
+	}).Validate(); err != nil {
+		return nil, err
+	}
 
-	return customanchor.DeriveConfirmedProofInventory(proofFile)
+	return &customanchor.ConfirmedProofVerification{}, nil
 }
 
 // VerifyUnconfirmedAnchor checks that an unconfirmed step anchors its asset on
