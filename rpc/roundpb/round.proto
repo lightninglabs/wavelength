@@ -125,6 +125,12 @@ message ConnectorLeafInfo {
 
     // leaf_index is the position of this leaf within the connector tree.
     uint32 leaf_index = 6;
+
+    // forfeit_penalty_pk_script overrides the default operator forfeit penalty
+    // output script for this specific forfeited VTXO when non-empty (for
+    // example, an asset-preserving Taproot Asset anchor script). Must be a
+    // valid P2TR script when set.
+    bytes forfeit_penalty_pk_script = 7;
 }
 
 // ClientConnectorLeafInfo extends ConnectorLeafInfo with client-side fields
