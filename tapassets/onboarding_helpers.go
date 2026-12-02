@@ -44,20 +44,6 @@ func writeDigestBytes(buffer *bytes.Buffer, value []byte) {
 	_, _ = buffer.Write(value)
 }
 
-// committedOutput selects an output from the sealed transition.
-func committedOutput(committed *commitResult,
-	logicalID string) (commitOutput, error) {
-
-	for i := range committed.outputs {
-		if committed.outputs[i].logicalOutputID == logicalID {
-			return committed.outputs[i], nil
-		}
-	}
-
-	return commitOutput{}, fmt.Errorf("batch anchor commit misses "+
-		"output %q", logicalID)
-}
-
 // commitOutcomeKnown distinguishes pre-commit failures from uncertain
 // mutations.
 func commitOutcomeKnown(err error) bool {

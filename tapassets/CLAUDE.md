@@ -32,11 +32,12 @@ Durable journals retain committed packages for restart recovery.
   leaf's sealed package. A leaf transition that merges inputs extends the
   path of its first virtual input, which its proof spends, and carries the
   other inputs' paths as co-input paths.
-- `SelectOnboardingProofs` / `ExportOnboardedProof` — Pick and export the
-  confirmed proofs of the asset anchors that fund an onboarding (one issuance,
-  smallest covering anchor, else the largest anchors up to
-  `MaxTransitionInputs`), and export the onboarding output's proof once its
-  transfer confirms (`ErrOnboardedProofPending` before).
+- `SelectOnboardingProofs` / `ExportOnboardedProofs` — Pick and export the
+  confirmed proofs of the spendable asset anchors (BIP-86 and UniquePedersen)
+  that fund an onboarding (smallest covering anchor, else a single-issuance
+  pool, else largest anchors across issuances up to `MaxTransitionInputs`
+  distinct issuances and inputs per issuance), and export every onboarding
+  leaf proof once the transfer confirms (`ErrOnboardedProofPending` before).
 - `BatchAnchorCommitter` — Creates caller-funded asset batch outputs.
   `DeriveScript` produces the batch output script before funding, `Commit`
   seals the transfer package against a funded PSBT, and `Publish` records the
