@@ -38,17 +38,19 @@ UPDATE asset_deposits SET
     script_key = $12,
     taproot_asset_root = $13,
     op_true_witness = $14,
+    leaves = $16,
     last_error = '',
     updated_at = $15
 WHERE request_id = $1 AND status = 'funding';
 
 -- name: MarkAssetDepositConfirmed :execrows
--- MarkAssetDepositConfirmed stores the output's confirmed proof. Only a
+-- MarkAssetDepositConfirmed stores the output's confirmed proofs. Only a
 -- published deposit moves.
 UPDATE asset_deposits SET
     status = 'confirmed',
     proof_file = $2,
     confirmed_height = $3,
+    leaves = COALESCE($5, leaves),
     last_error = '',
     updated_at = $4
 WHERE request_id = $1 AND status = 'published';

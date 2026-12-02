@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"time"
 
@@ -62,6 +63,16 @@ type AssetDepositRequest struct {
 	FundingProofs      [][]byte
 }
 
+// AssetDepositLeaf is one committed issuance leaf inside a published asset
+// deposit output, with its confirmed proof file attached once confirmed.
+type AssetDepositLeaf struct {
+	IssuanceID    [32]byte
+	Amount        uint64
+	ScriptKey     []byte
+	OPTrueWitness [][]byte
+	ProofFile     []byte
+}
+
 // AssetDepositOutput is the published deposit output and the claim that
 // boards it into a round.
 type AssetDepositOutput struct {
@@ -75,6 +86,44 @@ type AssetDepositOutput struct {
 	ScriptKey        []byte
 	TaprootAssetRoot chainhash.Hash
 	OPTrueWitness    [][]byte
+	Leaves           []AssetDepositLeaf
+}
+
+// EffectiveLeaves returns every issuance leaf on the deposit output, falling
+// back to the legacy single-leaf columns when Leaves is empty.
+func (d *AssetDeposit) EffectiveLeaves() []AssetDepositLeaf {
+	if d == nil || d.Output == nil {
+		return nil
+	}
+	if len(d.Output.Leaves) > 0 {
+		leaves := make([]AssetDepositLeaf, len(d.Output.Leaves))
+		for idx, leaf := range d.Output.Leaves {
+			leaves[idx] = AssetDepositLeaf{
+				IssuanceID: leaf.IssuanceID,
+				Amount:     leaf.Amount,
+				ScriptKey:  bytes.Clone(leaf.ScriptKey),
+				OPTrueWitness: cloneAssetDepositBlobs(
+					leaf.OPTrueWitness,
+				),
+				ProofFile: bytes.Clone(leaf.ProofFile),
+			}
+			if len(leaves[idx].ProofFile) == 0 &&
+				len(d.Output.Leaves) == 1 &&
+				len(d.ProofFile) > 0 {
+
+				leaves[idx].ProofFile = bytes.Clone(d.ProofFile)
+			}
+		}
+
+		return leaves
+	}
+
+	return []AssetDepositLeaf{{
+		Amount:        d.Request.AssetAmount,
+		ScriptKey:     bytes.Clone(d.Output.ScriptKey),
+		OPTrueWitness: cloneAssetDepositBlobs(d.Output.OPTrueWitness),
+		ProofFile:     bytes.Clone(d.ProofFile),
+	}}
 }
 
 // AssetDeposit is one stored asset deposit.
@@ -251,9 +300,26 @@ func (s *AssetDepositStore) MarkAssetDepositPublished(ctx context.Context,
 	if err := validateAssetDepositOutput(output); err != nil {
 		return err
 	}
-	witness, err := encodeAssetDepositBlobs(output.OPTrueWitness)
+	scriptKey := output.ScriptKey
+	opTrueWitness := output.OPTrueWitness
+	if len(output.Leaves) > 0 {
+		if len(scriptKey) == 0 {
+			scriptKey = output.Leaves[0].ScriptKey
+		}
+		if len(opTrueWitness) == 0 {
+			opTrueWitness = output.Leaves[0].OPTrueWitness
+		}
+	}
+	witness, err := encodeAssetDepositBlobs(opTrueWitness)
 	if err != nil {
 		return err
+	}
+	var encodedLeaves []byte
+	if len(output.Leaves) > 0 {
+		encodedLeaves, err = encodeAssetDepositLeaves(output.Leaves)
+		if err != nil {
+			return err
+		}
 	}
 
 	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
@@ -279,9 +345,10 @@ func (s *AssetDepositStore) MarkAssetDepositPublished(ctx context.Context,
 				OwnerPubkey: output.OwnerKey.PubKey.
 					SerializeCompressed(),
 				Digest:           bytes.Clone(output.Digest[:]),
-				ScriptKey:        output.ScriptKey,
+				ScriptKey:        scriptKey,
 				TaprootAssetRoot: output.TaprootAssetRoot[:],
 				OpTrueWitness:    witness,
+				Leaves:           encodedLeaves,
 				UpdatedAt:        s.now().Unix(),
 			},
 		)
@@ -308,8 +375,8 @@ func (s *AssetDepositStore) MarkAssetDepositPublished(ctx context.Context,
 	})
 }
 
-// MarkAssetDepositConfirmed stores the confirmed proof of a published
-// deposit. Repeating the same update is a no-op.
+// MarkAssetDepositConfirmed stores the confirmed proof of a single-leaf
+// published deposit. Repeating the same update is a no-op.
 func (s *AssetDepositStore) MarkAssetDepositConfirmed(ctx context.Context,
 	requestID string, proofFile []byte, height uint32) error {
 
@@ -337,6 +404,55 @@ func (s *AssetDepositStore) MarkAssetDepositConfirmed(ctx context.Context,
 		}
 		if row.Status != string(AssetDepositConfirmed) ||
 			!bytes.Equal(row.ProofFile, proofFile) {
+			return fmt.Errorf("%w: %s is %s",
+				ErrAssetDepositMismatch, requestID, row.Status)
+		}
+
+		return nil
+	})
+}
+
+// MarkAssetDepositConfirmedLeaves stores every confirmed leaf proof of a
+// published deposit. Repeating the same update is a no-op.
+func (s *AssetDepositStore) MarkAssetDepositConfirmedLeaves(ctx context.Context,
+	requestID string, leaves []AssetDepositLeaf, height uint32) error {
+
+	if len(leaves) == 0 || height == 0 || height > math.MaxInt32 {
+		return fmt.Errorf("confirmed asset deposit needs leaf proofs " +
+			"and a height")
+	}
+	for idx, leaf := range leaves {
+		if len(leaf.ScriptKey) != 33 || len(leaf.OPTrueWitness) == 0 ||
+			len(leaf.ProofFile) == 0 || leaf.Amount == 0 {
+			return fmt.Errorf("confirmed asset deposit leaf %d is "+
+				"incomplete", idx)
+		}
+	}
+	encodedLeaves, err := encodeAssetDepositLeaves(leaves)
+	if err != nil {
+		return err
+	}
+
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		moved, err := q.MarkAssetDepositConfirmed(
+			ctx, sqlc.MarkAssetDepositConfirmedParams{
+				RequestID:       requestID,
+				ProofFile:       leaves[0].ProofFile,
+				ConfirmedHeight: sqlInt32(int32(height)),
+				Leaves:          encodedLeaves,
+				UpdatedAt:       s.now().Unix(),
+			},
+		)
+		if err != nil || moved == 1 {
+			return err
+		}
+
+		row, err := q.GetAssetDeposit(ctx, requestID)
+		if err != nil {
+			return err
+		}
+		if row.Status != string(AssetDepositConfirmed) ||
+			!bytes.Equal(row.Leaves, encodedLeaves) {
 			return fmt.Errorf("%w: %s is %s",
 				ErrAssetDepositMismatch, requestID, row.Status)
 		}
@@ -403,15 +519,25 @@ func validateAssetDepositOutput(output *AssetDepositOutput) error {
 		return fmt.Errorf("asset deposit output amounts are out of " +
 			"range")
 
-	case len(output.PkScript) == 0 || len(output.PolicyTemplate) == 0 ||
-		len(output.ScriptKey) != 33 ||
-		len(output.OPTrueWitness) == 0:
+	case len(output.PkScript) == 0 || len(output.PolicyTemplate) == 0:
+		return fmt.Errorf("asset deposit output is incomplete")
+
+	case len(output.Leaves) == 0 &&
+		(len(output.ScriptKey) != 33 || len(output.OPTrueWitness) == 0):
 		return fmt.Errorf("asset deposit output is incomplete")
 
 	case output.OwnerKey.PubKey == nil ||
 		output.OwnerKey.Index > math.MaxInt32 ||
 		output.OwnerKey.Family > math.MaxInt32:
 		return fmt.Errorf("asset deposit output needs an owner key")
+	}
+
+	for idx, leaf := range output.Leaves {
+		if leaf.Amount == 0 || len(leaf.ScriptKey) != 33 ||
+			len(leaf.OPTrueWitness) == 0 {
+			return fmt.Errorf("asset deposit output leaf %d is "+
+				"incomplete", idx)
+		}
 	}
 
 	return nil
@@ -490,6 +616,14 @@ func assetDepositOutputFromRow(row sqlc.AssetDeposit) (*AssetDepositOutput,
 		return nil, fmt.Errorf("asset commitment is malformed")
 	}
 
+	var leaves []AssetDepositLeaf
+	if len(row.Leaves) > 0 {
+		leaves, err = decodeAssetDepositLeaves(row.Leaves)
+		if err != nil {
+			return nil, fmt.Errorf("asset deposit leaves: %w", err)
+		}
+	}
+
 	output := &AssetDepositOutput{
 		Outpoint: wire.OutPoint{
 			Hash:  *hash,
@@ -510,6 +644,7 @@ func assetDepositOutputFromRow(row sqlc.AssetDeposit) (*AssetDepositOutput,
 		},
 		ScriptKey:     row.ScriptKey,
 		OPTrueWitness: witness,
+		Leaves:        leaves,
 	}
 	copy(output.Digest[:], row.Digest)
 	copy(output.TaprootAssetRoot[:], row.TaprootAssetRoot)
@@ -591,4 +726,125 @@ func decodeAssetDepositBlobs(data []byte) ([][]byte, error) {
 	}
 
 	return blobs, nil
+}
+
+// cloneAssetDepositBlobs deep-copies a slice of byte slices.
+func cloneAssetDepositBlobs(blobs [][]byte) [][]byte {
+	if len(blobs) == 0 {
+		return nil
+	}
+
+	cloned := make([][]byte, len(blobs))
+	for idx := range blobs {
+		cloned[idx] = bytes.Clone(blobs[idx])
+	}
+
+	return cloned
+}
+
+// encodeAssetDepositLeaves encodes a deposit output's issuance leaves as a
+// length-prefixed vector.
+func encodeAssetDepositLeaves(leaves []AssetDepositLeaf) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := wire.WriteVarInt(&buf, 0, uint64(len(leaves))); err != nil {
+		return nil, err
+	}
+	for idx, leaf := range leaves {
+		if len(leaf.ScriptKey) != 33 {
+			return nil, fmt.Errorf("asset deposit leaf %d script "+
+				"key length %d", idx, len(leaf.ScriptKey))
+		}
+		if _, err := buf.Write(leaf.IssuanceID[:]); err != nil {
+			return nil, err
+		}
+		var amtBuf [8]byte
+		binary.BigEndian.PutUint64(amtBuf[:], leaf.Amount)
+		if _, err := buf.Write(amtBuf[:]); err != nil {
+			return nil, err
+		}
+		if _, err := buf.Write(leaf.ScriptKey); err != nil {
+			return nil, err
+		}
+		witBytes, err := encodeAssetDepositBlobs(leaf.OPTrueWitness)
+		if err != nil {
+			return nil, fmt.Errorf("asset deposit leaf %d "+
+				"witness: %w", idx, err)
+		}
+		if err := wire.WriteVarBytes(&buf, 0, witBytes); err != nil {
+			return nil, err
+		}
+		if len(leaf.ProofFile) > maxAssetDepositBlob {
+			return nil, fmt.Errorf("asset deposit leaf %d proof "+
+				"of %d bytes exceeds %d", idx,
+				len(leaf.ProofFile), maxAssetDepositBlob)
+		}
+		if err := wire.WriteVarBytes(
+			&buf, 0, leaf.ProofFile,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	return buf.Bytes(), nil
+}
+
+// decodeAssetDepositLeaves decodes a deposit output's issuance leaves.
+func decodeAssetDepositLeaves(data []byte) ([]AssetDepositLeaf, error) {
+	reader := bytes.NewReader(data)
+	count, err := wire.ReadVarInt(reader, 0)
+	if err != nil {
+		return nil, err
+	}
+	// Each leaf takes at least 32 + 8 + 33 + 1 + 1 = 75 bytes.
+	if count > uint64(reader.Len())/75 {
+		return nil, fmt.Errorf("leaf count %d exceeds the encoding",
+			count)
+	}
+
+	leaves := make([]AssetDepositLeaf, 0, count)
+	for range count {
+		var leaf AssetDepositLeaf
+		if _, err := io.ReadFull(
+			reader, leaf.IssuanceID[:],
+		); err != nil {
+			return nil, err
+		}
+		var amtBuf [8]byte
+		if _, err := io.ReadFull(reader, amtBuf[:]); err != nil {
+			return nil, err
+		}
+		leaf.Amount = binary.BigEndian.Uint64(amtBuf[:])
+
+		leaf.ScriptKey = make([]byte, 33)
+		if _, err := io.ReadFull(reader, leaf.ScriptKey); err != nil {
+			return nil, err
+		}
+		witBytes, err := wire.ReadVarBytes(
+			reader, 0, maxAssetDepositBlob,
+			"asset deposit leaf witness",
+		)
+		if err != nil {
+			return nil, err
+		}
+		leaf.OPTrueWitness, err = decodeAssetDepositBlobs(witBytes)
+		if err != nil {
+			return nil, err
+		}
+		leaf.ProofFile, err = wire.ReadVarBytes(
+			reader, 0, maxAssetDepositBlob,
+			"asset deposit leaf proof",
+		)
+		if err != nil {
+			return nil, err
+		}
+		if len(leaf.ProofFile) == 0 {
+			leaf.ProofFile = nil
+		}
+		leaves = append(leaves, leaf)
+	}
+	if reader.Len() != 0 {
+		return nil, fmt.Errorf("%d trailing bytes", reader.Len())
+	}
+
+	return leaves, nil
 }

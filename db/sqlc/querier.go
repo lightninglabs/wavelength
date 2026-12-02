@@ -548,7 +548,7 @@ type Querier interface {
 	// MarkAssetDepositClaimed records that the asset backend confirmed the
 	// claim.
 	MarkAssetDepositClaimed(ctx context.Context, arg MarkAssetDepositClaimedParams) (int64, error)
-	// MarkAssetDepositConfirmed stores the output's confirmed proof. Only a
+	// MarkAssetDepositConfirmed stores the output's confirmed proofs. Only a
 	// published deposit moves.
 	MarkAssetDepositConfirmed(ctx context.Context, arg MarkAssetDepositConfirmedParams) (int64, error)
 	// MarkAssetDepositPublished stores the funded output and its boarding claim.
