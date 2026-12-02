@@ -229,6 +229,31 @@ type ForfeitRequest struct {
 	// VTXOs serialize it onto the join-round wire so the operator can build
 	// the exact connector-bound forfeit request later.
 	ForfeitSpend *arkscript.SpendPath
+
+	// AssetRef identifies the Taproot Asset carried by the forfeited VTXO
+	// (group key reference for grouped assets). Empty for Bitcoin-only
+	// forfeits. This field is local-only metadata and is not serialized on
+	// the join-round wire.
+	AssetRef string
+
+	// AssetAmount is the number of asset units carried by the forfeited
+	// VTXO. Non-zero exactly when AssetRef is set. This field is
+	// local-only metadata and is not serialized on the join-round wire.
+	AssetAmount uint64
+}
+
+// ValidateAssetFields checks that AssetRef and AssetAmount are either both
+// empty/zero (Bitcoin-only forfeit) or both populated (asset forfeit).
+func (r *ForfeitRequest) ValidateAssetFields() error {
+	if r == nil {
+		return nil
+	}
+	if (r.AssetRef == "") != (r.AssetAmount == 0) {
+		return fmt.Errorf("forfeit asset ref and amount must both be " +
+			"set or both be empty")
+	}
+
+	return nil
 }
 
 // VTXOOrigin classifies how a locally-owned round VTXO came into
@@ -589,6 +614,12 @@ type ConnectorLeafInfo struct {
 	// LeafIndex is the position of this leaf within the connector tree's
 	// flattened leaf list. Zero is a valid index.
 	LeafIndex uint32
+
+	// ForfeitPenaltyPkScript overrides the default operator forfeit
+	// penalty output script for this specific forfeited VTXO when
+	// non-empty (for example, an asset-preserving Taproot Asset anchor
+	// script). Must be a valid P2TR script when set.
+	ForfeitPenaltyPkScript []byte
 }
 
 // BatchOutputInfo contains the information about a batch output in the
