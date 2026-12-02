@@ -512,6 +512,10 @@ type Querier interface {
 	// columns are NULL whenever the forfeit round is unknown, so consumers must
 	// treat them as optional.
 	//
+	// FinalizeRound records its wall-clock time in last_update_time. Only expose
+	// it for a confirmed round so a checkpoint's write time cannot be reported
+	// as a settlement.
+	//
 	// settlement_fee_sat is the TOTAL operator fee the client's ledger booked for
 	// the forfeit round (boarding_fee_paid + refresh_fee_paid, joined via the
 	// round_uuid TEXT mirror of the ledger's BLOB round_id). Every VTXO forfeited
