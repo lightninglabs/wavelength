@@ -265,3 +265,71 @@ func (r *failedQuoteRejectRef) Tell(context.Context,
 
 	return r.err
 }
+
+// TestEvaluateQuoteAssetCarrierFloor verifies that quoted asset-bearing VTXOs
+// are checked against EffectiveAssetCarrierFloor independently of the plain
+// Bitcoin MinVTXOAmountFloor, and that durable terms serialization preserves
+// AssetCarrierFloor across restarts.
+func TestEvaluateQuoteAssetCarrierFloor(t *testing.T) {
+	t.Parallel()
+
+	intents, _ := buildEchoTestIntents(t)
+	intents.VTXOs[0].AssetRef = "asset:deadbeef"
+	intents.VTXOs[0].Amount = 330
+	// Boarding input is 130_000 and leave output is 25_000; 330 + 99_670 +
+	// 25_000 + 5_000 fee = 130_000.
+	intents.VTXOs[1].Amount = 99_670
+
+	terms := &types.OperatorTerms{
+		DustLimit:         1_000,
+		MinVTXOAmount:     1_000,
+		AssetCarrierFloor: 330,
+	}
+
+	// Verify durable round-trip preserves AssetCarrierFloor.
+	encoded, err := encodeDurableTerms(terms)
+	require.NoError(t, err)
+	decoded, err := decodeDurableTerms(encoded)
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(330), decoded.AssetCarrierFloor)
+	require.Equal(
+		t, btcutil.Amount(330), decoded.EffectiveAssetCarrierFloor(),
+	)
+
+	env := quoteReceivedTestEnv(200_000)
+	env.OperatorTerms = decoded
+
+	// 330-sat asset VTXO + plain BTC change >= 1,000 sats is accepted.
+	quote := quoteFromIntents(t, intents, 5_000)
+	decision := evaluateQuote(
+		t.Context(), env, RoundID{}, intents, quote,
+	)
+	require.IsType(t, &QuoteAccepted{}, decision)
+
+	// Sub-floor asset VTXO (329 sats) is rejected against the 330-sat
+	// carrier floor.
+	subFloorIntents := intents
+	subFloorIntents.VTXOs = append(
+		[]types.VTXORequest(nil), intents.VTXOs...,
+	)
+	subFloorIntents.VTXOs[0].Amount = 329
+	subFloorAsset := quoteFromIntents(t, subFloorIntents, 5_001)
+	decision = evaluateQuote(
+		t.Context(), env, RoundID{}, subFloorIntents, subFloorAsset,
+	)
+	rejected, ok := decision.(*QuoteRejected)
+	require.True(t, ok)
+	require.Contains(t, rejected.Reason, "below operator minimum 330")
+
+	// Plain Bitcoin change VTXO below 1,000 sats is still rejected against
+	// MinVTXOAmountFloor even when AssetCarrierFloor is 330.
+	subFloorBTC := quoteFromIntents(t, intents, 104_340)
+	subFloorBTC.VTXOQuotes[0].AmountSat = 330
+	subFloorBTC.VTXOQuotes[1].AmountSat = 330
+	decision = evaluateQuote(
+		t.Context(), env, RoundID{}, intents, subFloorBTC,
+	)
+	rejected, ok = decision.(*QuoteRejected)
+	require.True(t, ok)
+	require.Contains(t, rejected.Reason, "below operator minimum 1000")
+}
