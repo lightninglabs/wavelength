@@ -1733,9 +1733,10 @@ func descriptorToProto(v *vtxo.Descriptor) *waverpc.VTXO {
 	if v.Status == vtxo.VTXOStatusForfeited {
 		v.Settlement.WhenSome(func(s vtxo.Settlement) {
 			proto.Settlement = &waverpc.VTXOSettlement{
-				Txid:   s.TxID.String(),
-				Height: s.Height,
-				FeeSat: s.FeeSat,
+				Txid:            s.TxID.String(),
+				Height:          s.Height,
+				FeeSat:          s.FeeSat,
+				ConfirmedAtUnix: s.ConfirmedAtUnix,
 			}
 		})
 	}

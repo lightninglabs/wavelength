@@ -703,7 +703,7 @@ func (s *VTXOPersistenceStore) ListVTXOsByStatusesLight(ctx context.Context,
 
 // byStatusRowsToDescriptors converts the joined by-status rows to descriptors
 // using the supplied (possibly empty) preloaded ancestry index, then stamps
-// the settlement txid/height carried by the LEFT JOIN onto rounds. The join
+// the settlement details carried by the LEFT JOIN onto rounds. The join
 // columns are NULL for every VTXO whose forfeit round is unknown. A Forfeiting
 // row can therefore expose a checkpointed settlement with Height zero, or a
 // confirmed crash-gap settlement with positive Height; rows without a known
@@ -732,6 +732,7 @@ func (s *VTXOPersistenceStore) byStatusRowsToDescriptors(ctx context.Context,
 			if row.SettlementHeight.Valid {
 				settle.Height = row.SettlementHeight.Int32
 			}
+			settle.ConfirmedAtUnix = row.SettlementConfirmedAtUnix
 			settle.FeeSat = row.SettlementFeeSat
 			desc.Settlement = fn.Some(settle)
 		}

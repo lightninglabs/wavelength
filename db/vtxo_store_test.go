@@ -1622,7 +1622,7 @@ func TestVTXOPersistenceStoreListVTXOsByStatusBatchedAncestry(t *testing.T) {
 // TestVTXOPersistenceStoreListVTXOsByStatusSettlement proves the by-status
 // read joins each forfeiting/forfeited VTXO to its forfeit round (via
 // forfeit_round_id) and surfaces the round's commitment txid + confirmation
-// height as the VTXO's settlement coordinates. A live VTXO, which has no
+// height and time as the VTXO's settlement evidence. A live VTXO, which has no
 // forfeit round, must leave the settlement fields zero (issue #924).
 func TestVTXOPersistenceStoreListVTXOsByStatusSettlement(t *testing.T) {
 	t.Parallel()
@@ -1653,6 +1653,8 @@ func TestVTXOPersistenceStoreListVTXOsByStatusSettlement(t *testing.T) {
 
 	settlementTxid := chainhash.HashH([]byte("settlement-commitment-tx"))
 	const settlementHeight = int32(812345)
+	const confirmedAtUnix = int64(1_800_000_000)
+	roundStore.clock = clock.NewTestClock(time.Unix(confirmedAtUnix, 0))
 	require.NoError(
 		t,
 		roundStore.FinalizeRound(
@@ -1734,6 +1736,7 @@ func TestVTXOPersistenceStoreListVTXOsByStatusSettlement(t *testing.T) {
 	forfeitingSettle := forfeiting[0].Settlement.UnwrapOrFail(t)
 	require.Equal(t, settlementTxid, forfeitingSettle.TxID)
 	require.Equal(t, settlementHeight, forfeitingSettle.Height)
+	require.Equal(t, confirmedAtUnix, forfeitingSettle.ConfirmedAtUnix)
 	require.Equal(
 		t, refreshFeeSat+boardingFeeSat, forfeitingSettle.FeeSat,
 	)
@@ -1758,6 +1761,7 @@ func TestVTXOPersistenceStoreListVTXOsByStatusSettlement(t *testing.T) {
 	settle := forfeited[0].Settlement.UnwrapOrFail(t)
 	require.Equal(t, settlementTxid, settle.TxID)
 	require.Equal(t, settlementHeight, settle.Height)
+	require.Equal(t, confirmedAtUnix, settle.ConfirmedAtUnix)
 
 	// The settlement fee is the SUM of the settling round's operator fee
 	// rows only: the vtxo_sent row in the same round and the fee booked
@@ -1779,7 +1783,25 @@ func TestVTXOPersistenceStoreListVTXOsByStatusSettlement(t *testing.T) {
 	settleLight := forfeitedLight[0].Settlement.UnwrapOrFail(t)
 	require.Equal(t, settlementTxid, settleLight.TxID)
 	require.Equal(t, settlementHeight, settleLight.Height)
+	require.Equal(t, confirmedAtUnix, settleLight.ConfirmedAtUnix)
 	require.Equal(t, refreshFeeSat+boardingFeeSat, settleLight.FeeSat)
+
+	// A later checkpoint may know the commitment txid without confirming.
+	// Its persisted checkpoint time must not look like a settlement time.
+	pendingRoundID := testRoundIDDB("settlement-pending-round")
+	commitRound(pendingRoundID)
+	require.NoError(
+		t,
+		vtxoStore.MarkForfeiting(
+			ctx, liveDesc.Outpoint, pendingRoundID.String(), nil,
+		),
+	)
+	pending, err := vtxoStore.ListVTXOsByStatus(
+		ctx, vtxo.VTXOStatusForfeiting,
+	)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Zero(t, pending[0].Settlement.UnwrapOrFail(t).ConfirmedAtUnix)
 }
 
 // TestGroupAncestryRowsPreservesOrder is a unit test on the grouping

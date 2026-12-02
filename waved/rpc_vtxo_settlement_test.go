@@ -18,6 +18,7 @@ func TestDescriptorToProtoSettlement(t *testing.T) {
 
 	settlementTxid := chainhash.HashH([]byte("settlement-commitment-tx"))
 	const settlementHeight = int32(812345)
+	const confirmedAtUnix = int64(1_800_000_000)
 
 	base := func(status vtxo.VTXOStatus) *vtxo.Descriptor {
 		return &vtxo.Descriptor{
@@ -35,8 +36,9 @@ func TestDescriptorToProtoSettlement(t *testing.T) {
 
 		desc := base(vtxo.VTXOStatusForfeited)
 		desc.Settlement = fn.Some(vtxo.Settlement{
-			TxID:   settlementTxid,
-			Height: settlementHeight,
+			TxID:            settlementTxid,
+			Height:          settlementHeight,
+			ConfirmedAtUnix: confirmedAtUnix,
 		})
 
 		got := descriptorToProto(desc)
@@ -47,6 +49,10 @@ func TestDescriptorToProtoSettlement(t *testing.T) {
 		)
 		require.Equal(
 			t, settlementHeight, got.GetSettlement().GetHeight(),
+		)
+		require.Equal(
+			t, confirmedAtUnix,
+			got.GetSettlement().GetConfirmedAtUnix(),
 		)
 	})
 
