@@ -44,6 +44,7 @@ type durableBoarding struct {
 	AssetLeafHash      []byte
 	AssetWitness       []byte
 	AuthSpend          []byte
+	AssetLeaves        []byte
 }
 
 // records gives every local and requested field a stable TLV identity.
@@ -75,6 +76,7 @@ func (d *durableBoarding) records() []tlv.Record {
 		tlv.MakePrimitiveRecord(47, &d.AssetLeafHash),
 		tlv.MakePrimitiveRecord(49, &d.AssetWitness),
 		tlv.MakePrimitiveRecord(51, &d.AuthSpend),
+		tlv.MakePrimitiveRecord(53, &d.AssetLeaves),
 	}
 }
 
@@ -146,8 +148,93 @@ func encodeDurableBoarding(intent BoardingIntent) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(intent.Request.AssetLeaves) > 1 {
+		d.AssetLeaves, err = encodeDurableList(
+			intent.Request.AssetLeaves, encodeDurableAssetLeaf,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	return encodeDurableFields(d.records()...)
+}
+
+// encodeDurableAssetLeaf encodes one boarding asset leaf as a TLV record pair.
+func encodeDurableAssetLeaf(leaf types.BoardingAssetLeaf) ([]byte, error) {
+	witness, err := encodeDurableList(
+		leaf.Witness, func(item []byte) ([]byte, error) {
+			return item, nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	proof := leaf.Proof
+
+	return encodeDurableFields(
+		tlv.MakePrimitiveRecord(1, &proof),
+		tlv.MakePrimitiveRecord(3, &witness),
+	)
+}
+
+// decodeDurableAssetLeaf decodes one boarding asset leaf.
+func decodeDurableAssetLeaf(raw []byte) (types.BoardingAssetLeaf, error) {
+	var (
+		proof      []byte
+		witnessRaw []byte
+	)
+	err := decodeDurableFields(
+		raw, tlv.MakePrimitiveRecord(1, &proof),
+		tlv.MakePrimitiveRecord(3, &witnessRaw),
+	)
+	if err != nil {
+		return types.BoardingAssetLeaf{}, err
+	}
+	witness, err := decodeDurableList(
+		witnessRaw, func(item []byte) ([]byte, error) {
+			return item, nil
+		},
+	)
+	if err != nil {
+		return types.BoardingAssetLeaf{}, err
+	}
+
+	return types.BoardingAssetLeaf{
+		Proof:   proof,
+		Witness: witness,
+	}, nil
+}
+
+// decodeDurableAssetFields populates the asset disclosure fields of a
+// BoardingRequest from a decoded durableBoarding TLV struct.
+func decodeDurableAssetFields(d *durableBoarding,
+	req *types.BoardingRequest) error {
+
+	var err error
+	req.AssetRef = string(d.AssetRef)
+	req.AssetAmount = d.AssetAmount
+	req.AssetDigest = d.AssetDigest
+	req.AssetProof = d.AssetProof
+	req.AssetCommitmentLeafHash = d.AssetLeafHash
+	req.AssetWitness, err = decodeDurableList(
+		d.AssetWitness,
+		func(item []byte) ([]byte, error) { return item, nil },
+	)
+	if err != nil {
+		return err
+	}
+	if len(d.AssetLeaves) != 0 {
+		req.AssetLeaves, err = decodeDurableList(
+			d.AssetLeaves, decodeDurableAssetLeaf,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // decodeDurableBoarding restores local ownership and the submitted request
@@ -159,15 +246,16 @@ func decodeDurableBoarding(raw []byte,
 	var d durableBoarding
 	var err error
 	// Version-one records already contain the asset disclosure, but omit
-	// AuthSpend. Require the original fields and decode the optional new
-	// record separately. Asset disclosure still requires a nonempty path.
+	// AuthSpend (51) and AssetLeaves (53). Require the original fields and
+	// decode the optional additive records separately.
 	records := d.records()
+	const optionalCount = 2
 	if err = decodeDurableFields(
-		raw, records[:len(records)-1]...,
+		raw, records[:len(records)-optionalCount]...,
 	); err != nil {
 		return intent, err
 	}
-	stream, err := tlv.NewStream(records[len(records)-1])
+	stream, err := tlv.NewStream(records[len(records)-optionalCount:]...)
 	if err != nil {
 		return intent, err
 	}
@@ -191,16 +279,7 @@ func decodeDurableBoarding(raw []byte,
 	intent.Status = wallet.BoardingStatus(d.Status)
 	intent.Request.PolicyTemplate = d.Policy
 	intent.Request.ExitDelay = d.RequestExitDelay
-	intent.Request.AssetRef = string(d.AssetRef)
-	intent.Request.AssetAmount = d.AssetAmount
-	intent.Request.AssetDigest = d.AssetDigest
-	intent.Request.AssetProof = d.AssetProof
-	intent.Request.AssetCommitmentLeafHash = d.AssetLeafHash
-	intent.Request.AssetWitness, err = decodeDurableList(
-		d.AssetWitness,
-		func(item []byte) ([]byte, error) { return item, nil },
-	)
-	if err != nil {
+	if err = decodeDurableAssetFields(&d, &intent.Request); err != nil {
 		return intent, err
 	}
 	if len(d.Address) != 0 {
