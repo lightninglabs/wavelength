@@ -16,28 +16,40 @@ Durable journals retain committed packages for restart recovery.
   estimates, funding an outputs-only template without signing it, leases, and
   signing its own inputs. The asset backend signs the asset anchors at
   publish.
+- `NewDirectBoardingAddress` / `BuildDirectBoardingTapscriptSibling`
+  (`onboarding_direct.go`) — Builds a Taproot Assets V2 address whose anchor
+  internal key is `ARKNUMSKey` and whose tapscript sibling is the 2-leaf Ark
+  boarding policy, enabling direct 1-tx onboarding from any Taproot Assets
+  wallet without a local L1 asset wallet.
+- `IsSingleInputSigHashNoneWitness` (`batch_anchor.go`) — Recognizes 65-byte
+  1-input `SIGHASH_NONE` Schnorr witnesses so `BatchAnchorCommitter` isolates
+  them into single-input virtual packets (`SingleInput: true`) under unique
+  per-input OP_TRUE script keys, and `TreeMaterializer` merges shared-issuance
+  batch leaves at the tree root carrying co-input proof paths into children.
 - `Claimer` / `ClaimRequest` — Spends a confirmed composed output through
-  its owner's exit leaf and moves the asset to keys the asset wallet derives,
-  so it becomes an ordinary holding. The claim keeps the output's full value
-  and adds a zero-value P2A anchor, so the caller relays it with a CPFP
-  child. The journal pins the derived keys before the commit and the signed
-  transaction before the publish. `Prepare` signs a claim without recording
-  it in the asset backend, so the caller can record it first. A claimed output holds one input
-  per issuance of its asset, and a claim always supplies their proof files
-  with the publish, since the backend may never have seen their history. The
-  journal's request digest leaves the proof files out, so a proof rebuilt
-  after a reorganization still serves a journaled claim.
-  `DecodeAssetVTXOClaimInputs` reads, for each issuance an asset VTXO's leaf
-  holds, the proof path down to the leaf and the OP_TRUE witness from the
-  leaf's sealed package. A leaf transition that merges inputs extends the
-  path of its first virtual input, which its proof spends, and carries the
-  other inputs' paths as co-input paths.
-- `SelectOnboardingProofs` / `ExportOnboardedProofs` — Pick and export the
-  confirmed proofs of the spendable asset anchors (BIP-86 and UniquePedersen)
-  that fund an onboarding (smallest covering anchor, else a single-issuance
-  pool, else largest anchors across issuances up to `MaxTransitionInputs`
-  distinct issuances and inputs per issuance), and export every onboarding
-  leaf proof once the transfer confirms (`ErrOnboardedProofPending` before).
+  its owner's exit leaf to either an external Taproot Assets V2
+  `DestinationAddress` (`AssetScriptV2Address`, skipping local key derivation
+  and triggering automatic courier proof delivery) or locally derived keys.
+  `ClaimInput.UseBackendSigner` asks the asset backend to sign direct V2
+  boarding script keys directly rather than supplying an OP_TRUE witness. The
+  claim keeps the output's full value and adds a zero-value P2A anchor, so the
+  caller relays it with a CPFP child. The journal pins the destination/keys
+  before the commit and the signed transaction before the publish. `Prepare`
+  signs a claim without recording it in the asset backend, so the caller can
+  record it first. A claimed output holds one input per issuance of its asset,
+  and a claim always supplies their proof files with the publish, since the
+  backend may never have seen their history. The journal's request digest
+  leaves the proof files out, so a proof rebuilt after a reorganization still
+  serves a journaled claim. `DecodeAssetVTXOClaimInputs` reads, for each
+  issuance an asset VTXO's leaf holds, the proof path down to the leaf and the
+  OP_TRUE witness from the leaf's sealed package. A leaf transition that
+  merges inputs extends the path of its first virtual input, which its proof
+  spends, and carries the other inputs' paths as co-input paths.
+- `SelectOnboardingProofs` / `ExportOnboardedProof` — Pick and export the
+  confirmed proofs of the asset anchors that fund an onboarding (one issuance,
+  smallest covering anchor, else the largest anchors up to
+  `MaxTransitionInputs`), and export the onboarding output's proof once its
+  transfer confirms (`ErrOnboardedProofPending` before).
 - `BatchAnchorCommitter` — Creates caller-funded asset batch outputs.
   `DeriveScript` produces the batch output script before funding, `Commit`
   seals the transfer package against a funded PSBT, and `Publish` records the
