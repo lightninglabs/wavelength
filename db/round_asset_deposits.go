@@ -20,8 +20,25 @@ func (d *AssetDeposit) RoundBoarding() (*round.AssetBoarding, error) {
 			d.Request.RequestID)
 	}
 	output := d.Output
+	effective := d.EffectiveLeaves()
+	if len(effective) == 0 {
+		return nil, fmt.Errorf("asset deposit %s has no leaves",
+			d.Request.RequestID)
+	}
 
-	return &round.AssetBoarding{
+	assetLeaves := make([]types.BoardingAssetLeaf, len(effective))
+	for idx, leaf := range effective {
+		if len(leaf.ProofFile) == 0 || len(leaf.OPTrueWitness) == 0 {
+			return nil, fmt.Errorf("asset deposit %s leaf %d is "+
+				"incomplete", d.Request.RequestID, idx)
+		}
+		assetLeaves[idx] = types.BoardingAssetLeaf{
+			Proof:   leaf.ProofFile,
+			Witness: leaf.OPTrueWitness,
+		}
+	}
+
+	boarding := &round.AssetBoarding{
 		Outpoint:           output.Outpoint,
 		Value:              btcutil.Amount(output.ValueSat),
 		PkScript:           output.PkScript,
@@ -32,10 +49,15 @@ func (d *AssetDeposit) RoundBoarding() (*round.AssetBoarding, error) {
 		AssetRef:           d.Request.AssetRef,
 		AssetAmount:        d.Request.AssetAmount,
 		AssetDigest:        output.Digest,
-		AssetProof:         d.ProofFile,
 		CommitmentLeafHash: output.TaprootAssetRoot,
-		AssetWitness:       output.OPTrueWitness,
-	}, nil
+		AssetLeaves:        assetLeaves,
+	}
+	if len(assetLeaves) == 1 {
+		boarding.AssetProof = assetLeaves[0].Proof
+		boarding.AssetWitness = assetLeaves[0].Witness
+	}
+
+	return boarding, nil
 }
 
 // AssetDepositRound returns the ID of the round that spends a deposit, or an
