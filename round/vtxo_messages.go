@@ -86,6 +86,12 @@ type ForfeitRequestEvent struct {
 	// collaborative leaf when the live output being settled uses
 	// a custom script policy.
 	ForfeitSpend *arkscript.SpendPath
+
+	// AllowAssetTransition opts an asset-bearing VTXO into signing this
+	// forfeit transaction using the per-input asset-preserving penalty
+	// output script in ServerForfeitPkScript. Plain Bitcoin forfeits leave
+	// this false so asset VTXOs fail closed.
+	AllowAssetTransition bool
 }
 
 // VTXOActorMsg implements actormsg.VTXOActorMsg marker interface.
@@ -257,6 +263,11 @@ func (e *ResumeVTXOEvent) MessageType() string { return "ResumeVTXOEvent" }
 // the round intent is a refresh, leave, or another cooperative spend.
 type PendingForfeitEvent struct {
 	actor.BaseMessage
+
+	// AllowAssetTransition opts an asset-bearing VTXO into reserving for
+	// an asset-preserving cooperative round transition. Plain Bitcoin
+	// round paths leave this false so asset VTXOs fail closed.
+	AllowAssetTransition bool
 }
 
 // VTXOActorMsg implements actormsg.VTXOActorMsg marker interface.

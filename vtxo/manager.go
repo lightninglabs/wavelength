@@ -3220,7 +3220,9 @@ func (m *Manager) handleReserveForfeit(ctx context.Context,
 	for _, op := range outpoints {
 		ref := m.actors[op]
 		result := m.askForfeitVTXOActor(
-			ctx, ref, &PendingForfeitEvent{},
+			ctx, ref, &PendingForfeitEvent{
+				AllowAssetTransition: req.AllowAssetTransition,
+			},
 		)
 		if _, err := result.Unpack(); err != nil {
 			m.logger(ctx).WarnS(ctx, "Forfeit reserve failed",

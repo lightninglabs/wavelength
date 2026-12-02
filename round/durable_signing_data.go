@@ -17,7 +17,7 @@ func encodeDurableConnector(v *ConnectorLeafInfo) ([]byte, error) {
 	amount := uint64(v.ConnectorAmount)
 	vtxoAmount := uint64(v.VTXOAmount)
 
-	return encodeDurableFields(
+	records := []tlv.Record{
 		tlv.MakePrimitiveRecord(1, &index),
 		tlv.MakePrimitiveRecord(3, &point),
 		tlv.MakePrimitiveRecord(5, &v.ConnectorPkScript),
@@ -26,7 +26,15 @@ func encodeDurableConnector(v *ConnectorLeafInfo) ([]byte, error) {
 		tlv.MakePrimitiveRecord(11, &v.RootOutputIndex),
 		tlv.MakePrimitiveRecord(13, &v.NumLeaves),
 		tlv.MakePrimitiveRecord(15, &v.Radix),
-	)
+	}
+	if len(v.ForfeitPenaltyPkScript) > 0 {
+		records = append(
+			records,
+			tlv.MakePrimitiveRecord(17, &v.ForfeitPenaltyPkScript),
+		)
+	}
+
+	return encodeDurableFields(records...)
 }
 
 // decodeDurableConnector restores the exact connector assignment.
@@ -37,15 +45,21 @@ func decodeDurableConnector(raw []byte) (*ConnectorLeafInfo, error) {
 	v := &ConnectorLeafInfo{}
 	var index, amount, vtxoAmount uint64
 	var point []byte
-	err := decodeDurableFields(
-		raw, tlv.MakePrimitiveRecord(1, &index),
-		tlv.MakePrimitiveRecord(3, &point),
-		tlv.MakePrimitiveRecord(5, &v.ConnectorPkScript),
-		tlv.MakePrimitiveRecord(7, &amount),
-		tlv.MakePrimitiveRecord(9, &vtxoAmount),
-		tlv.MakePrimitiveRecord(11, &v.RootOutputIndex),
-		tlv.MakePrimitiveRecord(13, &v.NumLeaves),
-		tlv.MakePrimitiveRecord(15, &v.Radix),
+	err := decodeDurableFieldsWithOptional(
+		raw,
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(1, &index),
+			tlv.MakePrimitiveRecord(3, &point),
+			tlv.MakePrimitiveRecord(5, &v.ConnectorPkScript),
+			tlv.MakePrimitiveRecord(7, &amount),
+			tlv.MakePrimitiveRecord(9, &vtxoAmount),
+			tlv.MakePrimitiveRecord(11, &v.RootOutputIndex),
+			tlv.MakePrimitiveRecord(13, &v.NumLeaves),
+			tlv.MakePrimitiveRecord(15, &v.Radix),
+		},
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(17, &v.ForfeitPenaltyPkScript),
+		},
 	)
 	if err != nil {
 		return nil, err

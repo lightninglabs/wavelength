@@ -171,6 +171,16 @@ func encodeDurableFields(records ...tlv.Record) ([]byte, error) {
 // zero-valued ownership or signing state. Unknown fields remain
 // forward-readable.
 func decodeDurableFields(raw []byte, records ...tlv.Record) error {
+	return decodeDurableFieldsWithOptional(raw, records, nil)
+}
+
+// decodeDurableFieldsWithOptional validates TLV framing before allocating and
+// decodes required plus optional records. Every required record must be present
+// in the payload, while optional records may be omitted by older checkpoints
+// and unknown fields remain forward-readable.
+func decodeDurableFieldsWithOptional(raw []byte,
+	required, optional []tlv.Record) error {
+
 	reader := bytes.NewReader(raw)
 	var scratch [8]byte
 	for reader.Len() > 0 {
@@ -192,7 +202,10 @@ func decodeDurableFields(raw []byte, records ...tlv.Record) error {
 			return err
 		}
 	}
-	stream, err := tlv.NewStream(records...)
+	all := make([]tlv.Record, 0, len(required)+len(optional))
+	all = append(all, required...)
+	all = append(all, optional...)
+	stream, err := tlv.NewStream(all...)
 	if err != nil {
 		return err
 	}
@@ -200,7 +213,7 @@ func decodeDurableFields(raw []byte, records ...tlv.Record) error {
 	if err != nil {
 		return err
 	}
-	for _, record := range records {
+	for _, record := range required {
 		if _, ok := parsed[record.Type()]; !ok {
 			return fmt.Errorf("missing checkpoint field %d",
 				record.Type())
@@ -282,8 +295,12 @@ func decodeDurableLeave(raw []byte) (*types.LeaveRequest, error) {
 	return leave, nil
 }
 
-// encodeDurableForfeit retains the local amount omitted by the join wire.
+// encodeDurableForfeit retains the local amount and asset metadata omitted by
+// the join wire.
 func encodeDurableForfeit(req types.ForfeitRequest) ([]byte, error) {
+	if err := req.ValidateAssetFields(); err != nil {
+		return nil, err
+	}
 	var point []byte
 	if req.VTXOOutpoint != nil {
 		point = durableOutpoint(*req.VTXOOutpoint)
@@ -298,29 +315,52 @@ func encodeDurableForfeit(req types.ForfeitRequest) ([]byte, error) {
 		return nil, err
 	}
 
-	return encodeDurableFields(
+	records := []tlv.Record{
 		tlv.MakePrimitiveRecord(1, &point),
 		tlv.MakePrimitiveRecord(3, &amount),
 		tlv.MakePrimitiveRecord(5, &auth),
 		tlv.MakePrimitiveRecord(7, &spend),
-	)
+	}
+	if req.AssetRef != "" {
+		assetRef := []byte(req.AssetRef)
+		assetAmount := req.AssetAmount
+		records = append(
+			records, tlv.MakePrimitiveRecord(9, &assetRef),
+			tlv.MakePrimitiveRecord(11, &assetAmount),
+		)
+	}
+
+	return encodeDurableFields(records...)
 }
 
-// decodeDurableForfeit restores both authorization and collaborative paths.
+// decodeDurableForfeit restores both authorization and collaborative paths as
+// well as optional local asset metadata.
 func decodeDurableForfeit(raw []byte) (types.ForfeitRequest, error) {
 	var req types.ForfeitRequest
-	var point, auth, spend []byte
-	var amount uint64
-	err := decodeDurableFields(
-		raw, tlv.MakePrimitiveRecord(1, &point),
-		tlv.MakePrimitiveRecord(3, &amount),
-		tlv.MakePrimitiveRecord(5, &auth),
-		tlv.MakePrimitiveRecord(7, &spend),
+	var point, auth, spend, assetRef []byte
+	var amount, assetAmount uint64
+	err := decodeDurableFieldsWithOptional(
+		raw,
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(1, &point),
+			tlv.MakePrimitiveRecord(3, &amount),
+			tlv.MakePrimitiveRecord(5, &auth),
+			tlv.MakePrimitiveRecord(7, &spend),
+		},
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(9, &assetRef),
+			tlv.MakePrimitiveRecord(11, &assetAmount),
+		},
 	)
 	if err != nil {
 		return req, err
 	}
 	req.Amount = btcutil.Amount(int64(amount))
+	req.AssetRef = string(assetRef)
+	req.AssetAmount = assetAmount
+	if err := req.ValidateAssetFields(); err != nil {
+		return req, err
+	}
 	if len(point) != 0 {
 		outpoint, err := parseDurableOutpoint(point)
 		if err != nil {

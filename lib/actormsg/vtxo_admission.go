@@ -215,6 +215,11 @@ type ReserveForfeitRequest struct {
 
 	// Outpoints identifies the VTXOs to reserve for forfeit.
 	Outpoints []wire.OutPoint
+
+	// AllowAssetTransition opts into reserving asset-bearing VTXOs for an
+	// asset-preserving cooperative round transition. Plain Bitcoin round
+	// paths leave this false so asset VTXOs fail closed.
+	AllowAssetTransition bool
 }
 
 // VTXOManagerMsg implements VTXOManagerMsg marker interface.

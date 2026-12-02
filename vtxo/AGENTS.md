@@ -385,10 +385,13 @@ when the local wallet owns the receive script.
 
 ## Asset carrier safety
 
-Asset-bearing VTXOs require an asset-aware transition. Bitcoin spending,
-forfeit signing, automatic refresh, and expired reclaim refuse them. An
-unroll can materialize its presigned path, but its final Bitcoin sweep is
-withheld, including a sweep restored from a checkpoint.
+Asset-bearing VTXOs require an asset-aware transition. Plain Bitcoin spending,
+non-asset forfeit signing, automatic refresh, and expired reclaim refuse them.
+An explicit asset-preserving cooperative forfeit (`AllowAssetTransition: true`
+with a P2TR penalty script) signs using the composed collaborative spend path
+bound to the VTXO's `TaprootAssetRoot`. An unroll can materialize its presigned
+path, but its final Bitcoin sweep is withheld, including a sweep restored from
+a checkpoint.
 
 For survivor replacements, `ForfeitRequestEvent.ReplacedRoundIDs` comes only
 from the local round actor's authenticated lineage. A matching `Forfeiting`

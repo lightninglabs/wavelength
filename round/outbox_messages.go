@@ -571,6 +571,11 @@ type ForfeitRequestToVTXO struct {
 	// collaborative leaf when the live output being settled uses
 	// a custom script policy.
 	ForfeitSpend *arkscript.SpendPath
+
+	// AllowAssetTransition is true when the server supplied a per-input
+	// asset-preserving penalty output script for this forfeit, opting an
+	// asset-bearing VTXO into signing the forfeit transaction.
+	AllowAssetTransition bool
 }
 
 func (m *ForfeitRequestToVTXO) clientOutMsgSealed() {}
