@@ -367,6 +367,17 @@ message ClientRoundStatusReport {
 // Client-to-Server (C2S) request messages
 // --------------------------------------------------------------------------
 
+// BoardingAssetLeaf carries one asset issuance leaf on a Taproot Asset
+// boarding output: its confirmed proof file and spend witness stack.
+message BoardingAssetLeaf {
+    // proof is the confirmed proof file ending in the boarding output.
+    bytes proof = 1;
+
+    // witness is the asset witness stack that spends this leaf in the
+    // round's commitment transition.
+    repeated bytes witness = 2;
+}
+
 // BoardingRequest represents a request to board the Ark via a UTXO.
 message BoardingRequest {
     // outpoint is the UTXO that will be used as input.
@@ -395,11 +406,8 @@ message BoardingRequest {
     // against the script key in asset_proof. 32 bytes when set.
     bytes asset_digest = 6;
 
-    // asset_proof is the boarded asset's confirmed proof file. The
-    // operator verifies the chain and recomputes the boarding output's
-    // composed script from the policy template plus the disclosed
-    // commitment leaf hash, requiring byte equality with the on-chain
-    // script.
+    // asset_proof is the boarded asset's confirmed proof file for
+    // single-leaf deposits. Multi-leaf deposits use asset_leaves.
     bytes asset_proof = 7;
 
     // asset_commitment_leaf_hash is the tap hash of the boarding
@@ -409,13 +417,15 @@ message BoardingRequest {
     // 32 bytes when asset_ref is set.
     bytes asset_commitment_leaf_hash = 8;
 
-    // asset_witness is the boarded asset's OP_TRUE witness stack, the
-    // script-path data the round's commitment transition spends the
-    // asset with. It carries no authority — the asset script key is
-    // anyone-can-spend by design, custody being the Bitcoin-level
-    // boarding policy. The operator must verify the OP_TRUE spend
-    // against the proved asset script key before accepting the deposit.
+    // asset_witness is the boarded asset's OP_TRUE witness stack for
+    // single-leaf deposits. Multi-leaf deposits use asset_leaves.
     repeated bytes asset_witness = 9;
+
+    // asset_leaves carries every asset issuance leaf committed in the
+    // boarding output, each with its confirmed proof file and witness
+    // stack. When populated, asset_leaves is authoritative over the legacy
+    // singular asset_proof and asset_witness fields.
+    repeated BoardingAssetLeaf asset_leaves = 10;
 }
 
 // VTXORequest specifies a VTXO the client wants to receive.
