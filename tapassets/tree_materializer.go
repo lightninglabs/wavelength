@@ -678,6 +678,26 @@ func (m *treeMaterializer) validateCommit(input wire.OutPoint,
 			return nil, fmt.Errorf("output %d script does not "+
 				"reproduce from its merkle root", spec.index)
 		}
+		if spec.internalKey.IsEqual(&arkscript.ARKNUMSKey) &&
+			len(spec.tapLeaves) > 0 {
+
+			policyScript, err := composedPolicyScript(
+				spec.internalKey, spec.tapLeaves,
+				chainhash.Hash(outputs[0].taprootAssetRoot),
+			)
+			if err != nil {
+				return nil, fmt.Errorf("derive policy script "+
+					"for output %d: %w", spec.index, err)
+			}
+			if !bytes.Equal(
+				committedTx.TxOut[spec.index].PkScript,
+				policyScript,
+			) {
+				return nil, fmt.Errorf("output %d script does "+
+					"not match its composed policy",
+					spec.index)
+			}
+		}
 
 		expected.TxOut[spec.index].PkScript = composedScript
 	}

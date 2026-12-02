@@ -2,6 +2,7 @@ package tapassets
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -182,4 +183,36 @@ func TestAnchorPlanComposedVHTLC(t *testing.T) {
 	claimPath, err := composed.ClaimPath(preimage)
 	require.NoError(t, err)
 	require.NoError(t, claimPath.VerifyBindsToPkScript(anchorScript))
+
+	// Pin the exact serialized TapBranchPreimage wire bytes (0x01 || left
+	// || right, matching taproot-assets TapscriptPreimageDecoder) and the
+	// composed P2TR pkScript so a constant or layout regression fails
+	// immediately.
+	const wantSiblingHex = "01" +
+		"5bbc0d833463715ac151ff30182a7e64" +
+		"1f692c7b030fa0dc88e0195d1599a230" +
+		"beee049fa955b6b71f87f15bc74a4e7b" +
+		"411e03060610ba9753c2a72ca8a9f26c"
+	require.Equal(t, wantSiblingHex, hex.EncodeToString(raw))
+
+	const wantScriptHex = "5120" +
+		"6545f32868a1b566a244ca62b0af6bb0" +
+		"fdee2d46c7106d37c12510f5198960c9"
+	require.Equal(t, wantScriptHex, hex.EncodeToString(anchorScript))
+}
+
+// TestAnchorPlanRejectsInvalidInputs verifies that anchorPlan fails closed on a
+// nil internal key or non-base tapscript leaf version.
+func TestAnchorPlanRejectsInvalidInputs(t *testing.T) {
+	t.Parallel()
+
+	leaf := txscript.NewBaseTapLeaf([]byte{0x51})
+	_, err := anchorPlan(nil, []txscript.TapLeaf{leaf})
+	require.ErrorContains(t, err, "internal key is nil")
+
+	nonBaseLeaf := txscript.NewTapLeaf(0xc2, []byte{0x51})
+	_, err = anchorPlan(
+		&arkscript.ARKNUMSKey, []txscript.TapLeaf{nonBaseLeaf},
+	)
+	require.ErrorContains(t, err, "unsupported version")
 }

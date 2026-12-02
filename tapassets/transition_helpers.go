@@ -236,16 +236,34 @@ func callerFundedExact() customanchor.FundingPlan {
 const tapBranchPreimageType byte = 1
 
 // anchorPlan describes a composed anchor output for the given policy leaves.
-// tap-sdk assembles TapLeaves by pairing adjacent leaves, while arkscript
-// splits a policy's leaves in halves. When both layouts produce the same root,
-// TapLeaves is populated directly; otherwise the arkscript policy's root
-// branch is serialized as a TapBranch preimage in SerializedSibling so
-// non-power-of-two policies (such as 6-leaf vHTLCs) keep identical control
-// blocks and root hashes.
+// tap-sdk assembles TapLeaves by pairing adjacent leaves in input order, while
+// arkscript canonically sorts leaves and splits them in halves. When both
+// layouts produce the same root, TapLeaves is populated directly (preserving
+// existing journal request digests for standard power-of-two policies);
+// otherwise the arkscript policy's root branch is serialized as a TapBranch
+// preimage in SerializedSibling so non-power-of-two policies (such as 6-leaf
+// vHTLCs) keep identical control blocks and root hashes.
 func anchorPlan(internalKey *btcec.PublicKey,
 	leaves []txscript.TapLeaf) (customanchor.OutputPlan, error) {
 
-	pubKey, _ := tapsdk.ParsePubKey(internalKey.SerializeCompressed())
+	if internalKey == nil {
+		return customanchor.OutputPlan{}, fmt.Errorf("anchor " +
+			"internal key is nil")
+	}
+
+	pubKey, err := tapsdk.ParsePubKey(internalKey.SerializeCompressed())
+	if err != nil {
+		return customanchor.OutputPlan{}, fmt.Errorf("parse anchor "+
+			"internal key: %w", err)
+	}
+
+	for idx, leaf := range leaves {
+		if leaf.LeafVersion != txscript.BaseLeafVersion {
+			return customanchor.OutputPlan{}, fmt.Errorf("anchor "+
+				"leaf %d uses unsupported version 0x%x", idx,
+				byte(leaf.LeafVersion))
+		}
+	}
 
 	if len(leaves) > 1 {
 		policyLeaves := make([]arkscript.PolicyLeaf, len(leaves))
