@@ -180,8 +180,12 @@ func NewAssetBoardingIntent(deposit *AssetBoarding,
 }
 
 // handleAssetBoarding registers an asset deposit with a round of its own,
-// together with the asset VTXO that carries its units and the BTC VTXO that
-// takes the rest of its value, and requests the join in the same turn. Both
+// together with the asset VTXO that carries its units and, when ChangeAmount
+// is positive, a BTC VTXO that takes the rest of its value, and requests the
+// join in the same turn. When ChangeAmount is zero (for example a direct
+// 1,000-sat V2 asset deposit whose remainder after the round fee stays above
+// the asset carrier floor), only the asset VTXO is requested and it is marked
+// IsChange so seal-time round fees deduct from its carrier satoshis. All
 // VTXOs are booked as transfers in, because the deposit's satoshis come from
 // outside the daemon's wallet, so the round takes no other intents: their
 // inputs would flow into the change VTXO.
@@ -194,9 +198,9 @@ func (a *RoundClientActor) handleAssetBoarding(ctx context.Context,
 			fmt.Errorf("asset boarding intent is incomplete"),
 		)
 	}
-	if msg.AssetVTXOAmount <= 0 || msg.ChangeAmount <= 0 {
+	if msg.AssetVTXOAmount <= 0 || msg.ChangeAmount < 0 {
 		return fn.Err[actormsg.RoundActorResp](
-			fmt.Errorf("asset boarding amounts must be positive"),
+			fmt.Errorf("asset boarding amounts must be valid"),
 		)
 	}
 	if _, ok := a.claimedDeposits[intent.Outpoint]; ok {
@@ -221,22 +225,31 @@ func (a *RoundClientActor) handleAssetBoarding(ctx context.Context,
 	}
 	assetReq.AssetRef = intent.Request.AssetRef
 	assetReq.AssetAmount = intent.Request.AssetAmount
-	assetReq.FixedAmount = true
+	if msg.ChangeAmount > 0 {
+		assetReq.FixedAmount = true
+	} else {
+		assetReq.IsChange = true
+	}
 	if err := validateAssetRequest(assetReq); err != nil {
 		return fn.Err[actormsg.RoundActorResp](
 			fmt.Errorf("asset VTXO request: %w", err),
 		)
 	}
 
-	changeReq, err := a.buildVTXORequest(
-		ctx, msg.ChangeAmount, types.VTXOOriginRoundTransfer,
-	)
-	if err != nil {
-		return fn.Err[actormsg.RoundActorResp](
-			fmt.Errorf("build BTC VTXO request: %w", err),
+	vtxos := make([]types.VTXORequest, 0, 2)
+	vtxos = append(vtxos, *assetReq)
+	if msg.ChangeAmount > 0 {
+		changeReq, err := a.buildVTXORequest(
+			ctx, msg.ChangeAmount, types.VTXOOriginRoundTransfer,
 		)
+		if err != nil {
+			return fn.Err[actormsg.RoundActorResp](
+				fmt.Errorf("build BTC VTXO request: %w", err),
+			)
+		}
+		changeReq.IsChange = true
+		vtxos = append(vtxos, *changeReq)
 	}
-	changeReq.IsChange = true
 
 	roundFSM, err := a.createNewRound(ctx)
 	if err != nil {
@@ -256,10 +269,7 @@ func (a *RoundClientActor) handleAssetBoarding(ctx context.Context,
 		Boarding: []BoardingIntent{
 			intent,
 		},
-		VTXOs: []types.VTXORequest{
-			*assetReq,
-			*changeReq,
-		},
+		VTXOs: vtxos,
 	}}
 	err = a.askEventAndProcessOutbox(ctx, roundFSM, pkg)
 	if err == nil {
