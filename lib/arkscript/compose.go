@@ -85,8 +85,10 @@ func (c *ComposedPolicy) SpendPathForNode(node Node, conditions [][]byte) (
 }
 
 // MatchesComposedPkScript compiles the policy, composes it with the given
-// external sibling root, and checks whether the resulting P2TR script equals
-// pkScript.
+// external sibling root (for example, a commitment leaf hash from a verified
+// Taproot Asset proof), and checks whether the resulting P2TR script equals
+// pkScript. Callers must authenticate externalRoot through an asset proof
+// verifier rather than trusting an arbitrary caller-supplied hash.
 func (p *PolicyTemplate) MatchesComposedPkScript(pkScript []byte,
 	externalRoot chainhash.Hash) bool {
 

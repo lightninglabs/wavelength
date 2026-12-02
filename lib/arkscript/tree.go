@@ -58,12 +58,18 @@ type CompiledPolicy struct {
 }
 
 // RootBranchHashes returns the two direct child hashes of the policy's root
-// tap branch. For a single-leaf policy it returns ok=false because there is no
-// root branch.
+// tap branch. For a single-leaf policy, or a policy whose cached branch hashes
+// do not reproduce RootHash, it returns ok=false.
 func (p *CompiledPolicy) RootBranchHashes() (chainhash.Hash, chainhash.Hash,
 	bool) {
 
-	if p == nil || len(p.Leaves) <= 1 {
+	if p == nil || len(p.Leaves) <= 1 ||
+		len(p.RootHash) != chainhash.HashSize {
+		return chainhash.Hash{}, chainhash.Hash{}, false
+	}
+
+	branch := tapBranchHash(p.rootLeft, p.rootRight)
+	if !bytes.Equal(branch[:], p.RootHash) {
 		return chainhash.Hash{}, chainhash.Hash{}, false
 	}
 

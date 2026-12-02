@@ -309,8 +309,7 @@ func (p *VHTLCPolicy) RefundWithoutReceiverPath() (*SpendPath, error) {
 	)
 }
 
-// UnilateralRefundPath returns a SpendPath for the cooperative-unilateral
-// CSV refund leaf.
+// UnilateralRefundPath returns a SpendPath for the unilateral CSV refund leaf.
 func (p *VHTLCPolicy) UnilateralRefundPath() (*SpendPath, error) {
 	return p.CompiledPolicy.SpendPathForNode(
 		p.UnilateralRefundClosure, nil,
@@ -333,16 +332,17 @@ func (p *VHTLCPolicy) PkScript() ([]byte, error) {
 }
 
 // ComposedVHTLCPolicy combines a 6-leaf VHTLCPolicy with an external tapscript
-// sibling root (for example, a Taproot Asset commitment root). Every spend
+// sibling root (for example, a Taproot Asset commitment leaf hash). Every spend
 // path accessor produces control blocks that bind to the composed output
 // script.
 type ComposedVHTLCPolicy struct {
-	// VHTLCPolicy is the underlying 6-leaf vHTLC policy.
-	VHTLCPolicy *VHTLCPolicy
+	// vhtlc is the underlying 6-leaf vHTLC policy. Unexported so callers
+	// cannot accidentally invoke uncomposed spend path accessors on it.
+	vhtlc *VHTLCPolicy
 
-	// Composed is the taproot tree combining the vHTLC policy root with
+	// composed is the taproot tree combining the vHTLC policy root with
 	// the external sibling root.
-	Composed *ComposedPolicy
+	composed *ComposedPolicy
 }
 
 // ComposeWithSiblingRoot combines this vHTLC policy with an external sibling
@@ -360,30 +360,42 @@ func (p *VHTLCPolicy) ComposeWithSiblingRoot(externalRoot chainhash.Hash) (
 	}
 
 	return &ComposedVHTLCPolicy{
-		VHTLCPolicy: p,
-		Composed:    composed,
+		vhtlc:    p,
+		composed: composed,
 	}, nil
+}
+
+// Policy returns the underlying uncomposed 6-leaf vHTLC policy for read-only
+// parameter inspection. Use the methods on ComposedVHTLCPolicy to derive spend
+// paths that bind to the composed output script.
+func (c *ComposedVHTLCPolicy) Policy() *VHTLCPolicy {
+	return c.vhtlc
+}
+
+// ComposedPolicy returns the underlying ComposedPolicy tree.
+func (c *ComposedVHTLCPolicy) ComposedPolicy() *ComposedPolicy {
+	return c.composed
 }
 
 // OutputKey computes the taproot output key for the composed vHTLC output.
 func (c *ComposedVHTLCPolicy) OutputKey() *btcec.PublicKey {
-	return c.Composed.OutputKey()
+	return c.composed.OutputKey()
 }
 
 // PkScript returns the P2TR pkScript for the composed vHTLC output.
 func (c *ComposedVHTLCPolicy) PkScript() ([]byte, error) {
-	return c.Composed.PkScript()
+	return c.composed.PkScript()
 }
 
 // ClaimSpendInfo returns composed spend info for the collaborative Claim leaf.
 func (c *ComposedVHTLCPolicy) ClaimSpendInfo() (*SpendInfo, error) {
-	return c.Composed.SpendInfoForNode(c.VHTLCPolicy.ClaimClosure)
+	return c.composed.SpendInfoForNode(c.vhtlc.ClaimClosure)
 }
 
 // RefundSpendInfo returns composed spend info for the collaborative Refund
 // leaf.
 func (c *ComposedVHTLCPolicy) RefundSpendInfo() (*SpendInfo, error) {
-	return c.Composed.SpendInfoForNode(c.VHTLCPolicy.RefundClosure)
+	return c.composed.SpendInfoForNode(c.vhtlc.RefundClosure)
 }
 
 // RefundWithoutReceiverSpendInfo returns composed spend info for the CLTV
@@ -391,24 +403,24 @@ func (c *ComposedVHTLCPolicy) RefundSpendInfo() (*SpendInfo, error) {
 func (c *ComposedVHTLCPolicy) RefundWithoutReceiverSpendInfo() (*SpendInfo,
 	error) {
 
-	return c.Composed.SpendInfoForNode(
-		c.VHTLCPolicy.RefundWithoutReceiverClosure,
+	return c.composed.SpendInfoForNode(
+		c.vhtlc.RefundWithoutReceiverClosure,
 	)
 }
 
 // UnilateralClaimSpendInfo returns composed spend info for the unilateral
 // Claim leaf.
 func (c *ComposedVHTLCPolicy) UnilateralClaimSpendInfo() (*SpendInfo, error) {
-	return c.Composed.SpendInfoForNode(
-		c.VHTLCPolicy.UnilateralClaimClosure,
+	return c.composed.SpendInfoForNode(
+		c.vhtlc.UnilateralClaimClosure,
 	)
 }
 
 // UnilateralRefundSpendInfo returns composed spend info for the unilateral
 // Refund leaf.
 func (c *ComposedVHTLCPolicy) UnilateralRefundSpendInfo() (*SpendInfo, error) {
-	return c.Composed.SpendInfoForNode(
-		c.VHTLCPolicy.UnilateralRefundClosure,
+	return c.composed.SpendInfoForNode(
+		c.vhtlc.UnilateralRefundClosure,
 	)
 }
 
@@ -417,8 +429,8 @@ func (c *ComposedVHTLCPolicy) UnilateralRefundSpendInfo() (*SpendInfo, error) {
 func (c *ComposedVHTLCPolicy) UnilateralRefundWithoutReceiverSpendInfo() (
 	*SpendInfo, error) {
 
-	return c.Composed.SpendInfoForNode(
-		c.VHTLCPolicy.UnilateralRefundWithoutReceiverClosure,
+	return c.composed.SpendInfoForNode(
+		c.vhtlc.UnilateralRefundWithoutReceiverClosure,
 	)
 }
 
@@ -427,12 +439,12 @@ func (c *ComposedVHTLCPolicy) UnilateralRefundWithoutReceiverSpendInfo() (
 func (c *ComposedVHTLCPolicy) ClaimPath(preimage lntypes.Preimage) (*SpendPath,
 	error) {
 
-	if !preimage.Matches(c.VHTLCPolicy.PreimageHash) {
+	if !preimage.Matches(c.vhtlc.PreimageHash) {
 		return nil, fmt.Errorf("preimage does not match policy hash")
 	}
 
-	return c.Composed.SpendPathForNode(
-		c.VHTLCPolicy.ClaimClosure, [][]byte{
+	return c.composed.SpendPathForNode(
+		c.vhtlc.ClaimClosure, [][]byte{
 			preimage[:],
 		},
 	)
@@ -443,12 +455,12 @@ func (c *ComposedVHTLCPolicy) ClaimPath(preimage lntypes.Preimage) (*SpendPath,
 func (c *ComposedVHTLCPolicy) UnilateralClaimPath(preimage lntypes.Preimage) (
 	*SpendPath, error) {
 
-	if !preimage.Matches(c.VHTLCPolicy.PreimageHash) {
+	if !preimage.Matches(c.vhtlc.PreimageHash) {
 		return nil, fmt.Errorf("preimage does not match policy hash")
 	}
 
-	return c.Composed.SpendPathForNode(
-		c.VHTLCPolicy.UnilateralClaimClosure, [][]byte{
+	return c.composed.SpendPathForNode(
+		c.vhtlc.UnilateralClaimClosure, [][]byte{
 			preimage[:],
 		},
 	)
@@ -456,22 +468,22 @@ func (c *ComposedVHTLCPolicy) UnilateralClaimPath(preimage lntypes.Preimage) (
 
 // RefundPath returns a composed SpendPath for the collaborative refund leaf.
 func (c *ComposedVHTLCPolicy) RefundPath() (*SpendPath, error) {
-	return c.Composed.SpendPathForNode(c.VHTLCPolicy.RefundClosure, nil)
+	return c.composed.SpendPathForNode(c.vhtlc.RefundClosure, nil)
 }
 
 // RefundWithoutReceiverPath returns a composed SpendPath for the CLTV-gated
 // collaborative refund without receiver leaf.
 func (c *ComposedVHTLCPolicy) RefundWithoutReceiverPath() (*SpendPath, error) {
-	return c.Composed.SpendPathForNode(
-		c.VHTLCPolicy.RefundWithoutReceiverClosure, nil,
+	return c.composed.SpendPathForNode(
+		c.vhtlc.RefundWithoutReceiverClosure, nil,
 	)
 }
 
 // UnilateralRefundPath returns a composed SpendPath for the unilateral CSV
 // refund leaf.
 func (c *ComposedVHTLCPolicy) UnilateralRefundPath() (*SpendPath, error) {
-	return c.Composed.SpendPathForNode(
-		c.VHTLCPolicy.UnilateralRefundClosure, nil,
+	return c.composed.SpendPathForNode(
+		c.vhtlc.UnilateralRefundClosure, nil,
 	)
 }
 
@@ -480,8 +492,8 @@ func (c *ComposedVHTLCPolicy) UnilateralRefundPath() (*SpendPath, error) {
 func (c *ComposedVHTLCPolicy) UnilateralRefundWithoutReceiverPath() (*SpendPath,
 	error) {
 
-	return c.Composed.SpendPathForNode(
-		c.VHTLCPolicy.UnilateralRefundWithoutReceiverClosure, nil,
+	return c.composed.SpendPathForNode(
+		c.vhtlc.UnilateralRefundWithoutReceiverClosure, nil,
 	)
 }
 
