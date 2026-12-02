@@ -331,3 +331,64 @@ func TestReserveAssetDepositClaim(t *testing.T) {
 	require.ErrorIs(t, result.Err(), ErrDepositClaimed)
 	require.Len(t, h.serverMessages(), 1)
 }
+
+// TestRegisterAssetBoardingSingleOutputDirect checks that a direct 1,000-sat
+// asset deposit with ChangeAmount == 0 joins a round requesting a single
+// asset VTXO marked IsChange=true (FixedAmount=false) so seal-time round fees
+// deduct from its carrier down to the asset carrier floor.
+func TestRegisterAssetBoardingSingleOutputDirect(t *testing.T) {
+	t.Parallel()
+
+	h := newActorTestHarness(t)
+	h.setupMockRoundStoreForStart()
+	require.NoError(t, h.start())
+
+	h.wallet.On(
+		"DeriveNextKey", mock.Anything,
+		types.VTXOOwnerKeyFamily,
+	).Return(&keychain.KeyDescriptor{
+		KeyLocator: keychain.KeyLocator{
+			Family: types.VTXOOwnerKeyFamily,
+			Index:  0,
+		},
+		PubKey: h.clientPubKey,
+	}, nil).Once()
+
+	_, operator := btcec.PrivKeyFromBytes([]byte{0x02})
+	deposit := newTestAssetBoarding(t, h.clientPubKey, operator)
+	deposit.Value = 1_000
+	sigNone := make([]byte, 65)
+	sigNone[64] = 0x02 // SIGHASH_NONE
+	deposit.AssetWitness = [][]byte{sigNone}
+	deposit.AssetLeaves = nil
+
+	intent, err := NewAssetBoardingIntent(
+		deposit, &chaincfg.RegressionNetParams,
+	)
+	require.NoError(t, err)
+
+	msg := &RegisterAssetBoardingRequest{
+		Boarding:        intent,
+		AssetVTXOAmount: 600,
+		ChangeAmount:    0,
+	}
+	result := h.receive(msg)
+	require.True(t, result.IsOk(), "%v", result.Err())
+	require.Len(t, h.serverMessages(), 1)
+
+	var joined *IntentSentState
+	for _, info := range h.queryState() {
+		if s, ok := info.State.(*IntentSentState); ok {
+			joined = s
+		}
+	}
+	require.NotNil(t, joined)
+	require.Len(t, joined.Intents.VTXOs, 1)
+	asset := joined.Intents.VTXOs[0]
+	require.Equal(t, btcutil.Amount(600), asset.Amount)
+	require.Equal(t, deposit.AssetRef, asset.AssetRef)
+	require.Equal(t, deposit.AssetAmount, asset.AssetAmount)
+	require.False(t, asset.FixedAmount)
+	require.True(t, asset.IsChange)
+	require.Equal(t, types.VTXOOriginRoundTransfer, asset.Origin)
+}

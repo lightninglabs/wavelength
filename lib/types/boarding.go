@@ -448,11 +448,12 @@ func (r *VTXORequest) ValidateAssetFields() error {
 	case r.AssetAmount == 0:
 		return fmt.Errorf("asset amount is required")
 
-	case !r.FixedAmount:
-		return fmt.Errorf("asset VTXO amount must be fixed")
+	case r.FixedAmount && r.IsChange:
+		return fmt.Errorf("asset VTXO cannot be both fixed and change")
 
-	case r.IsChange:
-		return fmt.Errorf("asset VTXO cannot be change")
+	case !r.FixedAmount && !r.IsChange:
+		return fmt.Errorf("asset VTXO must be fixed or designated " +
+			"change")
 
 	default:
 		return nil
