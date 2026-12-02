@@ -1374,25 +1374,34 @@ func evaluateQuote(ctx context.Context, env *ClientEnvironment, roundID RoundID,
 	// The pre-registration amount check only protects the requested target.
 	// A change quote can shrink that target after seal-time fees, so
 	// enforce the negotiated floor again against every authoritative quoted
-	// VTXO.
+	// VTXO. Asset-bearing VTXOs use the dedicated asset carrier floor when
+	// advertised so their carrier can drop to 330 sats independently of the
+	// plain Bitcoin minimum.
 	minVTXO := env.OperatorTerms.MinVTXOAmountFloor()
-	if minVTXO > 0 {
-		for i := range quote.VTXOQuotes {
-			amount := quote.VTXOQuotes[i].AmountSat
-			if amount >= int64(minVTXO) {
-				continue
-			}
+	assetCarrierFloor := env.OperatorTerms.EffectiveAssetCarrierFloor()
+	for i := range quote.VTXOQuotes {
+		floor := minVTXO
+		if i < len(intents.VTXOs) && intents.VTXOs[i].AssetRef != "" {
+			floor = assetCarrierFloor
+		}
+		if floor <= 0 {
+			continue
+		}
 
-			return &QuoteRejected{
-				RoundID: roundID,
-				QuoteID: quote.QuoteID,
-				Reason: fmt.Sprintf(
-					"quoted vtxo[%d] amount %d is below "+
-						"operator minimum %d",
-					i, amount,
-					int64(minVTXO),
-				),
-			}
+		amount := quote.VTXOQuotes[i].AmountSat
+		if amount >= int64(floor) {
+			continue
+		}
+
+		return &QuoteRejected{
+			RoundID: roundID,
+			QuoteID: quote.QuoteID,
+			Reason: fmt.Sprintf(
+				"quoted vtxo[%d] amount %d is below "+
+					"operator minimum %d",
+				i, amount,
+				int64(floor),
+			),
 		}
 	}
 
