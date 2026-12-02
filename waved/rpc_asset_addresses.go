@@ -310,6 +310,15 @@ func receivedOutputs(events []*tapsdk.AddressEvent) ([]*receivedOutput, error) {
 	return outputs, nil
 }
 
+// receivedUnits is what the wallet holds or held of one asset ID at one
+// output.
+type receivedUnits struct {
+	amount         uint64
+	name           string
+	decimalDisplay uint32
+	blockTimestamp int64
+}
+
 // assetReceivesToProto lists what each received output paid. A confirmed
 // output has one entry per asset ID the wallet holds or held at it, and any
 // other output one entry without an asset ID.
@@ -317,7 +326,7 @@ func assetReceivesToProto(outputs []*receivedOutput,
 	records []*tapsdk.AssetRecord) []*waverpc.AssetReceive {
 
 	// units sums the wallet's records at each output by asset ID.
-	units := make(map[tapsdk.Outpoint]map[tapsdk.AssetID]uint64)
+	units := make(map[tapsdk.Outpoint]map[tapsdk.AssetID]*receivedUnits)
 	for _, record := range records {
 		if record == nil || record.AnchorOutpoint == nil {
 			continue
@@ -325,10 +334,18 @@ func assetReceivesToProto(outputs []*receivedOutput,
 
 		held := units[*record.AnchorOutpoint]
 		if held == nil {
-			held = make(map[tapsdk.AssetID]uint64)
+			held = make(map[tapsdk.AssetID]*receivedUnits)
 			units[*record.AnchorOutpoint] = held
 		}
-		held[record.Genesis.IssuanceID] += record.Amount
+		assetID := record.Genesis.IssuanceID
+		if held[assetID] == nil {
+			held[assetID] = &receivedUnits{
+				name:           record.Genesis.Tag,
+				decimalDisplay: record.DecimalDisplay,
+				blockTimestamp: record.AnchorBlockTimestamp,
+			}
+		}
+		held[assetID].amount += record.Amount
 	}
 
 	var receives []*waverpc.AssetReceive
@@ -361,7 +378,10 @@ func assetReceivesToProto(outputs []*receivedOutput,
 		for _, assetID := range assetIDs {
 			paid := receive()
 			paid.AssetId = assetID.String()
-			paid.Amount = held[assetID]
+			paid.Amount = held[assetID].amount
+			paid.Name = held[assetID].name
+			paid.DecimalDisplay = held[assetID].decimalDisplay
+			paid.BlockTimestamp = held[assetID].blockTimestamp
 			receives = append(receives, paid)
 		}
 	}

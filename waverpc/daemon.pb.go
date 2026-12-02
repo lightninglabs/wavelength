@@ -7592,6 +7592,11 @@ type OwnedAsset struct {
 	ScriptKey []byte `protobuf:"bytes,5,opt,name=script_key,json=scriptKey,proto3" json:"script_key,omitempty"`
 	// anchor_value_sat is the Bitcoin value of the anchor output.
 	AnchorValueSat int64 `protobuf:"varint,6,opt,name=anchor_value_sat,json=anchorValueSat,proto3" json:"anchor_value_sat,omitempty"`
+	// name is the name the issuance of asset_id gave the asset.
+	Name string `protobuf:"bytes,7,opt,name=name,proto3" json:"name,omitempty"`
+	// decimal_display is the number of decimal places a wallet shows for
+	// the amount, as the issuance of asset_id declares it.
+	DecimalDisplay uint32 `protobuf:"varint,8,opt,name=decimal_display,json=decimalDisplay,proto3" json:"decimal_display,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -7664,6 +7669,20 @@ func (x *OwnedAsset) GetScriptKey() []byte {
 func (x *OwnedAsset) GetAnchorValueSat() int64 {
 	if x != nil {
 		return x.AnchorValueSat
+	}
+	return 0
+}
+
+func (x *OwnedAsset) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *OwnedAsset) GetDecimalDisplay() uint32 {
+	if x != nil {
+		return x.DecimalDisplay
 	}
 	return 0
 }
@@ -7964,8 +7983,18 @@ type AssetReceive struct {
 	// anchor output, as the sender announced it until the receive is
 	// confirmed.
 	ConfirmationHeight uint32 `protobuf:"varint,7,opt,name=confirmation_height,json=confirmationHeight,proto3" json:"confirmation_height,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// name is the name the issuance of asset_id gave the asset, empty
+	// unless the receive is confirmed.
+	Name string `protobuf:"bytes,8,opt,name=name,proto3" json:"name,omitempty"`
+	// decimal_display is the number of decimal places a wallet shows for
+	// the amount, as the issuance of asset_id declares it. It is zero
+	// unless the receive is confirmed.
+	DecimalDisplay uint32 `protobuf:"varint,9,opt,name=decimal_display,json=decimalDisplay,proto3" json:"decimal_display,omitempty"`
+	// block_timestamp is the time of the block that confirms the anchor
+	// output, in Unix seconds, zero unless the receive is confirmed.
+	BlockTimestamp int64 `protobuf:"varint,10,opt,name=block_timestamp,json=blockTimestamp,proto3" json:"block_timestamp,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AssetReceive) Reset() {
@@ -8043,6 +8072,27 @@ func (x *AssetReceive) GetAmount() uint64 {
 func (x *AssetReceive) GetConfirmationHeight() uint32 {
 	if x != nil {
 		return x.ConfirmationHeight
+	}
+	return 0
+}
+
+func (x *AssetReceive) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AssetReceive) GetDecimalDisplay() uint32 {
+	if x != nil {
+		return x.DecimalDisplay
+	}
+	return 0
+}
+
+func (x *AssetReceive) GetBlockTimestamp() int64 {
+	if x != nil {
+		return x.BlockTimestamp
 	}
 	return 0
 }
@@ -13904,7 +13954,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\"\x18\n" +
 	"\x16ListOwnedAssetsRequest\"F\n" +
 	"\x17ListOwnedAssetsResponse\x12+\n" +
-	"\x06assets\x18\x01 \x03(\v2\x13.waverpc.OwnedAssetR\x06assets\"\xc1\x01\n" +
+	"\x06assets\x18\x01 \x03(\v2\x13.waverpc.OwnedAssetR\x06assets\"\xfe\x01\n" +
 	"\n" +
 	"OwnedAsset\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\x12\x19\n" +
@@ -13913,7 +13963,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\boutpoint\x18\x04 \x01(\tR\boutpoint\x12\x1d\n" +
 	"\n" +
 	"script_key\x18\x05 \x01(\fR\tscriptKey\x12(\n" +
-	"\x10anchor_value_sat\x18\x06 \x01(\x03R\x0eanchorValueSat\"5\n" +
+	"\x10anchor_value_sat\x18\x06 \x01(\x03R\x0eanchorValueSat\x12\x12\n" +
+	"\x04name\x18\a \x01(\tR\x04name\x12'\n" +
+	"\x0fdecimal_display\x18\b \x01(\rR\x0edecimalDisplay\"5\n" +
 	"\x16NewAssetAddressRequest\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\"s\n" +
 	"\fAssetAddress\x12\x18\n" +
@@ -13925,7 +13977,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\taddresses\x18\x01 \x03(\v2\x15.waverpc.AssetAddressR\taddresses\"\x1a\n" +
 	"\x18ListAssetReceivesRequest\"N\n" +
 	"\x19ListAssetReceivesResponse\x121\n" +
-	"\breceives\x18\x01 \x03(\v2\x15.waverpc.AssetReceiveR\breceives\"\xfa\x01\n" +
+	"\breceives\x18\x01 \x03(\v2\x15.waverpc.AssetReceiveR\breceives\"\xe0\x02\n" +
 	"\fAssetReceive\x12\x1a\n" +
 	"\boutpoint\x18\x01 \x01(\tR\boutpoint\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x123\n" +
@@ -13933,7 +13985,11 @@ const file_daemon_proto_rawDesc = "" +
 	"\tasset_ref\x18\x04 \x01(\tR\bassetRef\x12\x19\n" +
 	"\basset_id\x18\x05 \x01(\tR\aassetId\x12\x16\n" +
 	"\x06amount\x18\x06 \x01(\x04R\x06amount\x12/\n" +
-	"\x13confirmation_height\x18\a \x01(\rR\x12confirmationHeight\"\x1a\n" +
+	"\x13confirmation_height\x18\a \x01(\rR\x12confirmationHeight\x12\x12\n" +
+	"\x04name\x18\b \x01(\tR\x04name\x12'\n" +
+	"\x0fdecimal_display\x18\t \x01(\rR\x0edecimalDisplay\x12'\n" +
+	"\x0fblock_timestamp\x18\n" +
+	" \x01(\x03R\x0eblockTimestamp\"\x1a\n" +
 	"\x18SyncAssetReceivesRequest\"\x1b\n" +
 	"\x19SyncAssetReceivesResponse\"p\n" +
 	"\x18EstimateAssetSendRequest\x12\x18\n" +

@@ -120,7 +120,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/wave
   `waverpc` directly, so they do not depend on the `wavewalletrpc` tag.
   Asset amounts are `AssetUnits`, which encode as decimal strings in JSON,
   since they can exceed the largest integer JavaScript reads exactly from a
-  JSON number.
+  JSON number. `OwnedAsset` and a confirmed `AssetReceive` carry the `Name`
+  and the `DecimalDisplay` that the issuance declares, for showing units.
   `AssetDeposit.ClaimTxid` and `Claimed` report a deposit claimed back to
   the asset backend's wallet, which does not board.
   `Config.AssetsEnabled` turns on Taproot Assets in the daemon and

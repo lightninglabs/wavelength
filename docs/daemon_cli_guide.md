@@ -447,7 +447,9 @@ wavecli dev daemon NewAddress
 ### `dev daemon ListOwnedAssets` / `NewAssetFundingAddress`
 
 `ListOwnedAssets` lists the Taproot Assets the daemon's asset wallet holds on
-chain. The wallet receives assets at an address, described below.
+chain, each with the name and the decimal display that its issuance declares.
+An amount is in units: an asset with decimal display 2 shows 1050 units as
+10.50. The wallet receives assets at an address, described below.
 
 An asset deposit spends the daemon wallet's Bitcoin.
 `NewAssetFundingAddress` returns a backing-wallet address to send that
@@ -475,7 +477,8 @@ runs, fetches the proofs and verifies them back to the issuance.
 `ListAssetReceives` lists what each anchor output paid: `detected` once the
 sender announced the transfer, `confirmed` once the wallet holds its assets,
 with one entry per asset ID and its amount, and `failed` when the wallet took
-nothing from it.
+nothing from it. A confirmed entry also carries the asset's name and decimal
+display and the time of the block that confirms the output.
 
 The daemon follows a confirmed transfer through chain reorganizations until
 its confirmation is final. When the confirming block leaves the chain, the

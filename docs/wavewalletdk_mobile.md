@@ -223,7 +223,10 @@ The asset verbs take and return the `wavewalletdk` asset types
 `BoardAssetDepositRequest`, `AssetDeposit`); keys are hex strings. Asset
 amounts (`Amount`, `AssetAmount`) are decimal strings, because an asset
 amount can exceed the largest integer JavaScript reads exactly from a JSON
-number; Bitcoin amounts stay numbers. A deposit spends the wallet's own
+number; Bitcoin amounts stay numbers. An amount is in units: an `OwnedAsset`
+or a confirmed `AssetReceive` carries the `Name` and the `DecimalDisplay`
+that the asset's issuance declares, and an app shows 1050 units of an asset
+with `DecimalDisplay` 2 as 10.50. A deposit spends the wallet's own
 Bitcoin, so the host funds the address from `NewAssetFundingAddress` before
 it calls `DepositAsset`.
 
@@ -235,9 +238,11 @@ in the courier's mailbox, which the daemon reads while the app runs.
 `asset_courier_endpoints` lists the couriers the app reaches at another host
 or with a TLS certificate file of its own, each as `host:port=target` or
 `host:port=target=tlscertpath`. `ListAssetAddresses` and `ListAssetReceives`
-return `AssetAddress` and `AssetReceive` arrays. `SyncAssetReceives` takes
-and returns nothing: it reads the mailboxes once, and an app calls it when it
-returns to the foreground, where no mailbox connection survived. A browser
+return `AssetAddress` and `AssetReceive` arrays, and a confirmed receive's
+`BlockTimestamp` is the time of the block that confirms it, in Unix seconds.
+`SyncAssetReceives` takes and returns nothing: it reads the mailboxes once,
+and an app calls it when it returns to the foreground, where no mailbox
+connection survived. A browser
 opens no connection to a courier, so the address verbs are not part of the
 WebAssembly host.
 

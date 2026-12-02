@@ -63,6 +63,13 @@ type OwnedAsset struct {
 
 	// AnchorValueSat is the Bitcoin value of the anchor output.
 	AnchorValueSat int64
+
+	// Name is the name the issuance of AssetID gave the asset.
+	Name string
+
+	// DecimalDisplay is the number of decimal places a wallet shows for
+	// Amount, as the issuance of AssetID declares it.
+	DecimalDisplay uint32
 }
 
 // NewAssetAddressRequest names the asset an address receives.
@@ -113,6 +120,19 @@ type AssetReceive struct {
 	// ConfirmationHeight is the height of the block that confirms the
 	// anchor output.
 	ConfirmationHeight uint32
+
+	// Name is the name the issuance of AssetID gave the asset, empty
+	// unless the receive is confirmed.
+	Name string
+
+	// DecimalDisplay is the number of decimal places a wallet shows for
+	// Amount, as the issuance of AssetID declares it. It is zero unless
+	// the receive is confirmed.
+	DecimalDisplay uint32
+
+	// BlockTimestamp is the time of the block that confirms the anchor
+	// output, in Unix seconds, zero unless the receive is confirmed.
+	BlockTimestamp int64
 }
 
 // EstimateAssetSendRequest names a payment to a Taproot Asset address whose
@@ -489,6 +509,8 @@ func ownedAssetFromProto(held *waverpc.OwnedAsset) *OwnedAsset {
 		Outpoint:       held.GetOutpoint(),
 		ScriptKey:      hex.EncodeToString(held.GetScriptKey()),
 		AnchorValueSat: held.GetAnchorValueSat(),
+		Name:           held.GetName(),
+		DecimalDisplay: held.GetDecimalDisplay(),
 	}
 }
 
@@ -526,6 +548,9 @@ func assetReceiveFromProto(receive *waverpc.AssetReceive) *AssetReceive {
 		AssetID:            receive.GetAssetId(),
 		Amount:             AssetUnits(receive.GetAmount()),
 		ConfirmationHeight: receive.GetConfirmationHeight(),
+		Name:               receive.GetName(),
+		DecimalDisplay:     receive.GetDecimalDisplay(),
+		BlockTimestamp:     receive.GetBlockTimestamp(),
 	}
 }
 
