@@ -20,8 +20,8 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
-	"github.com/lightninglabs/wavelength/baselib/actor"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/actor"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
@@ -320,8 +320,8 @@ type RoundFSM struct {
 	// coldSigning fences a ceremony whose private signer sessions were
 	// lost.
 	coldSigning bool
-	// FSM is the state machine for this round. The baselib protofsm uses 3
-	// type parameters: InternalEvent, OutboxEvent, Env.
+	// FSM is the state machine for this round. The stateactor protofsm uses
+	// 3 type parameters: InternalEvent, OutboxEvent, Env.
 	FSM roundStateMachine
 
 	// Key is the current key for this round in the actor's map. It starts

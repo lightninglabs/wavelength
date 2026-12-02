@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"

@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightningnetwork/lnd/tlv"
 )

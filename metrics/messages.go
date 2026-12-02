@@ -3,7 +3,7 @@ package metrics
 import (
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 )
 
 // Msg is the sealed interface for all messages sent to the metrics

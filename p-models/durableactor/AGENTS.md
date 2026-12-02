@@ -41,7 +41,7 @@ must conform to.
 ## Relationships
 
 - **Depends on**: nothing in-repo (self-contained P sources); conceptually
-  models `baselib/actor` (Read/Commit, Stage) and `db/actordelivery` (claim
+  models `stateactor/actor` (Read/Commit, Stage) and `db/actordelivery` (claim
   SQL, cursor persistence).
 - **Depended on by**: `p-models/durableactor/bridge` (replays `traces/*.json`
   scenarios from this model against the real `db/actordelivery` store).

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db"
 	adsqlc "github.com/lightninglabs/wavelength/db/actordelivery/sqlc"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"

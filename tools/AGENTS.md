@@ -52,7 +52,7 @@ a go/analysis analyzer that reports actor turns that can block.
 ## Running actorblock
 
 - `make actorblock-check` runs the analyzer tests, then the standalone
-  binary over `./... ./baselib/...`. It fails on any finding outside the
+  binary over `./...`. It fails on any finding outside the
   baseline and on any baseline entry no finding depends on any more, so the
   baseline can only shrink: a count that is higher than the tree holds is
   stale too, and must be lowered. The whole-program run peaks at about
@@ -103,7 +103,7 @@ a go/analysis analyzer that reports actor turns that can block.
 - **Depends on**: `golangci-lint`/`plugin-module-register`,
   `golang.org/x/tools/go/analysis` (analyzer framework),
   `golang.org/x/tools/go/packages` (standalone driver only). `actorblock`
-  matches `baselib/actor` by import path and does not import it.
+  matches `stateactor/actor` by import path and does not import it.
 - **Depended on by**: `make lint` / `make lint-changed-local` /
   `make install-custom-gcl` (builds `custom-gcl` per
   `.custom-gcl.yml`, which registers this module as a plugin),
@@ -124,5 +124,5 @@ a go/analysis analyzer that reports actor turns that can block.
 ## Deep Docs
 
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — System-wide package map
-- [baselib/actor/CLAUDE.md](../baselib/actor/CLAUDE.md) — Turn rules the
+- [stateactor/actor/CLAUDE.md](https://github.com/lightninglabs/stateactor/blob/main/actor/CLAUDE.md) — Turn rules the
   analyzer enforces

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
-	"github.com/lightninglabs/wavelength/baselib/tlvutil"
+	"github.com/lightninglabs/stateactor/actor"
+	"github.com/lightninglabs/stateactor/tlvutil"
 	"github.com/lightninglabs/wavelength/internal/indexerlimits"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"
 	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"

@@ -3,7 +3,7 @@ package oor
 import (
 	"fmt"
 
-	"github.com/lightninglabs/wavelength/baselib/tlvutil"
+	"github.com/lightninglabs/stateactor/tlvutil"
 	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
 	"github.com/lightningnetwork/lnd/tlv"
 )

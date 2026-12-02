@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/wire/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/actor"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/timeout"

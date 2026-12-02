@@ -1,7 +1,8 @@
 # Wavelength (waved) Multi-Stage Build
 #
 # Builds waved, wavecli, and the standalone accounting reporter from local source.
-# The baselib/ submodule must be present since go.mod uses a local replace.
+# stateactor must be fetched as a tagged module; a local replace does not work
+# inside the build context.
 #
 # Usage:
 #   docker build -t waved:local .
@@ -30,12 +31,11 @@ WORKDIR /build
 # Copy dependency manifests first for layer caching. Include go.work so
 # that workspace-only dependencies are also downloaded in this layer.
 COPY go.mod go.sum go.work go.work.sum* ./
-COPY baselib/go.mod baselib/go.sum ./baselib/
 COPY tools/go.mod tools/go.sum ./tools/
 
 RUN go mod download
 
-# Copy full source (including baselib/ for replace directive).
+# Copy full source.
 COPY . .
 
 # Build the binaries with CGO disabled for static binaries. All get the same

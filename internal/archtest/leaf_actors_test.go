@@ -57,12 +57,9 @@ var actorPackages = []string{
 }
 
 // frameworkPackages define Receive methods but are not actors that wait on
-// leaves: the actor and state machine frameworks, an example, and test
-// infrastructure. Leaves may depend on the first two.
+// leaves: test infrastructure. The actor and state machine frameworks now live
+// in the external stateactor module, so they are outside this module's graph.
 var frameworkPackages = []string{
-	"baselib/actor",
-	"baselib/example",
-	"baselib/protofsm",
 	"internal/actortest",
 	"systest",
 }

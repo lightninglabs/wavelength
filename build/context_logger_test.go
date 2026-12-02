@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btclog/v2"
+	"github.com/lightninglabs/stateactor/logctx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,4 +100,23 @@ func TestMustLoggerFromContextSucceeds(t *testing.T) {
 	retrieved := MustLoggerFromContext(ctx)
 
 	require.Equal(t, logger, retrieved)
+}
+
+// TestContextLoggerSharesActorRuntimeKey tests that this package and the
+// stateactor runtime read and write the same context key. If they diverged, a
+// logger attached by the actor runtime would be invisible to handlers that call
+// LoggerFromContext, and their logs would be silently disabled.
+func TestContextLoggerSharesActorRuntimeKey(t *testing.T) {
+	t.Parallel()
+
+	backend := btclog.NewDefaultHandler(os.Stdout)
+	logger := btclog.NewSLogger(backend.SubSystem("TEST"))
+
+	// A logger attached by the actor runtime is visible here.
+	ctx := logctx.ContextWithLogger(t.Context(), logger)
+	require.Equal(t, logger, LoggerFromContext(ctx))
+
+	// A logger attached here is visible to the actor runtime.
+	ctx = ContextWithLogger(t.Context(), logger)
+	require.Equal(t, logger, logctx.LoggerFromContext(ctx))
 }

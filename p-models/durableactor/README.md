@@ -45,7 +45,7 @@ empty-token delivery and nacks it by ID.
 ### Read/Commit consume step
 
 `eDurableMailboxCommit` models the durable actor's Read/Commit execution path
-(`baselib/actor`): a behavior does its side-effect IO outside the writer
+(`stateactor/actor`): a behavior does its side-effect IO outside the writer
 transaction, then Commit folds the behavior effect, the dedup mark, and the
 lease-fenced ack into one atomic unit. The model exercises the scenario the
 fence exists for: a consumer leases a row and starts IO, its lease expires
@@ -59,7 +59,7 @@ double-applies it under reclaim.
 ### Stage (early durable write)
 
 `eDurableMailboxStage` models the durable actor's Stage primitive
-(`baselib/actor` `Exec.Stage`): a short, **lease-fenced** writer transaction that
+(`stateactor/actor` `Exec.Stage`): a short, **lease-fenced** writer transaction that
 advances behavior state *before* the side-effect IO, while the message is only
 consumed later by Commit. The unroll actor uses it to persist a sweep
 transaction before handing it to txconfirm (persist-before-broadcast). Because

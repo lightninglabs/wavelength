@@ -56,7 +56,7 @@ OOR/round state).
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (actor framework, `Sink`), `btclog`,
+- **Depends on**: `stateactor/actor` (actor framework, `Sink`), `btclog`,
   `lnd/fn/v2`, `client_golang/prometheus`,
   `go-grpc-middleware/providers/prometheus`.
 - **Depended on by**: `waved` (spawns the actor pool, owns `SystemCollector`

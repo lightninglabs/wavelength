@@ -74,7 +74,7 @@ other services can reuse durable actor storage without pulling unrelated tables.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (implements `TxAwareDeliveryStore` and
+- **Depends on**: `stateactor/actor` (implements `TxAwareDeliveryStore` and
   `OutboxWakeRegistrar` interfaces), `db` (uses `BatchedQuerier`, `WriteTxOption`,
   `ReadTxOption`).
 - **Depended on by**: `waved` (wires delivery store at startup),

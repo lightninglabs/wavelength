@@ -12,7 +12,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/db/actordelivery"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
@@ -372,7 +372,6 @@ func TestRegistryFailedAdmissionNotifiesRecoverable(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 
@@ -469,7 +468,6 @@ func TestRegistryReadmitsTargetAfterRecoverableFailure(t *testing.T) {
 		)
 
 		// Test children are owned by t.Cleanup after creation.
-		//nolint:contextcheck
 		return newTestUnrollChild(t, spawnTarget, childBehavior), nil
 	}
 

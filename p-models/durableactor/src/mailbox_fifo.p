@@ -1056,7 +1056,7 @@ spec CheckpointAdvancesMonotonically observes
 //
 // The CDC outbox publisher's per-message delivery step folds two writes -- the
 // target-mailbox enqueue (the "Tell") and the outbox-row completion -- into a
-// single write transaction (deliverMessage's ExecTx in baselib/actor). The
+// single write transaction (deliverMessage's ExecTx in stateactor/actor). The
 // contract this model pins down:
 //
 //   * Atomicity: the enqueue and the completion commit together or not at all.

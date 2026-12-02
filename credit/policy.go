@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/build"
 	mailboxconn "github.com/lightninglabs/wavelength/mailbox/conn"
 )

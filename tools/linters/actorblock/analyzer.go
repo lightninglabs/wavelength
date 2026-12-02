@@ -16,10 +16,10 @@ import (
 
 const (
 	// DefaultActorPkg is the import path of the actor framework.
-	DefaultActorPkg = "github.com/lightninglabs/wavelength/baselib/actor"
+	DefaultActorPkg = "github.com/lightninglabs/stateactor/actor"
 
 	// DefaultProtofsmPkg is the import path of the state machine package.
-	DefaultProtofsmPkg = "github.com/lightninglabs/wavelength/baselib/" +
+	DefaultProtofsmPkg = "github.com/lightninglabs/stateactor/" +
 		"protofsm"
 
 	// KindAwait marks a Future.Await call site.

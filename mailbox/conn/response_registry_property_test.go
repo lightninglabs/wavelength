@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"pgregory.net/rapid"
 )

@@ -37,8 +37,8 @@ operator VTXO floor, `max(dust_limit, min_vtxo_amount_sat)`.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (durable/plain actor framework, TLV
-  mailbox), `baselib/protofsm` (state/transition/emitted-event generics),
+- **Depends on**: `stateactor/actor` (durable/plain actor framework, TLV
+  mailbox), `stateactor/protofsm` (state/transition/emitted-event generics),
   `db` (`CreditOperationRecord`/`CreditOpKind` control-plane schema),
   `db/actordelivery`, `timeout` (poll-timer scheduling).
 - **Depended on by**: `swapwallet` (credit-aware pay/receive routing, the

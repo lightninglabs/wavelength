@@ -6,7 +6,7 @@ import (
 	"io"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/lightninglabs/wavelength/baselib/tlvutil"
+	"github.com/lightninglabs/stateactor/tlvutil"
 	"github.com/lightningnetwork/lnd/tlv"
 )
 

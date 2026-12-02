@@ -5,7 +5,7 @@
 // process, which lets it do what a per-package vet run cannot: check that
 // every baseline entry is still needed.
 //
-//	actorblock -baseline actorblock_baseline.txt ./... ./baselib/...
+//	actorblock -baseline actorblock_baseline.txt ./...
 //	actorblock -write-baseline ./... > actorblock_baseline.txt
 //
 // The exit status is non-zero when there are findings or stale baseline

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/build"
 )
 

@@ -11,7 +11,7 @@ const actorBlockName = "actorblock"
 // ActorBlockConfig is the configuration for the actorblock linter.
 type ActorBlockConfig struct {
 	// ActorPkg is the import path of the actor framework. It defaults to
-	// the wavelength baselib actor package.
+	// the stateactor actor package.
 	ActorPkg string `json:"actor-pkg"`
 
 	// EntryMethods lists extra entry points as "Method@pkgpath.Interface".

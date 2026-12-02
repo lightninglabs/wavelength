@@ -53,7 +53,7 @@ delivery.
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (Promise/Future types), `mailbox/pb`
+- **Depends on**: `stateactor/actor` (Promise/Future types), `mailbox/pb`
   (Envelope proto), `lnd/tlv`.
 - **Depended on by**: `serverconn` (uses `AckState`, `ResponseRegistry`,
   `WrappedProto`, `StableEventMsgID`/`StableEventIdempotencyKey`,

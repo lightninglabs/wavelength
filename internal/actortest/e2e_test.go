@@ -12,7 +12,7 @@ import (
 
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/db/actordelivery"
 	adsqlc "github.com/lightninglabs/wavelength/db/actordelivery/sqlc"

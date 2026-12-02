@@ -25,7 +25,7 @@ primitives for durable transport (conn).
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (`conn` uses Promise/Future for response
+- **Depends on**: `stateactor/actor` (`conn` uses Promise/Future for response
   correlation).
 - **Depended on by**: generated `*_mailboxrpc.pb.go` stubs across the repo
   (e.g. `arkrpc`, `oor`, `round`, `swaprpc`, `waverpc`) depend on

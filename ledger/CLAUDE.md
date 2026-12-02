@@ -142,7 +142,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/ledger.<
 
 ## Relationships
 
-- **Depends on**: `baselib/actor` (durable actor framework, TLV codec,
+- **Depends on**: `stateactor/actor` (durable actor framework, TLV codec,
   service keys), `lnd/clock` (injectable time source).
 - **Depended on by**: `db` (provides `LedgerStoreDB`,
   `UTXOAuditStoreDB`), `waved` (wires actor; exposes

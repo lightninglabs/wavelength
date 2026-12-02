@@ -114,7 +114,7 @@ shared outgoing-message publisher.
 ## Plan of Work
 
 
-First add `baselib/protofsm/inline_machine.go` and its tests. Reuse the existing
+First add `stateactor/protofsm/inline_machine.go` and its tests. Reuse the existing
 `StateMachine.applyEvents` transition engine. Do not change the threaded runner,
 its `driverFuture`, receive-turn marker handling, or Tell-only outbox delivery.
 The new runner must execute the full internal event chain in the caller's
@@ -156,8 +156,8 @@ fresh identical RPC responses: body equality is not an operation identity.
 Run commands from the repository root, except where an explicit package is
 shown. Start with:
 
-    go test github.com/lightninglabs/wavelength/baselib/protofsm
-    go test -race github.com/lightninglabs/wavelength/baselib/protofsm
+    go test github.com/lightninglabs/stateactor/protofsm
+    go test -race github.com/lightninglabs/stateactor/protofsm
     go test ./serverconn ./vtxo ./round ./waved
 
 Before each logical commit run the applicable focused tests, `make fmt-changed`,
@@ -199,8 +199,8 @@ from a timeout. Keep unresolved input/signature ownership recoverable.
 
 Initial focused runner prototype:
 
-    go test github.com/lightninglabs/wavelength/baselib/protofsm -run TestInline
-    ok github.com/lightninglabs/wavelength/baselib/protofsm
+    go test github.com/lightninglabs/stateactor/protofsm -run TestInline
+    ok github.com/lightninglabs/stateactor/protofsm
 
 ## Interfaces and Dependencies
 

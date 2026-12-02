@@ -11,7 +11,7 @@ import (
 
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/lib/recovery"
 	"github.com/lightninglabs/wavelength/vtxo"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
@@ -600,7 +600,6 @@ func TestRegistryInheritedPolicyReachesStartRequest(t *testing.T) {
 			},
 		)
 
-		//nolint:contextcheck // test child owns its own lifecycle
 		return newTestUnrollChild(t, target, behavior), nil
 	}
 

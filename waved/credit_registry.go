@@ -3,7 +3,7 @@ package waved
 import (
 	"context"
 
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/credit"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/timeout"
@@ -56,7 +56,6 @@ func (s *Server) initCreditRegistry(ctx context.Context) error {
 	// The registry actor is daemon-owned: its construction-time restore
 	// and durable mailbox lifetime belong to the actor system, not the
 	// boot ctx threaded into this init, so it must not inherit that ctx.
-	//nolint:contextcheck
 	registry, err := credit.NewRegistry(credit.RegistryConfig{
 		Log:           fn.Some(s.subLogger(creditSubsystem)),
 		Server:        s.cfg.Swap.CreditServer,

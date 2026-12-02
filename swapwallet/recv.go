@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
-	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/stateactor/actor"
 	"github.com/lightninglabs/wavelength/credit"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/rpc/swapclientrpc"

@@ -9,8 +9,8 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/lightninglabs/stateactor/protofsm"
 	"github.com/lightninglabs/wavelength/arkrpc"
-	"github.com/lightninglabs/wavelength/baselib/protofsm"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/round"
@@ -231,7 +231,7 @@ var MessageSpec = struct {
 }{}
 
 // VTXOStateTransition is a type alias for the verbose protofsm.StateTransition
-// type used throughout the VTXO FSM. The baselib protofsm uses 3 type
+// type used throughout the VTXO FSM. The stateactor protofsm uses 3 type
 // parameters: InternalEvent, OutboxEvent, and Env. In our case:
 //   - InternalEvent = VTXOEvent (events that drive the FSM).
 //   - OutboxEvent = VTXOOutMsg (outbox messages emitted by transitions).
