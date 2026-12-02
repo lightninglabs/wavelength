@@ -61,15 +61,21 @@ type AssetBoarding struct {
 	// AssetDigest scopes the deposit's OP_TRUE asset script key.
 	AssetDigest [32]byte
 
-	// AssetProof is the deposit's confirmed proof file.
+	// AssetProof is the deposit's confirmed proof file for single-leaf
+	// deposits. Multi-leaf deposits populate AssetLeaves.
 	AssetProof []byte
 
 	// CommitmentLeafHash is the asset commitment leaf the deposit output
 	// branches with its boarding policy.
 	CommitmentLeafHash [32]byte
 
-	// AssetWitness is the OP_TRUE witness that spends the deposited asset.
+	// AssetWitness is the OP_TRUE witness for single-leaf deposits.
+	// Multi-leaf deposits populate AssetLeaves.
 	AssetWitness [][]byte
+
+	// AssetLeaves carries every issuance leaf committed in the deposit
+	// output, each with its confirmed proof file and witness stack.
+	AssetLeaves []types.BoardingAssetLeaf
 }
 
 // NewAssetBoardingIntent builds the boarding intent of an asset deposit. It
@@ -116,6 +122,17 @@ func NewAssetBoardingIntent(deposit *AssetBoarding,
 		return BoardingIntent{}, err
 	}
 
+	leaves := cloneBoardingAssetLeaves(deposit.AssetLeaves)
+	if len(leaves) == 0 &&
+		(len(deposit.AssetProof) != 0 ||
+			len(deposit.AssetWitness) != 0) {
+
+		leaves = []types.BoardingAssetLeaf{{
+			Proof:   bytes.Clone(deposit.AssetProof),
+			Witness: cloneAssetWitness(deposit.AssetWitness),
+		}}
+	}
+
 	outpoint := deposit.Outpoint
 	request := types.BoardingRequest{
 		Outpoint:       &outpoint,
@@ -123,11 +140,15 @@ func NewAssetBoardingIntent(deposit *AssetBoarding,
 		AssetRef:       deposit.AssetRef,
 		AssetAmount:    deposit.AssetAmount,
 		AssetDigest:    bytes.Clone(deposit.AssetDigest[:]),
-		AssetProof:     bytes.Clone(deposit.AssetProof),
 		AssetCommitmentLeafHash: bytes.Clone(
 			deposit.CommitmentLeafHash[:],
 		),
-		AssetWitness: cloneAssetWitness(deposit.AssetWitness),
+	}
+	if len(leaves) == 1 {
+		request.AssetProof = bytes.Clone(leaves[0].Proof)
+		request.AssetWitness = cloneAssetWitness(leaves[0].Witness)
+	} else if len(leaves) > 1 {
+		request.AssetLeaves = leaves
 	}
 	if err := request.ValidateAssetFields(); err != nil {
 		return BoardingIntent{}, err
