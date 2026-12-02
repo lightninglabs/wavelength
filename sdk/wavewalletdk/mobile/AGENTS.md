@@ -49,21 +49,15 @@ application-facing wallet API.
   and returns `Results` / `Destination`. Every result must be inspected even
   on nil error. It uses the daemon lifecycle context, like singular `Exit`;
   unknown outcomes require reconciliation rather than replay or unroll.
-- Asset verbs (`assets.go`: `NewAssetFundingAddress`, `ListOwnedAssets`,
-  `NewAssetAddress`, `ListAssetAddresses`, `ListAssetReceives`,
-  `SyncAssetReceives`, `EstimateAssetSend`, `SendAsset`, `ListAssetSends`,
-  `DepositAsset`, `ListAssetDeposits`, `BoardAssetDeposit`) — the asset
-  wallet, its Taproot Asset addresses, its sends to addresses and the
-  deposits of the daemon's asset backend.
-  `mobileConfig.AssetsEnabled` (`assets_enabled`) turns it on,
-  `asset_group_keys` lists trusted groups, and `asset_courier_addr` with
-  `asset_courier_endpoints` names the proof courier of the addresses. Reads
-  use `readContext`; the verbs that fetch or verify proofs or publish use the
-  two-minute `assetWriteTimeout`. `SyncAssetReceives` returns only an error:
-  an app calls it when it returns to the foreground, since no mailbox
-  connection survives a suspension. `EstimateAssetSend` and `SendAsset` fund
-  a transaction, so they use `assetWriteTimeout` too. The WebAssembly host
-  maps none of the address or send verbs.
+- Asset verbs (`assets.go`: `NewAssetBoardingAddress`,
+  `ListAssetBoardingAddresses`, `SyncAssetDeposits`, `ListAssetDeposits`,
+  `BoardAssetDeposit`, `ClaimAssetDeposit`) — direct Taproot Assets V2
+  boarding addresses, deposit synchronization, round boarding, and unilateral
+  claims to external V2 addresses. `mobileConfig.AssetsEnabled`
+  (`assets_enabled`) turns it on, `asset_group_keys` lists trusted groups, and
+  `asset_courier_addr` with `asset_courier_endpoints` names the proof courier
+  for direct boarding addresses. Reads use `readContext`; `SyncAssetDeposits`,
+  `BoardAssetDeposit`, and `ClaimAssetDeposit` use `assetWriteTimeout`.
 - Scalar conveniences (`ConfirmedBalanceSat`, `PendingInboundSat`,
   `WalletReady`, `IsRunning`) — avoid a JSON round trip for hot-path reads;
   `IsRunning` never blocks on an RPC.

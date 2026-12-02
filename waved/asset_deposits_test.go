@@ -3,7 +3,7 @@ package waved
 import (
 	"context"
 	"errors"
-	"fmt"
+	"net/url"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -13,7 +13,6 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
-	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/types"
@@ -26,12 +25,25 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// fakeDepositBackend serves one wallet anchor, the transfer that funds the
-// deposit output, and the chain tip.
+const (
+	testExternalV2Dest = "taprt1qexternalv2claimdestination"
+	testBoardingAddr   = "taprt1qdirectboardingv2address"
+)
+
+// fakeDepositBackend serves wallet UTXOs, transfers, addresses, and chain tip
+// for deposit service unit tests.
 type fakeDepositBackend struct {
 	utxos     map[string]*tapsdk.ManagedUtxo
 	transfers []*tapsdk.AssetTransfer
+	receives  []*tapsdk.AddressEvent
 	height    uint32
+
+	// decoded maps encoded Taproot Assets V2 addresses to decoded structs.
+	decoded map[string]*tapsdk.Address
+
+	// createdAddr overrides the address returned by NewAddr.
+	createdAddr *tapsdk.Address
+	newAddrReqs []*tapsdk.NewAddressRequest
 
 	// proof replaces the proof file ExportProof returns.
 	proof []byte
@@ -43,6 +55,38 @@ type fakeDepositBackend struct {
 
 func (f *fakeDepositBackend) GetInfo(context.Context) (*tapsdk.Info, error) {
 	return &tapsdk.Info{BlockHeight: f.height}, nil
+}
+
+func (f *fakeDepositBackend) NewAddr(_ context.Context,
+	req *tapsdk.NewAddressRequest) (*tapsdk.Address, error) {
+
+	f.newAddrReqs = append(f.newAddrReqs, req)
+	if f.createdAddr != nil {
+		return f.createdAddr, nil
+	}
+
+	return &tapsdk.Address{
+		Encoded:          testBoardingAddr,
+		AssetRef:         req.AssetRef,
+		ProofCourierAddr: req.ProofCourierAddr,
+		AddressVersion:   tapsdk.AddressVersionV2,
+	}, nil
+}
+
+func (f *fakeDepositBackend) DecodeAddr(_ context.Context, encoded string) (
+	*tapsdk.Address, error) {
+
+	if addr, ok := f.decoded[encoded]; ok {
+		return addr, nil
+	}
+
+	return nil, errors.New("unknown address")
+}
+
+func (f *fakeDepositBackend) AddrReceives(context.Context,
+	*tapsdk.AddressReceivesQuery) ([]*tapsdk.AddressEvent, error) {
+
+	return f.receives, nil
 }
 
 func (f *fakeDepositBackend) ListUtxos(context.Context,
@@ -74,33 +118,22 @@ func (f *fakeDepositBackend) ExportProof(_ context.Context, ref tapsdk.AssetRef,
 	return &tapsdk.ProofFile{RawProofFile: outpoint.Txid[:]}, nil
 }
 
-// fakeOnboarder records onboarding requests and returns a fixed result.
-type fakeOnboarder struct {
-	requests []*tapassets.OnboardingRequest
-	result   *tapassets.OnboardingResult
-	err      error
-}
-
-func (f *fakeOnboarder) Onboard(_ context.Context,
-	req *tapassets.OnboardingRequest) (*tapassets.OnboardingResult, error) {
-
-	f.requests = append(f.requests, req)
-	if f.err != nil {
-		return nil, f.err
-	}
-
-	return f.result, nil
-}
-
 // depositFixture wires a deposit service to fakes and a real store.
 type depositFixture struct {
-	service   *assetDepositService
-	backend   *fakeDepositBackend
-	onboarder *fakeOnboarder
-	terms     *types.OperatorTerms
-	roundFee  btcutil.Amount
-	assetRef  string
-	output    wire.OutPoint
+	service     *assetDepositService
+	store       *db.AssetDepositStore
+	journal     tapassets.Store
+	backend     *fakeDepositBackend
+	terms       *types.OperatorTerms
+	roundFee    btcutil.Amount
+	assetRef    string
+	output      wire.OutPoint
+	ownerKey    keychain.KeyDescriptor
+	operatorKey *btcec.PublicKey
+	template    []byte
+	pkScript    []byte
+	leafHash    chainhash.Hash
+	scriptKey   tapsdk.PubKey
 
 	// boardings records the deposits handed to the round actor, and
 	// boardErr is returned for each.
@@ -114,21 +147,29 @@ func newDepositFixture(t *testing.T) *depositFixture {
 	issuance := tapsdk.AssetID{0x11}
 	ref := tapsdk.AssetRefFromAssetID(issuance)
 	_, operatorKey := btcec.PrivKeyFromBytes([]byte{0x05})
-	_, ownerKey := btcec.PrivKeyFromBytes([]byte{0x06})
-	scriptKey, err := tapsdk.ParsePubKey(ownerKey.SerializeCompressed())
+	_, ownerPub := btcec.PrivKeyFromBytes([]byte{0x06})
+	scriptKey, err := tapsdk.ParsePubKey(ownerPub.SerializeCompressed())
 	require.NoError(t, err)
 
 	output := wire.OutPoint{Hash: chainhash.Hash{0x22}, Index: 0}
 	leafHash := chainhash.Hash{0x44}
 	template, err := arkscript.EncodeStandardVTXOTemplate(
-		ownerKey, operatorKey, 144,
+		ownerPub, operatorKey, 144,
 	)
 	require.NoError(t, err)
 	pkScript, _, _, err := arkscript.ComposedBoardingScript(
 		template, leafHash,
 	)
 	require.NoError(t, err)
+
 	backend := &fakeDepositBackend{
+		decoded: map[string]*tapsdk.Address{
+			testExternalV2Dest: {
+				Encoded:        testExternalV2Dest,
+				AssetRef:       ref,
+				AddressVersion: tapsdk.AddressVersionV2,
+			},
+		},
 		utxos: map[string]*tapsdk.ManagedUtxo{
 			"anchor": {
 				OutPoint: tapsdk.Outpoint{
@@ -157,42 +198,34 @@ func newDepositFixture(t *testing.T) *depositFixture {
 			}},
 		}},
 	}
-	onboarder := &fakeOnboarder{
-		result: &tapassets.OnboardingResult{
-			Outpoint:       output,
-			ValueSat:       10_000,
-			ActualFeeSat:   250,
-			PkScript:       pkScript,
-			PolicyTemplate: template,
-			OwnerKey: keychain.KeyDescriptor{
-				KeyLocator: keychain.KeyLocator{
-					Family: 42, Index: 3,
-				},
-				PubKey: ownerKey,
-			},
-			Digest: tapsdk.Hash{
-				0x33,
-			},
-			ScriptKey:        scriptKey,
-			TaprootAssetRoot: leafHash,
-			OPTrueWitness: [][]byte{
-				{
-					0x51,
-				},
-			},
-		},
-	}
 
 	sqlDB := db.NewTestDB(t)
-	store := db.NewAssetDepositStore(
-		db.NewStore(
-			sqlDB.DB, sqlDB.Queries, sqlDB.Backend(),
-			btclog.Disabled,
-		),
+	baseStore := db.NewStore(
+		sqlDB.DB, sqlDB.Queries, sqlDB.Backend(), btclog.Disabled,
 	)
+	store := db.NewAssetDepositStore(baseStore)
+	journal := &assetJournal{store: db.NewAssetEngineStore(baseStore)}
+	courierURL, err := url.Parse(testCourierAddr)
+	require.NoError(t, err)
+
+	ownerDesc := keychain.KeyDescriptor{
+		KeyLocator: keychain.KeyLocator{
+			Family: 42,
+			Index:  3,
+		},
+		PubKey: ownerPub,
+	}
+
 	fixture := &depositFixture{
-		backend:   backend,
-		onboarder: onboarder,
+		store:       store,
+		journal:     journal,
+		backend:     backend,
+		ownerKey:    ownerDesc,
+		operatorKey: operatorKey,
+		template:    template,
+		pkScript:    pkScript,
+		leafHash:    leafHash,
+		scriptKey:   scriptKey,
 		terms: &types.OperatorTerms{
 			PubKey:            operatorKey,
 			BoardingExitDelay: 144,
@@ -206,11 +239,20 @@ func newDepositFixture(t *testing.T) *depositFixture {
 		output:   output,
 	}
 	fixture.service = newAssetDepositService(&assetDepositConfig{
-		log:       btclog.Disabled,
-		store:     store,
-		claims:    store,
-		backend:   backend,
-		onboarder: onboarder,
+		log:              btclog.Disabled,
+		store:            store,
+		claims:           store,
+		backend:          backend,
+		journal:          journal,
+		addressesEnabled: true,
+		courierAddr: func() (*url.URL, error) {
+			return courierURL, nil
+		},
+		deriveOwnerKey: func(context.Context) (*keychain.KeyDescriptor,
+			error) {
+
+			return &ownerDesc, nil
+		},
 		terms: func() *types.OperatorTerms {
 			return fixture.terms
 		},
@@ -232,266 +274,96 @@ func newDepositFixture(t *testing.T) *depositFixture {
 	return fixture
 }
 
-// request returns a valid deposit request for the fixture asset.
-func (f *depositFixture) request(id string) *waverpc.DepositAssetRequest {
-	return &waverpc.DepositAssetRequest{
-		RequestId:   id,
-		AssetRef:    f.assetRef,
-		AssetAmount: 600,
-		MaxFeeSat:   5_000,
+// seedPublishedDeposit inserts a published deposit row directly into the store
+// for confirmation, boarding, and claim lifecycle tests.
+func (f *depositFixture) seedPublishedDeposit(t *testing.T, requestID string,
+	assetAmount uint64, valueSat int64,
+	leaves ...db.AssetDepositLeaf) *db.AssetDeposit {
+
+	t.Helper()
+	ctx := t.Context()
+
+	if len(leaves) == 0 {
+		leaves = []db.AssetDepositLeaf{{
+			IssuanceID: [32]byte{
+				0x11,
+			},
+			Amount:    assetAmount,
+			ScriptKey: f.scriptKey[:],
+			OPTrueWitness: [][]byte{
+				{
+					0x51,
+				},
+			},
+		}}
 	}
-}
-
-// TestAssetDepositFunding checks that a deposit funds once from the stored
-// request, and that a retry under its request ID resumes it.
-func TestAssetDepositFunding(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	f := newDepositFixture(t)
-
-	deposit, err := f.service.Deposit(ctx, f.request("alice-1"))
+	_, err := f.store.CreateAssetDeposit(ctx, &db.AssetDepositRequest{
+		RequestID:       requestID,
+		AssetRef:        f.assetRef,
+		AssetAmount:     assetAmount,
+		CarrierValueSat: uint64(valueSat),
+		OperatorKey:     f.operatorKey,
+		ExitDelay:       144,
+		FundingProofs:   [][]byte{[]byte("seed-proof")},
+	})
 	require.NoError(t, err)
-	require.Equal(t, db.AssetDepositPublished, deposit.Status)
-	require.Equal(t, f.output, deposit.Output.Outpoint)
 
-	require.Len(t, f.onboarder.requests, 1)
-	onboarded := f.onboarder.requests[0]
-	require.Equal(t, "alice-1", onboarded.RequestID)
-	require.EqualValues(t, 600, onboarded.AssetAmount)
-	require.EqualValues(t, 2*1_000+2*300, onboarded.CarrierValueSat)
-	require.Len(t, onboarded.ProofFiles, 1)
-	require.True(t, onboarded.OperatorKey.IsEqual(f.terms.PubKey))
-	require.EqualValues(t, 144, onboarded.ExitDelay)
-	require.EqualValues(
-		t, defaultAssetDepositTargetConf, onboarded.TargetConf,
-	)
-
-	// A published deposit is not funded again, even once the fee quote
-	// moves, and a different deposit cannot reuse its ID.
-	f.roundFee = 900
-	_, err = f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
-	require.Len(t, f.onboarder.requests, 1)
-
-	changed := f.request("alice-1")
-	changed.AssetAmount = 700
-	_, err = f.service.Deposit(ctx, changed)
-	require.Equal(t, codes.AlreadyExists, status.Code(err))
-}
-
-// TestAssetDepositUnsupportedBackend checks that a backend that tap-sdk does
-// not report as signing its own anchor inputs fails the deposit as a
-// precondition.
-func TestAssetDepositUnsupportedBackend(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	f := newDepositFixture(t)
-
-	f.onboarder.err = fmt.Errorf("build: %w",
-		&customanchor.UnsupportedCapabilityError{
-			Capability: customanchor.CapabilityBackendAnchorSigning,
+	err = f.store.MarkAssetDepositPublished(ctx, requestID,
+		&db.AssetDepositOutput{
+			Outpoint:         f.output,
+			ValueSat:         valueSat,
+			PkScript:         f.pkScript,
+			PolicyTemplate:   f.template,
+			OwnerKey:         f.ownerKey,
+			Digest:           [32]byte{0x33},
+			ScriptKey:        leaves[0].ScriptKey,
+			TaprootAssetRoot: f.leafHash,
+			OPTrueWitness:    leaves[0].OPTrueWitness,
+			Leaves:           leaves,
 		})
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-
-	deposits, err := f.service.List(ctx)
 	require.NoError(t, err)
-	require.Len(t, deposits, 1)
-	require.Equal(t, db.AssetDepositFunding, deposits[0].Status)
+
+	dep, err := f.store.GetAssetDeposit(ctx, requestID)
+	require.NoError(t, err)
+
+	return dep
 }
 
-// TestAssetDepositUnadmittedAsset checks that a deposit of an asset the
-// operator does not admit into rounds is refused before it is recorded.
-func TestAssetDepositUnadmittedAsset(t *testing.T) {
+// TestBoardingAmounts checks both two-output boarding (with BTC change) and
+// single-output direct boarding (e.g., 1,000-sat V2 deposit whose carrier
+// absorbs the round fee down to the 330-sat asset carrier floor).
+func TestBoardingAmounts(t *testing.T) {
 	t.Parallel()
 
-	ctx := t.Context()
-	f := newDepositFixture(t)
-	f.terms.AssetRefs = nil
-
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-	require.ErrorContains(t, err, "does not admit asset")
-	require.Empty(t, f.onboarder.requests)
-
-	deposits, err := f.service.List(ctx)
-	require.NoError(t, err)
-	require.Empty(t, deposits)
-}
-
-// TestAssetDepositRetry checks that a failed attempt stays funding with its
-// error, and that a retry replays the stored proofs even once the asset backend
-// no longer lists the anchor.
-func TestAssetDepositRetry(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	f := newDepositFixture(t)
-
-	f.onboarder.err = errors.Join(
-		errors.New("publish outcome unknown"),
-		tapassets.ErrReconciliationRequired,
-	)
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.Equal(t, codes.Unavailable, status.Code(err))
-
-	deposits, err := f.service.List(ctx)
-	require.NoError(t, err)
-	require.Len(t, deposits, 1)
-	require.Equal(t, db.AssetDepositFunding, deposits[0].Status)
-	require.Contains(t, deposits[0].LastError, "publish outcome unknown")
-
-	f.onboarder.err = nil
-	f.backend.utxos = nil
-	f.roundFee = 900
-	deposit, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
-	require.Equal(t, db.AssetDepositPublished, deposit.Status)
-	require.Empty(t, deposit.LastError)
-	require.Len(t, f.onboarder.requests, 2)
-	require.Equal(
-		t, f.onboarder.requests[0].ProofFiles,
-		f.onboarder.requests[1].ProofFiles,
-	)
-	require.Equal(
-		t, f.onboarder.requests[0].CarrierValueSat,
-		f.onboarder.requests[1].CarrierValueSat,
-	)
-}
-
-// TestAssetDepositFeePolicy checks that an explicit fee rate funds without a
-// confirmation target, so a retry that drops the ignored target matches.
-func TestAssetDepositFeePolicy(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	f := newDepositFixture(t)
-
-	req := f.request("alice-1")
-	req.SatPerVbyte = 2
-	req.TargetConf = 6
-	_, err := f.service.Deposit(ctx, req)
-	require.NoError(t, err)
-	require.Len(t, f.onboarder.requests, 1)
-	require.EqualValues(t, 2, f.onboarder.requests[0].FeeRateSatPerVByte)
-	require.Zero(t, f.onboarder.requests[0].TargetConf)
-
-	req.TargetConf = 0
-	_, err = f.service.Deposit(ctx, req)
-	require.NoError(t, err)
-	require.Len(t, f.onboarder.requests, 1)
-}
-
-// TestAssetDepositRefusals checks the requests a deposit refuses before
-// selecting any asset.
-func TestAssetDepositRefusals(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	f := newDepositFixture(t)
-
-	noFee := f.request("a")
-	noFee.MaxFeeSat = 0
-	_, err := f.service.Deposit(ctx, noFee)
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
-
-	badRef := f.request("a")
-	badRef.AssetRef = "not-an-asset"
-	_, err = f.service.Deposit(ctx, badRef)
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
-
-	tooMuch := f.request("a")
-	tooMuch.AssetAmount = 5_000
-	_, err = f.service.Deposit(ctx, tooMuch)
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
-
-	f.service.quoteBoardingFee = func(context.Context, btcutil.Amount) (
-		btcutil.Amount, error) {
-
-		return 0, errors.New("operator unreachable")
-	}
-	_, err = f.service.Deposit(ctx, f.request("a"))
-	require.Equal(t, codes.Unavailable, status.Code(err))
-
-	f.terms = nil
-	_, err = f.service.Deposit(ctx, f.request("a"))
-	require.Equal(t, codes.Unavailable, status.Code(err))
-
-	require.Empty(t, f.onboarder.requests)
-	deposits, err := f.service.List(ctx)
-	require.NoError(t, err)
-	require.Empty(t, deposits)
-}
-
-// TestDepositValue checks that a deposit covers two minimum VTXOs plus twice
-// the round fee, within the operator's boarding and fee minimums.
-func TestDepositValue(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		terms    types.OperatorTerms
-		roundFee btcutil.Amount
-		want     btcutil.Amount
-	}{{
-		name: "quoted fee",
-		terms: types.OperatorTerms{
-			MinVTXOAmount: 1_000,
-		},
-		roundFee: 300,
-		want:     2_600,
-	}, {
-		name: "fee below operator minimum",
-		terms: types.OperatorTerms{
-			MinVTXOAmount:  1_000,
-			MinOperatorFee: 500,
-		},
-		roundFee: 100,
-		want:     3_000,
-	}, {
-		name: "dust above VTXO minimum",
-		terms: types.OperatorTerms{
-			DustLimit: 330,
-		},
-		want: 660,
-	}, {
-		name: "330-sat asset carrier floor with 1000-sat BTC minimum",
-		terms: types.OperatorTerms{
-			DustLimit:         1_000,
-			MinVTXOAmount:     1_000,
-			AssetCarrierFloor: 330,
-		},
-		roundFee: 300,
-		want:     1_930,
-	}, {
-		name: "boarding minimum",
-		terms: types.OperatorTerms{
-			MinVTXOAmount:     1_000,
-			MinBoardingAmount: 10_000,
-		},
-		roundFee: 300,
-		want:     10_000,
-	}}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := depositValue(&test.terms, test.roundFee)
-			require.Equal(t, test.want, got)
-		})
-	}
-
-	// boardingAmounts gives the asset VTXO the asset carrier floor (330
-	// sat) while the BTC change VTXO receives the rest after the round fee.
-	assetSat, changeSat := boardingAmounts(&types.OperatorTerms{
+	terms := &types.OperatorTerms{
 		DustLimit:         1_000,
 		MinVTXOAmount:     1_000,
 		AssetCarrierFloor: 330,
-	}, 2_000, 300)
+	}
+
+	// Plenty of BTC: 330-sat asset VTXO + 1,370-sat BTC change VTXO.
+	assetSat, changeSat, ok := boardingAmounts(terms, 2_000, 300)
+	require.True(t, ok)
 	require.EqualValues(t, 330, assetSat)
 	require.EqualValues(t, 1_370, changeSat)
+
+	// Stock tapd 1,000-sat V2 deposit with 300-sat round fee: single
+	// 700-sat asset VTXO (IsChange=true), zero BTC change VTXO!
+	assetSat, changeSat, ok = boardingAmounts(terms, 1_000, 300)
+	require.True(t, ok)
+	require.EqualValues(t, 700, assetSat)
+	require.Zero(t, changeSat)
+
+	// Exact boundary: 1,000-sat deposit with 670-sat round fee leaves
+	// 330 sats == AssetCarrierFloor.
+	assetSat, changeSat, ok = boardingAmounts(terms, 1_000, 670)
+	require.True(t, ok)
+	require.EqualValues(t, 330, assetSat)
+	require.Zero(t, changeSat)
+
+	// Below carrier floor after fee: refused!
+	_, _, ok = boardingAmounts(terms, 1_000, 671)
+	require.False(t, ok)
 }
 
 // TestAssetDepositConfirmation checks that a published deposit stores its
@@ -503,8 +375,7 @@ func TestAssetDepositConfirmation(t *testing.T) {
 	f := newDepositFixture(t)
 	f.terms.MinConfirmations = 3
 
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
 
 	f.backend.height = 209
 	f.service.confirmPublished(ctx)
@@ -539,9 +410,8 @@ func TestAssetDepositConfirmation(t *testing.T) {
 	require.Equal(t, "round-1", rpc.RoundId)
 }
 
-// TestAssetDepositBoard checks that a confirmed deposit is handed to the round
-// actor with an asset VTXO at the minimum VTXO amount and a BTC VTXO for the
-// rest of its value after the quoted round fee.
+// TestAssetDepositBoard checks both two-output boarding (surplus BTC change)
+// and single-output direct boarding (1,000-sat deposit -> 1 asset VTXO).
 func TestAssetDepositBoard(t *testing.T) {
 	t.Parallel()
 
@@ -551,8 +421,7 @@ func TestAssetDepositBoard(t *testing.T) {
 	_, err := f.service.Board(ctx, "alice-1")
 	require.Equal(t, codes.NotFound, status.Code(err))
 
-	_, err = f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
 	_, err = f.service.Board(ctx, "alice-1")
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
@@ -578,13 +447,51 @@ func TestAssetDepositBoard(t *testing.T) {
 	_, err = f.service.Board(ctx, "alice-1")
 	require.Equal(t, codes.AlreadyExists, status.Code(err))
 
-	// A round fee that leaves less than a minimum VTXO is refused before
-	// the round actor sees the deposit.
+	// A round fee that leaves less than the asset carrier floor is refused
+	// before the round actor sees the deposit.
 	f.boardErr = nil
-	f.roundFee = 8_500
+	f.roundFee = 9_500
 	_, err = f.service.Board(ctx, "alice-1")
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	require.Len(t, f.boardings, 2)
+
+	// Single-output direct boarding: 1,000-sat deposit with 330-sat
+	// carrier floor and 200-sat round fee boards as 1 asset VTXO (800 sat,
+	// ChangeAmount == 0).
+	f.terms.AssetCarrierFloor = 330
+	f.roundFee = 200
+	f.output = wire.OutPoint{Hash: chainhash.Hash{0x23}, Index: 0}
+	sigNone := make([]byte, 65)
+	sigNone[64] = 0x02 // SIGHASH_NONE
+	directLeaf := db.AssetDepositLeaf{
+		IssuanceID: [32]byte{
+			0x11,
+		},
+		Amount:    600,
+		ScriptKey: f.scriptKey[:],
+		OPTrueWitness: [][]byte{
+			sigNone,
+		},
+		ProofFile: []byte("direct-proof"),
+	}
+	f.seedPublishedDeposit(
+		t, directAssetDepositPrefix+f.output.String(), 600, 1_000,
+		directLeaf,
+	)
+	require.NoError(
+		t,
+		f.store.MarkAssetDepositConfirmedLeaves(
+			ctx, directAssetDepositPrefix+f.output.String(),
+			[]db.AssetDepositLeaf{directLeaf}, 220,
+		),
+	)
+	_, err = f.service.Board(
+		ctx, directAssetDepositPrefix+f.output.String(),
+	)
+	require.NoError(t, err)
+	require.Len(t, f.boardings, 3)
+	require.EqualValues(t, 800, f.boardings[2].AssetVTXOAmount)
+	require.Zero(t, f.boardings[2].ChangeAmount)
 }
 
 // fakeAssetClaimer returns a fixed claim and records the last request.
@@ -620,9 +527,9 @@ func (f *fakeAssetClaimer) Claim(_ context.Context,
 }
 
 // TestAssetDepositClaim checks that a confirmed deposit is claimed only once
-// its exit leaf opens, that the claim is recorded before the asset backend
-// learns of it and handed to txconfirm again after a restart, and that a
-// claim is final only at the finality depth.
+// its exit leaf opens, requires a valid external V2 destination address, is
+// recorded before the asset backend learns of it, is handed to txconfirm again
+// after a restart, and is final only at the finality depth.
 func TestAssetDepositClaim(t *testing.T) {
 	t.Parallel()
 
@@ -659,12 +566,15 @@ func TestAssetDepositClaim(t *testing.T) {
 		require.NotNil(t, claim)
 	}
 
-	_, err := f.service.Claim(ctx, "alice-1")
+	// Missing destination_address is rejected.
+	_, err := f.service.Claim(ctx, "alice-1", "")
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.NotFound, status.Code(err))
 
-	_, err = f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
-	_, err = f.service.Claim(ctx, "alice-1")
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{1}
@@ -672,15 +582,19 @@ func TestAssetDepositClaim(t *testing.T) {
 	f.backend.height = 210
 	f.service.confirmPublished(ctx)
 
+	// Invalid destination address is rejected.
+	_, err = f.service.Claim(ctx, "alice-1", "invalid-addr")
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
 	// The exit leaf opens 144 blocks after the deposit confirmed.
 	f.backend.height = 210 + 142
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	// A deposit a round holds is not claimed.
 	f.backend.height = 210 + 143
 	reserveErr = round.ErrBoardingInFlight
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	require.Zero(t, claimer.calls)
 	claim, err := f.service.ClaimOf(ctx, "alice-1")
@@ -688,7 +602,7 @@ func TestAssetDepositClaim(t *testing.T) {
 	require.Nil(t, claim)
 
 	reserveErr = nil
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.NoError(t, err)
 	require.Equal(t, 1, claimer.calls)
 	require.Equal(t, 1, broadcasts)
@@ -697,6 +611,7 @@ func TestAssetDepositClaim(t *testing.T) {
 	request := claimer.request
 	require.Equal(t, "deposit/alice-1", request.RequestID)
 	require.Equal(t, f.output, request.Outpoint)
+	require.Equal(t, testExternalV2Dest, request.DestinationAddress)
 	require.Len(t, request.Inputs, 1)
 	require.EqualValues(t, 600, request.Inputs[0].Amount)
 	require.EqualValues(t, 144, request.ExitSpend.RequiredSequence)
@@ -715,13 +630,14 @@ func TestAssetDepositClaim(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	// A tracked claim is not handed to txconfirm again, but after a
-	// restart it is, from the claim journal.
+	// restart it is, from the claim journal with its persisted destination.
 	f.service.confirmClaims(ctx)
 	require.Equal(t, 1, broadcasts)
 	f.service.trackedClaims = make(map[chainhash.Hash]struct{})
 	f.service.confirmClaims(ctx)
 	require.Equal(t, 2, broadcasts)
 	require.Equal(t, 2, claimer.calls)
+	require.Equal(t, testExternalV2Dest, claimer.request.DestinationAddress)
 
 	// A confirmed claim stays pending until it is buried at the finality
 	// depth, and is handed to txconfirm again after a restart so a reorg
@@ -746,7 +662,7 @@ func TestAssetDepositClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, db.AssetDepositClaimed, claim.Status)
 
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.NoError(t, err)
 	require.Equal(t, 3, claimer.calls)
 	require.Equal(t, 3, broadcasts)
@@ -779,8 +695,7 @@ func TestAssetDepositClaimCurrentProof(t *testing.T) {
 		return nil
 	}
 
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
 	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{1}
 	f.backend.transfers[0].AnchorTxBlockHeight = 210
 	f.backend.height = 210
@@ -790,7 +705,7 @@ func TestAssetDepositClaimCurrentProof(t *testing.T) {
 	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{}
 	f.backend.transfers[0].AnchorTxBlockHeight = 0
 	f.backend.height = 210 + 143
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	require.ErrorContains(t, err, "not confirmed on the best chain")
 	require.Zero(t, claimer.prepares)
@@ -800,13 +715,13 @@ func TestAssetDepositClaimCurrentProof(t *testing.T) {
 	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{3}
 	f.backend.transfers[0].AnchorTxBlockHeight = 213
 	f.backend.proof = []byte("proof at 213")
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	require.ErrorContains(t, err, "can be claimed from height 357")
 	require.Zero(t, claimer.prepares)
 
 	f.backend.height = 213 + 143
-	claimed, err := f.service.Claim(ctx, "alice-1")
+	claimed, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.NoError(t, err)
 	require.EqualValues(t, 213, claimed.ConfirmedHeight)
 	require.Equal(
@@ -860,14 +775,13 @@ func TestAssetDepositClaimFinalOnBestChain(t *testing.T) {
 		return hash, nil
 	}
 
-	_, err := f.service.Deposit(ctx, f.request("alice-1"))
-	require.NoError(t, err)
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
 	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{1}
 	f.backend.transfers[0].AnchorTxBlockHeight = 210
 	f.backend.height = 210
 	f.service.confirmPublished(ctx)
 	f.backend.height = 210 + 143
-	_, err = f.service.Claim(ctx, "alice-1")
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
 	require.NoError(t, err)
 	require.Equal(t, 1, broadcasts)
 
@@ -912,8 +826,8 @@ func TestAssetDepositClaimFinalOnBestChain(t *testing.T) {
 	require.Equal(t, db.AssetDepositClaimed, claim.Status)
 }
 
-// TestAssetDepositMultiIssuanceLifecycle walks a grouped-asset deposit funded
-// across three issuances through funding, confirmation, boarding, and claiming.
+// TestAssetDepositMultiIssuanceLifecycle walks a grouped-asset deposit holding
+// three issuances through confirmation, boarding, and external V2 claiming.
 func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 	t.Parallel()
 
@@ -926,6 +840,11 @@ func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 	groupRef := tapsdk.AssetRefFromGroupKey(groupKey)
 	f.assetRef = groupRef.String()
 	f.terms.AssetRefs = []string{f.assetRef}
+	f.backend.decoded[testExternalV2Dest] = &tapsdk.Address{
+		Encoded:        testExternalV2Dest,
+		AssetRef:       groupRef,
+		AddressVersion: tapsdk.AddressVersionV2,
+	}
 
 	issuances := []tapsdk.AssetID{{0x21}, {0x22}, {0x23}}
 	amounts := []uint64{1_500, 1_200, 1_300}
@@ -934,48 +853,6 @@ func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 		_, k := btcec.PrivKeyFromBytes([]byte{byte(0x31 + i)})
 		scriptKeys[i], err = tapsdk.ParsePubKey(k.SerializeCompressed())
 		require.NoError(t, err)
-	}
-
-	f.backend.utxos = map[string]*tapsdk.ManagedUtxo{
-		"anchor-1": {
-			OutPoint: tapsdk.Outpoint{
-				Txid: tapsdk.Hash{
-					1,
-				},
-				Index: 0,
-			},
-			Assets: []*tapsdk.AssetRecord{
-				{
-					AssetRef: groupRef,
-					Genesis: tapsdk.IssuanceGenesis{
-						IssuanceID: issuances[0],
-					},
-					Amount: amounts[0],
-				},
-				{
-					AssetRef: groupRef,
-					Genesis: tapsdk.IssuanceGenesis{
-						IssuanceID: issuances[1],
-					},
-					Amount: amounts[1],
-				},
-			},
-		},
-		"anchor-2": {
-			OutPoint: tapsdk.Outpoint{
-				Txid: tapsdk.Hash{
-					2,
-				},
-				Index: 0,
-			},
-			Assets: []*tapsdk.AssetRecord{{
-				AssetRef: groupRef,
-				Genesis: tapsdk.IssuanceGenesis{
-					IssuanceID: issuances[2],
-				},
-				Amount: amounts[2],
-			}},
-		},
 	}
 
 	f.backend.proofsByIssuance = map[tapsdk.AssetID][]byte{
@@ -1016,64 +893,81 @@ func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 		},
 	}}
 
-	leaves := make([]tapassets.OnboardingLeaf, 3)
+	sigNone := make([]byte, 65)
+	sigNone[64] = 0x02 // SIGHASH_NONE
+	leaves := make([]db.AssetDepositLeaf, 3)
 	for i := range 3 {
-		leaves[i] = tapassets.OnboardingLeaf{
+		leaves[i] = db.AssetDepositLeaf{
 			IssuanceID: issuances[i],
 			Amount:     amounts[i],
-			ScriptKey:  scriptKeys[i],
+			ScriptKey:  scriptKeys[i][:],
 			OPTrueWitness: [][]byte{
-				{
-					0x51,
-				},
-				{
-					0xc0,
-					byte(i + 1),
-				},
+				sigNone,
 			},
 		}
 	}
-	f.onboarder.result.ScriptKey = leaves[0].ScriptKey
-	f.onboarder.result.OPTrueWitness = leaves[0].OPTrueWitness
-	f.onboarder.result.Leaves = leaves
-
-	req := &waverpc.DepositAssetRequest{
-		RequestId:   "multi-1",
-		AssetRef:    f.assetRef,
-		AssetAmount: 4_000,
-		MaxFeeSat:   5_000,
-	}
-	published, err := f.service.Deposit(ctx, req)
-	require.NoError(t, err)
+	published := f.seedPublishedDeposit(
+		t, "multi-1", 4_000, 10_000, leaves...,
+	)
 	require.Equal(t, db.AssetDepositPublished, published.Status)
 	require.Len(t, published.EffectiveLeaves(), 3)
-	require.Len(t, f.onboarder.requests[0].ProofFiles, 3)
 
 	// Confirm the multi-issuance deposit and verify every leaf's proof is
 	// matched and persisted.
-	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{9}
-	f.backend.transfers[0].AnchorTxBlockHeight = 300
-	f.backend.height = 300
-	f.service.confirmPublished(ctx)
-
-	deposits, err := f.service.List(ctx)
-	require.NoError(t, err)
-	require.Len(t, deposits, 1)
-	require.Equal(t, db.AssetDepositConfirmed, deposits[0].Status)
-	gotLeaves := deposits[0].EffectiveLeaves()
-	require.Len(t, gotLeaves, 3)
-	for i := range 3 {
-		require.Equal(
-			t, [32]byte(issuances[i]), gotLeaves[i].IssuanceID,
-		)
-		require.Equal(t, amounts[i], gotLeaves[i].Amount)
-		require.Equal(
-			t, f.backend.proofsByIssuance[issuances[i]],
-			gotLeaves[i].ProofFile,
-		)
+	f.backend.utxos = map[string]*tapsdk.ManagedUtxo{
+		f.output.String(): {
+			OutPoint: tapsdk.Outpoint{
+				Txid:  tapsdk.Hash(f.output.Hash),
+				Index: f.output.Index,
+			},
+			AmtSat: 10_000,
+			Assets: []*tapsdk.AssetRecord{
+				{
+					AssetRef: groupRef,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: issuances[0],
+					},
+					ScriptKey: tapsdk.ScriptKey{
+						PubKey: scriptKeys[0],
+					},
+					Amount: amounts[0],
+				},
+				{
+					AssetRef: groupRef,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: issuances[1],
+					},
+					ScriptKey: tapsdk.ScriptKey{
+						PubKey: scriptKeys[1],
+					},
+					Amount: amounts[1],
+				},
+				{
+					AssetRef: groupRef,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: issuances[2],
+					},
+					ScriptKey: tapsdk.ScriptKey{
+						PubKey: scriptKeys[2],
+					},
+					Amount: amounts[2],
+				},
+			},
+		},
 	}
+	confirmedLeaves := make([]db.AssetDepositLeaf, 3)
+	for i := range 3 {
+		confirmedLeaves[i] = leaves[i]
+		confirmedLeaves[i].ProofFile =
+			f.backend.proofsByIssuance[issuances[i]]
+	}
+	require.NoError(
+		t, f.store.MarkAssetDepositConfirmedLeaves(
+			ctx, "multi-1", confirmedLeaves, 300,
+		),
+	)
 
-	// Boarding passes all 3 issuance leaves on the boarding request.
+	// Boarding passes all 3 issuance leaves with SIGHASH_NONE witnesses.
 	_, err = f.service.Board(ctx, "multi-1")
 	require.NoError(t, err)
 	require.Len(t, f.boardings, 1)
@@ -1093,8 +987,8 @@ func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 		)
 	}
 
-	// Unilateral claim spends all 3 issuance leaves from the deposit
-	// output.
+	// Unilateral claim spends all 3 direct-boarding issuance leaves via
+	// the backend signer directly to testExternalV2Dest.
 	claimTx := wire.NewMsgTx(3)
 	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
 	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
@@ -1109,18 +1003,17 @@ func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
 		return nil
 	}
 	f.backend.height = 300 + 143
-	_, err = f.service.Claim(ctx, "multi-1")
+	_, err = f.service.Claim(ctx, "multi-1", testExternalV2Dest)
 	require.NoError(t, err)
+	require.Equal(t, testExternalV2Dest, claimer.request.DestinationAddress)
 	require.Len(t, claimer.request.Inputs, 3)
 	for i := range 3 {
 		require.Equal(t, amounts[i], claimer.request.Inputs[i].Amount)
+		require.True(t, claimer.request.Inputs[i].UseBackendSigner)
+		require.Empty(t, claimer.request.Inputs[i].OPTrueWitness)
 		require.Equal(
 			t, f.backend.proofsByIssuance[issuances[i]],
 			claimer.request.Inputs[i].ProofFile,
-		)
-		require.Equal(
-			t, leaves[i].OPTrueWitness,
-			claimer.request.Inputs[i].OPTrueWitness,
 		)
 	}
 }

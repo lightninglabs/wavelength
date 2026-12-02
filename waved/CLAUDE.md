@@ -189,57 +189,29 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   The engine then holds one mailbox stream open per stored address and works
   on the receives an earlier run left unfinished.
 - `assetSendConfig` (`asset_receive_native.go`) hands the engine its
-  `embedded.SendConfig`: the courier dialer of the receive configuration, and
-  `anchorWallet` (`asset_sends.go`), which pays for the anchor transaction of
-  a send from the daemon wallet through `depositFunder`. The engine hands the
-  wallet the outputs of the anchor transaction only, so the outputs-only
-  funding of deposits applies, under `anchorInputLockID` for
-  `anchorInputLeaseExpiry`. When the wallet's confirmed Taproot and P2WPKH
-  coins, each counted at its value less the fee for spending it, cannot fund
-  those outputs and the fee of one more Taproot input and a change output,
-  `FundAnchor` fails with an `anchorFundsError`. Its shortfall, at least 330
-  sats, funds the send in one payment. On regtest and simnet, whose chain backend often has no fee
-  estimate, the anchor wallet falls back to 2 sat/vB; elsewhere a send fails
-  without an estimate. The js/wasm build returns no send configuration, and
-  `Server.assetSender` stays nil there.
+  `embedded.SendConfig` with only the proof courier dialer (no host anchor
+  wallet). Unilateral claims targeting an external Taproot Assets V2 address
+  deliver proofs through the address's courier without making `waved` a plain
+  L1 Taproot Asset wallet. The js/wasm build returns nil.
 - `assetKeyRing.ECDH` and `SignMessageSchnorr` decrypt a mailbox message and
-  answer a mailbox challenge with the script key of an address. An lnd
-  wallet uses lnd's signer (`DeriveSharedKey`, and `SignMessage` for a
+  answer a mailbox challenge with the script key of a direct boarding address.
+  An lnd wallet uses lnd's signer (`DeriveSharedKey`, and `SignMessage` for a
   Schnorr signature with no tag), and a wallet holding the seed its key ring.
-- `NewAssetAddress` returns one address per asset and proof courier. It
-  reuses a stored address of the asset that names no amount and the
-  configured courier, and creates one only when none exists, under
-  `RPCServer.assetAddressMu`. The engine holds a mailbox stream open for
-  every stored address, so the daemon must not create an address per
-  request. The call fails with `FailedPrecondition` without
-  `assets.courier.addr`, and the four address calls fail with `Unimplemented`
-  where the engine has no receive configuration.
-- `ListAssetReceives` lists per anchor output and asset ID, never per engine
-  event. An event is one announcement of a transfer: anyone who knows an
-  address can announce an output, so one output can have several events, and
-  more than one can be confirmed. `receivedOutputs` folds the events of an
-  output and address into the state of the one that got furthest, and the
-  amounts come from the wallet's asset records at the output, spent ones
-  included, as do the name, the decimal display and the block time of a
-  confirmed entry. The engine's events carry no asset, no amount and no
-  failure text.
-- `SyncAssetReceives` runs one mailbox pass (`embedded.Client.SyncReceives`)
-  and maps a failed pass to `Unavailable`.
-- `SendAsset` pays a Taproot Asset address through the engine's `SendAsset`,
-  which `anchorWallet` funds. The engine records each send under the label
-  `asset-send/<fingerprint>/<request_id>` before it broadcasts, where the
-  fingerprint hashes the address and amount, and returns a recorded send
-  even when its broadcast fails. Under `RPCServer.assetSendMu`, a retry of a
-  request ID finds the first send by that label, and another address or
-  amount under the same ID fails with `AlreadyExists`. `ListAssetSends`
-  reads the sends from the engine's transfers with that label; the units
-  sent are those of the outputs whose script key the wallet does not hold,
-  which is why a send or estimate to an address of the wallet itself is
-  refused. `EstimateAssetSend` runs the engine's `EstimateSend`. When the
-  anchor wallet fails with an `anchorFundsError`, it reports the shortfall
-  with a new daemon wallet address (`NewWalletAddress`), which is why the
-  call is granted as a write. All three calls return `Unimplemented` where
-  the engine has no send configuration.
+- `NewAssetBoardingAddress` returns a composed Taproot Assets V2 address
+  (`InternalKey = ARKNUMSKey`, `TapscriptSibling = TapBranch(collab, exit)`)
+  for an operator-admitted asset, reusing a stored address for the same
+  `(asset, operator key, exit delay, courier)` under `assetDepositService.mu`
+  so the engine holds one mailbox stream per asset. `ListAssetBoardingAddresses`
+  returns all stored direct boarding addresses oldest first.
+- `SyncAssetDeposits` runs one mailbox pass (`embedded.Client.SyncReceives`),
+  ingests confirmed receives on direct boarding addresses (`ingestDirectDeposits`),
+  verifies complete anchor inventory (`DeriveConfirmedAnchorInventory`) and
+  composed boarding script (`arkscript.ComposedBoardingScript`), pre-signs
+  1-input `SIGHASH_NONE` asset witnesses (`SignSingleInputSigHashNone`), and
+  promotes deposits to `confirmed` once they reach the operator's
+  `MinConfirmations` depth. The background deposit watcher polls the same
+  ingest pass periodically. Deposits stay out of the Bitcoin boarding tables,
+  so Bitcoin boarding and boarding sweeps never select them.
 - The engine's `Logger.Errorf` covers every failure the engine retries, a
   dropped mailbox stream included, so `assetEngineLogger` writes it at Info.
 - The engine follows a confirmed receive through re-orgs. When the
@@ -247,61 +219,28 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   units leave the wallet. When the anchor transaction confirms again, the
   engine writes the new block into the proof and the units return. The
   engine stops following a receive once the chain source reports its
-  confirmation final. It rewrites only the block of the received output's
-  own transaction: if a re-org also removes the block of an earlier transfer
-  in the proof file, the receive stays detected with nothing owned.
-- `DepositAsset` needs an asset backend; without one the RPC returns
-  `FailedPrecondition`. It also refuses, before recording anything, an
-  asset the operator does not list in `GetInfo`'s `assets`
-  (`types.OperatorTerms.AssetRefs`), since no round would admit it. The engine signs its anchor inputs with keys of the
-  daemon's seed, and its deposit journal lives in the database, since a
-  browser has no files. A backend that tap-sdk does not
-  report as signing them fails the deposit with `FailedPrecondition` before
-  anything is sealed, and the wallet's leased coins are released. The daemon
-  wallet pays and signs the deposit's Bitcoin through `depositFunder`, over the
-  same adapter that funds CPFP children: `FundTemplate` funds an outputs-only
-  template without signing it, and leases its inputs all or none, and
-  `SignInputs` signs and finalizes only the inputs whose derivation info it
-  can derive. Nested SegWit coins are leased under `depositExclusionLockID`
-  while it funds, since their scriptSig would change the txid the engine
-  seals. A
-  confirmation target resolves through the chain backend's sat/kWU estimate
-  where it has one (`EstimateFeePerKW`), since `EstimateFee` truncates to
-  whole sat/vB. The deposit output's value is not a caller parameter:
-  `depositValue` sizes it to two minimum VTXOs plus twice the operator's
-  boarding fee quote, so it boards as an asset VTXO and a BTC VTXO that keeps
-  the rest. A deposit's request, including that value and its selected funding
-  proofs, is stored before it is funded, and a retry under the same request ID
-  replays that stored request, because the onboarding journal is bound to its
-  digest. Funding is serialized, since two deposits must not select the same
-  asset outputs. A failed attempt stays `funding` with its error; a published one
-  is polled until its transfer has the operator's `MinConfirmations` (at least
-  one) by the engine's chain tip, then stores the exported proof. The operator rejects
-  a shallower boarding input, and the depth bounds the reorgs that could replace
-  the block the proof commits to. Deposits stay out of the boarding tables, so
-  Bitcoin boarding and boarding sweeps never select them.
+  confirmation final.
 - `BoardAssetDeposit` hands a confirmed deposit to the round actor as a
   `round.RegisterAssetBoardingRequest`; the actor joins a round of the deposit's
-  own in the same turn, and the Ask outlives a cancelled caller. The asset VTXO
-  gets the operator's minimum VTXO amount and the BTC VTXO targets the deposit
-  value minus that amount and the quoted round fee; a value that leaves less
-  than a minimum VTXO is refused before the round sees it. A deposit that a
-  round checkpointed with, or that a tracked round holds, is refused with
-  `AlreadyExists`. Another round's join in flight, or a round state the actor
-  cannot read, returns `Unavailable`. Board takes no lock; the round actor's
-  turn is where a second board of one deposit is refused.
-- `ClaimAssetDeposit` returns a confirmed deposit that no round holds to the
-  asset wallet of the asset backend, once the boarding exit delay has passed
-  since its proof's height. The claim reads the proof and its height from
-  the backend again, since a reorganization deeper than the boarding depth
-  moves the deposit to another block after its row is written.
-  `tapassets.Claimer` spends the deposit through the
-  owner's composed exit leaf into keys the backend derives, at the
-  deposit's full value, so the claim pays no fee;
-  txconfirm relays it with a CPFP child from the daemon wallet. The claim
-  journal pins the backend's keys and the signed transaction, so a retry or
-  a restart rebuilds the same claim. The journal lives in the database
-  (`assetJournal`), beside the deposit journal.
+  own in the same turn, and the Ask outlives a cancelled caller. When the
+  deposit's value after the round fee leaves at least `MinVTXOAmountFloor()`
+  above `EffectiveAssetCarrierFloor()`, it requests a fixed asset VTXO at the
+  carrier floor plus a BTC change VTXO for the surplus; otherwise (such as a
+  standard 1,000-sat V2 transfer), it requests a single asset VTXO marked
+  `IsChange=true` whose carrier absorbs the round fee down to the asset carrier
+  floor. A deposit that a round checkpointed with, or that a tracked round
+  holds, is refused with `AlreadyExists`. Another round's join in flight, or a
+  round state the actor cannot read, returns `Unavailable`.
+- `ClaimAssetDeposit` spends a confirmed deposit that no round holds through
+  the owner's composed exit leaf once the boarding exit delay has passed,
+  directly to the required external Taproot Assets V2 `destination_address`
+  with automatic courier proof delivery. Direct V2 deposits use the embedded
+  backend signer (`UseBackendSigner`) for their V2 script keys; legacy OP_TRUE
+  deposits supply their OP_TRUE witness stack. `tapassets.Claimer` builds a
+  zero-fee v3 claim tx with a P2A anchor, and txconfirm relays it with a CPFP
+  child from the daemon wallet. The claim journal (`assetJournal`) pins the
+  destination address and signed transaction so retries and restarts resume
+  the same claim.
 - A claim is reserved and recorded before the asset backend learns of it. The
   round actor reserves the deposit (`round.ReserveAssetDepositClaimRequest`),
   refusing while a round holds it and refusing to board it afterwards, and
@@ -309,20 +248,17 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   which covers a restart. txconfirm keeps no state across restarts, so the
   deposit watcher hands every pending claim to it again, and marks a claim
   `claimed` only once the backend's transfer for it is
-  `chainsource.DefaultFinalityDepth` blocks deep, the depth at which
-  txconfirm stops following it through reorgs. That block must also be
-  the best chain's block at its height: the engine still
-  reports a block that left the chain while the daemon was down, until the
-  claim is mined again.
+  `chainsource.DefaultFinalityDepth` blocks deep on the best chain.
 - One `tapassets.Claimer` (`Server.assetClaimer`) claims both deposits
-  (`deposit/` journal keys) and asset VTXOs (`vtxo/`). `initEmbeddedAssets`
-  creates it with the engine. The unroll registry hands a matured asset VTXO to
-  `assetVTXOClaimer`, which takes the proof path and OP_TRUE witness of each
-  issuance the VTXO holds from its sealed package, reads the block of every
+  (`deposit/` journal keys) and asset VTXOs (`vtxo/`). `Unroll` requires a
+  valid external Taproot Assets V2 `asset_destination_address` for asset VTXOs
+  and persists it in `assetJournal` (`vtxo-claim-dest/<outpoint>`). The unroll
+  registry hands a matured asset VTXO to `assetVTXOClaimer`, which loads that
+  destination address, takes the proof path and OP_TRUE witness of each
+  issuance from the VTXO's sealed package, reads the block of every
   transaction on those paths through one-shot chainsource confirmations with
-  `IncludeBlock` (bounded by `assetVTXOClaimChainTimeout`), and supplies the
-  confirmed proof files with the claim, since the backend never saw the
-  tree's history.
+  `IncludeBlock` (bounded by `assetVTXOClaimChainTimeout`), and claims
+  directly to the external V2 address with automatic courier proof delivery.
 - The embedded engine verifies each proof file a claim supplies back to its
   issuance before it records the claim, and a grouped asset verifies only
   for a trusted group. `groupTrustingClaimer` therefore trusts the group of

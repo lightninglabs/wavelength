@@ -32,10 +32,12 @@ const (
 
 // assetVTXOClaimer claims the asset VTXOs whose exit leaf has matured for the
 // unroll subsystem. It proves the asset from the VTXO's sealed package, with
-// the blocks that confirmed its tree path.
+// the blocks that confirmed its tree path, and claims directly to the external
+// Taproot Assets V2 address recorded when Unroll was initiated.
 type assetVTXOClaimer struct {
 	claimer     assetClaimer
 	chainSource chainSourceRef
+	destStore   tapassets.Store
 }
 
 // ClaimAssetVTXO spends an asset VTXO through its owner's exit leaf into the
@@ -127,15 +129,30 @@ func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
 		return nil, err
 	}
 
+	var destAddr string
+	if c.destStore != nil {
+		raw, err := c.destStore.Load(
+			ctx, vtxoClaimDestPrefix+desc.Outpoint.String(),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("load asset VTXO %v "+
+				"destination address: %w", desc.Outpoint, err)
+		}
+		destAddr = string(raw)
+	}
+
 	return &tapassets.ClaimRequest{
 		RequestID: assetVTXOClaimJournalPrefix +
 			desc.Outpoint.String(),
-		Outpoint:  desc.Outpoint,
-		Output:    wire.NewTxOut(int64(desc.Amount), desc.PkScript),
-		ExitSpend: exitSpend,
-		OwnerKey:  desc.ClientKey,
-		AssetRef:  tapsdk.AssetRef(desc.TaprootAssetRef),
-		Inputs:    inputs,
+		Outpoint: desc.Outpoint,
+		Output: wire.NewTxOut(
+			int64(desc.Amount), desc.PkScript,
+		),
+		ExitSpend:          exitSpend,
+		OwnerKey:           desc.ClientKey,
+		AssetRef:           tapsdk.AssetRef(desc.TaprootAssetRef),
+		DestinationAddress: destAddr,
+		Inputs:             inputs,
 	}, nil
 }
 
@@ -261,5 +278,6 @@ func (s *Server) unrollAssetClaimer(
 	return &assetVTXOClaimer{
 		claimer:     s.assetClaimer,
 		chainSource: chainSource,
+		destStore:   s.assetJournal,
 	}
 }

@@ -183,87 +183,48 @@ service DaemonService {
     // the round FSM, which emits a JoinRoundRequest to the server.
     rpc Board (BoardRequest) returns (BoardResponse);
 
-    // DepositAsset funds a boarding output holding a Taproot Asset from the
-    // asset wallet of the asset backend and tracks it until its proof
-    // confirms. Retrying with the same request_id resumes the same
-    // deposit. Requires an asset backend.
-    rpc DepositAsset (DepositAssetRequest) returns (AssetDeposit);
+    // NewAssetBoardingAddress returns a Taproot Assets V2 address whose
+    // anchor output embeds the Ark boarding policy beside the asset
+    // commitment. Any Taproot Assets wallet paying this address creates a
+    // direct boarding output in one L1 transaction. The first call for an
+    // asset creates the address for the current operator terms and proof
+    // courier, and later calls return the same one. Requires an asset
+    // backend and a configured proof courier.
+    rpc NewAssetBoardingAddress (NewAssetBoardingAddressRequest)
+        returns (AssetBoardingAddress);
+
+    // ListAssetBoardingAddresses returns the daemon's direct Taproot Asset
+    // boarding addresses, oldest first.
+    rpc ListAssetBoardingAddresses (ListAssetBoardingAddressesRequest)
+        returns (ListAssetBoardingAddressesResponse);
+
+    // SyncAssetDeposits reads the proof courier mailbox of every direct
+    // Taproot Asset boarding address once, verifies newly confirmed anchor
+    // outputs, pre-signs their single-input SIGHASH_NONE asset witnesses,
+    // and records them as asset deposits ready to board once they reach
+    // the operator's boarding confirmation depth.
+    rpc SyncAssetDeposits (SyncAssetDepositsRequest)
+        returns (SyncAssetDepositsResponse);
 
     // ListAssetDeposits returns the asset deposits of this daemon.
     rpc ListAssetDeposits (ListAssetDepositsRequest)
         returns (ListAssetDepositsResponse);
 
     // BoardAssetDeposit joins the next round with a confirmed asset
-    // deposit. The round creates an asset VTXO with the deposited units and
-    // a BTC VTXO with the deposit's remaining satoshis after the round fee.
+    // deposit. When the deposit covers only the asset VTXO carrier and
+    // round fee (such as a standard 1,000-sat V2 transfer), the round
+    // creates a single asset VTXO whose carrier absorbs the round fee down
+    // to the operator's asset carrier floor; surplus satoshis above the
+    // minimum BTC VTXO floor become a BTC change VTXO.
     rpc BoardAssetDeposit (BoardAssetDepositRequest) returns (AssetDeposit);
 
     // ClaimAssetDeposit spends a confirmed asset deposit that no round
     // holds through the owner's exit path, once the exit delay has passed,
-    // and returns the asset to the asset wallet of the asset backend. The
-    // claim pays its fee with a CPFP child from the daemon wallet. Retrying
-    // resumes the same claim. Requires an asset backend.
+    // directly to an external Taproot Assets V2 destination address with
+    // automatic courier proof delivery. The claim pays its fee with a CPFP
+    // child from the daemon wallet. Retrying resumes the same claim.
+    // Requires an asset backend.
     rpc ClaimAssetDeposit (ClaimAssetDepositRequest) returns (AssetDeposit);
-
-    // ListOwnedAssets returns the Taproot Assets the daemon's asset wallet
-    // holds on chain. Assets held in VTXOs are reported by GetBalance.
-    rpc ListOwnedAssets (ListOwnedAssetsRequest)
-        returns (ListOwnedAssetsResponse);
-
-    // NewAssetFundingAddress returns a new address of the daemon's backing
-    // wallet. Bitcoin sent to it pays for asset deposits: the value of the
-    // deposit output and the miner fee. Requires an asset backend.
-    rpc NewAssetFundingAddress (NewAssetFundingAddressRequest)
-        returns (AssetFundingAddress);
-
-    // NewAssetAddress returns the Taproot Asset address at which the
-    // daemon's asset wallet receives an asset. The first call for an asset
-    // creates the address, and later calls return the same one. The address
-    // names no amount: a sender pays it any number of times and chooses each
-    // amount. The daemon detects a payment through the mailbox of the
-    // address's proof courier. Requires an asset backend and a configured
-    // proof courier.
-    rpc NewAssetAddress (NewAssetAddressRequest) returns (AssetAddress);
-
-    // ListAssetAddresses returns the Taproot Asset addresses of the daemon's
-    // asset wallet, oldest first.
-    rpc ListAssetAddresses (ListAssetAddressesRequest)
-        returns (ListAssetAddressesResponse);
-
-    // ListAssetReceives returns the transfers sent to the Taproot Asset
-    // addresses of the daemon's asset wallet, oldest first.
-    rpc ListAssetReceives (ListAssetReceivesRequest)
-        returns (ListAssetReceivesResponse);
-
-    // SyncAssetReceives reads the proof courier mailbox of every Taproot
-    // Asset address once and works once on every unfinished receive. The
-    // daemon also receives on its own while it runs. A transfer whose block
-    // or proofs are not available yet is left to a later call without an
-    // error.
-    rpc SyncAssetReceives (SyncAssetReceivesRequest)
-        returns (SyncAssetReceivesResponse);
-
-    // EstimateAssetSend reports what SendAsset costs the daemon wallet for
-    // the same address, amount and fee rate, and sends nothing. The daemon
-    // wallet pays the miner fee of the anchor transaction and the satoshis
-    // of the recipient's anchor output. When it holds too little, the
-    // estimate reports the shortfall and an address of the daemon wallet to
-    // fund. Requires an asset backend that pays addresses.
-    rpc EstimateAssetSend (EstimateAssetSendRequest)
-        returns (AssetSendEstimate);
-
-    // SendAsset pays a Taproot Asset address from the daemon's asset wallet,
-    // with units of every issuance of the asset. The daemon wallet pays for
-    // the anchor transaction, and the daemon hands the proofs to the
-    // address's proof courier once it confirms. A retry with the same
-    // request_id returns the send of the first call instead of paying again.
-    // An address of the daemon's own asset wallet is refused. Requires an
-    // asset backend that pays addresses.
-    rpc SendAsset (SendAssetRequest) returns (AssetSend);
-
-    // ListAssetSends returns the sends of the daemon's asset wallet, oldest
-    // first.
-    rpc ListAssetSends (ListAssetSendsRequest) returns (ListAssetSendsResponse);
 
     // JoinNextRound asks the client round FSM to commit any currently
     // queued round intents and emit a JoinRoundRequest to the operator.
@@ -2013,28 +1974,43 @@ message BoardResponse {
     uint32 vtxo_count = 2;
 }
 
-message DepositAssetRequest {
-    // request_id identifies the deposit. A retry with the same ID and
-    // parameters resumes it; other parameters under the same ID fail.
-    string request_id = 1;
+message NewAssetBoardingAddressRequest {
+    // asset_ref is the asset to board: the asset ID, or the group key of a
+    // grouped asset admitted by the operator.
+    string asset_ref = 1;
+}
 
-    // asset_ref is the asset ID, or the group key of a grouped asset.
+// AssetBoardingAddress is a composed Taproot Assets V2 address whose anchor
+// output directly enters the Ark boarding policy.
+message AssetBoardingAddress {
+    // address is the encoded Taproot Assets V2 address a sender pays.
+    string address = 1;
+
+    // asset_ref is the asset the address boards: the group key of a grouped
+    // asset, else the asset ID.
     string asset_ref = 2;
 
-    // asset_amount is the number of asset units to deposit. They come
-    // from one issuance, and any surplus returns to the asset wallet as
-    // change.
-    uint64 asset_amount = 3;
+    // proof_courier_addr is the proof courier in whose mailbox a sender
+    // announces a transfer to the address.
+    string proof_courier_addr = 3;
 
-    // sat_per_vbyte is the funding fee rate. Zero uses target_conf.
-    uint64 sat_per_vbyte = 4;
+    // exit_delay is the CSV relative timelock (in blocks) embedded in the
+    // address's unilateral exit tapscript leaf.
+    uint32 exit_delay = 4;
+}
 
-    // target_conf is the confirmation target used when sat_per_vbyte is
-    // zero. Zero means 6.
-    uint32 target_conf = 5;
+message ListAssetBoardingAddressesRequest {
+}
 
-    // max_fee_sat bounds the funding fee and is required.
-    uint64 max_fee_sat = 6;
+message ListAssetBoardingAddressesResponse {
+    repeated AssetBoardingAddress addresses = 1;
+}
+
+message SyncAssetDepositsRequest {
+}
+
+message SyncAssetDepositsResponse {
+    repeated AssetDeposit deposits = 1;
 }
 
 message ListAssetDepositsRequest {
@@ -2048,6 +2024,10 @@ message BoardAssetDepositRequest {
 message ClaimAssetDepositRequest {
     // request_id names a confirmed deposit.
     string request_id = 1;
+
+    // destination_address is the external Taproot Assets V2 address that
+    // receives the claimed asset. Required when claiming a deposit.
+    string destination_address = 2;
 }
 
 message ListAssetDepositsResponse {
@@ -2058,17 +2038,18 @@ message ListAssetDepositsResponse {
 enum AssetDepositStatus {
     ASSET_DEPOSIT_STATUS_UNSPECIFIED = 0;
 
-    // ASSET_DEPOSIT_STATUS_FUNDING means the asset backend has not
-    // published the deposit yet. error holds the reason of a failed attempt.
+    // ASSET_DEPOSIT_STATUS_FUNDING is a legacy funding state retained for
+    // stored rows.
     ASSET_DEPOSIT_STATUS_FUNDING = 1;
 
     // ASSET_DEPOSIT_STATUS_PUBLISHED means the deposit transaction is
-    // published and has fewer confirmations than the operator requires of a
-    // boarding input.
+    // confirmed on chain with fewer confirmations than the operator
+    // requires of a boarding input.
     ASSET_DEPOSIT_STATUS_PUBLISHED = 2;
 
     // ASSET_DEPOSIT_STATUS_CONFIRMED means the deposit transaction has the
-    // confirmations the operator requires of a boarding input.
+    // confirmations the operator requires of a boarding input and is ready
+    // to board into a round.
     ASSET_DEPOSIT_STATUS_CONFIRMED = 3;
 }
 
@@ -2081,13 +2062,11 @@ message AssetDeposit {
     // outpoint is the deposit output, empty while funding.
     string outpoint = 5;
 
-    // value_sat is the Bitcoin value of the deposit output. The daemon
-    // sizes it from the operator's terms and boarding fee quote: it pays
-    // the round fee and the asset VTXO's satoshis, and the rest becomes a
-    // BTC VTXO when the deposit boards.
+    // value_sat is the Bitcoin value of the deposit output.
     int64 value_sat = 6;
 
-    // fee_sat is the funding fee of the deposit transaction.
+    // fee_sat is the funding fee of the deposit transaction, zero for
+    // direct deposits funded by an external sender.
     uint64 fee_sat = 7;
 
     // confirmed_height is the height of the confirmed proof, zero before.
@@ -2100,245 +2079,13 @@ message AssetDeposit {
     // checkpoints with it or after that round fails.
     string round_id = 10;
 
-    // claim_txid is the transaction that claims the deposit back to the
-    // asset wallet, empty unless a claim was signed.
+    // claim_txid is the transaction that claims the deposit to an external
+    // Taproot Assets V2 address, empty unless a claim was signed.
     string claim_txid = 11;
 
     // claimed is true once the asset backend records the claim six blocks
     // deep.
     bool claimed = 12;
-}
-
-message NewAssetFundingAddressRequest {
-}
-
-message AssetFundingAddress {
-    // address is a Bitcoin address of the daemon's backing wallet.
-    string address = 1;
-}
-
-message ListOwnedAssetsRequest {
-}
-
-message ListOwnedAssetsResponse {
-    repeated OwnedAsset assets = 1;
-}
-
-// OwnedAsset is one asset output the daemon's asset wallet holds on chain.
-message OwnedAsset {
-    // asset_ref is the group key of a grouped asset, else the asset ID.
-    string asset_ref = 1;
-
-    // asset_id is the ID of the issuance the units belong to.
-    string asset_id = 2;
-
-    // amount is the number of asset units in the output.
-    uint64 amount = 3;
-
-    // outpoint is the anchor output that carries the asset.
-    string outpoint = 4;
-
-    // script_key is the compressed key the asset is locked to.
-    bytes script_key = 5;
-
-    // anchor_value_sat is the Bitcoin value of the anchor output.
-    int64 anchor_value_sat = 6;
-
-    // name is the name the issuance of asset_id gave the asset.
-    string name = 7;
-
-    // decimal_display is the number of decimal places a wallet shows for
-    // the amount, as the issuance of asset_id declares it.
-    uint32 decimal_display = 8;
-}
-
-message NewAssetAddressRequest {
-    // asset_ref is the asset to receive: the asset ID, or the group key of
-    // a grouped asset. Naming a group accepts the proofs of that group.
-    string asset_ref = 1;
-}
-
-// AssetAddress is a Taproot Asset address of the daemon's asset wallet.
-message AssetAddress {
-    // address is the encoded Taproot Asset address a sender pays.
-    string address = 1;
-
-    // asset_ref is the asset the address receives: the group key of a
-    // grouped asset, else the asset ID.
-    string asset_ref = 2;
-
-    // proof_courier_addr is the proof courier in whose mailbox a sender
-    // announces a transfer to the address.
-    string proof_courier_addr = 3;
-}
-
-message ListAssetAddressesRequest {
-}
-
-message ListAssetAddressesResponse {
-    repeated AssetAddress addresses = 1;
-}
-
-message ListAssetReceivesRequest {
-}
-
-message ListAssetReceivesResponse {
-    repeated AssetReceive receives = 1;
-}
-
-// AssetReceiveStatus is the lifecycle stage of a transfer to an address.
-enum AssetReceiveStatus {
-    ASSET_RECEIVE_STATUS_UNSPECIFIED = 0;
-
-    // ASSET_RECEIVE_STATUS_DETECTED means a sender announced the transfer.
-    // The wallet does not hold its assets yet.
-    ASSET_RECEIVE_STATUS_DETECTED = 1;
-
-    // ASSET_RECEIVE_STATUS_CONFIRMED means the proofs of the transfer
-    // verified and the wallet took its assets.
-    ASSET_RECEIVE_STATUS_CONFIRMED = 2;
-
-    // ASSET_RECEIVE_STATUS_FAILED means the wallet took no asset from the
-    // announced transfer.
-    ASSET_RECEIVE_STATUS_FAILED = 3;
-}
-
-// AssetReceive is what one anchor output paid to an address. A confirmed
-// output has one entry for each asset ID it carries. An output that is
-// detected or failed has one entry without an asset ID or an amount.
-message AssetReceive {
-    // outpoint is the anchor output that carries the transfer.
-    string outpoint = 1;
-
-    // address is the encoded Taproot Asset address the transfer pays.
-    string address = 2;
-
-    AssetReceiveStatus status = 3;
-
-    // asset_ref is the asset of the address: the group key of a grouped
-    // asset, else the asset ID.
-    string asset_ref = 4;
-
-    // asset_id is the ID of the issuance the received units belong to,
-    // empty unless the receive is confirmed.
-    string asset_id = 5;
-
-    // amount is the number of received units of asset_id, zero unless the
-    // receive is confirmed. It still counts units the wallet has spent
-    // since.
-    uint64 amount = 6;
-
-    // confirmation_height is the height of the block that confirms the
-    // anchor output, as the sender announced it until the receive is
-    // confirmed.
-    uint32 confirmation_height = 7;
-
-    // name is the name the issuance of asset_id gave the asset, empty
-    // unless the receive is confirmed.
-    string name = 8;
-
-    // decimal_display is the number of decimal places a wallet shows for
-    // the amount, as the issuance of asset_id declares it. It is zero
-    // unless the receive is confirmed.
-    uint32 decimal_display = 9;
-
-    // block_timestamp is the time of the block that confirms the anchor
-    // output, in Unix seconds, zero unless the receive is confirmed.
-    int64 block_timestamp = 10;
-}
-
-message SyncAssetReceivesRequest {
-}
-
-message SyncAssetReceivesResponse {
-}
-
-message EstimateAssetSendRequest {
-    // address is the version 2 Taproot Asset address to pay.
-    string address = 1;
-
-    // amount is the number of asset units to send. An address that names
-    // an amount takes zero or that amount.
-    uint64 amount = 2;
-
-    // sat_per_vbyte is the fee rate of the anchor transaction. Zero uses
-    // the chain backend's estimate for confirmation within 6 blocks.
-    uint64 sat_per_vbyte = 3;
-}
-
-// AssetSendEstimate is what a send costs the daemon wallet.
-message AssetSendEstimate {
-    // sat_per_vbyte is the fee rate of the anchor transaction, rounded up.
-    uint64 sat_per_vbyte = 1;
-
-    // chain_fee_sat is the miner fee of the anchor transaction. It is zero
-    // when the daemon wallet holds too little to fund the transaction.
-    int64 chain_fee_sat = 2;
-
-    // recipient_anchor_sat is the satoshis that the recipient's anchor
-    // output holds, which the sender pays besides the fee. It is zero when
-    // the daemon wallet holds too little to fund the transaction.
-    int64 recipient_anchor_sat = 3;
-
-    // funding_shortfall_sat is how many more satoshis the daemon wallet
-    // needs to fund the send, zero when it can.
-    int64 funding_shortfall_sat = 4;
-
-    // funding_address is an address of the daemon wallet that takes the
-    // shortfall, empty when there is none.
-    string funding_address = 5;
-}
-
-message SendAssetRequest {
-    // request_id identifies the send and is required. A retry with the
-    // same ID returns the send of the first call. Another address or amount
-    // under the same ID fails.
-    string request_id = 1;
-
-    // address is the version 2 Taproot Asset address to pay.
-    string address = 2;
-
-    // amount is the number of asset units to send. An address that names
-    // an amount takes zero or that amount.
-    uint64 amount = 3;
-
-    // sat_per_vbyte is the fee rate of the anchor transaction. Zero uses
-    // the chain backend's estimate for confirmation within 6 blocks.
-    uint64 sat_per_vbyte = 4;
-}
-
-// AssetSend is a payment of the daemon's asset wallet to a Taproot Asset
-// address.
-message AssetSend {
-    // request_id is the ID the send was made under.
-    string request_id = 1;
-
-    // anchor_txid is the ID of the transaction that anchors the send.
-    string anchor_txid = 2;
-
-    // asset_ref is the asset sent: the group key of a grouped asset, else
-    // the asset ID.
-    string asset_ref = 3;
-
-    // amount is the number of asset units sent.
-    uint64 amount = 4;
-
-    // chain_fee_sat is the miner fee of the anchor transaction.
-    int64 chain_fee_sat = 5;
-
-    // confirmation_height is the height of the block that confirms the
-    // anchor transaction, zero while it is unconfirmed.
-    uint32 confirmation_height = 6;
-
-    // timestamp is when the daemon recorded the send, in Unix seconds.
-    int64 timestamp = 7;
-}
-
-message ListAssetSendsRequest {
-}
-
-message ListAssetSendsResponse {
-    repeated AssetSend sends = 1;
 }
 
 message JoinNextRoundRequest {
@@ -3122,6 +2869,11 @@ message UnrollRequest {
     // outpoint is the VTXO outpoint to unilaterally exit, formatted as
     // "txid:index".
     string outpoint = 1;
+
+    // asset_destination_address is the external Taproot Assets V2 address
+    // that receives the claimed asset when unilaterally exiting an asset
+    // VTXO. Required for asset VTXOs; ignored for plain Bitcoin VTXOs.
+    string asset_destination_address = 2;
 }
 
 message UnrollResponse {
