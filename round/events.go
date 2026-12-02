@@ -257,6 +257,12 @@ type ConnectorLeafInfo struct {
 	// Radix is the branching factor used to build the connector tree. It is
 	// not derivable from the commitment tx, so the operator supplies it.
 	Radix uint32
+
+	// ForfeitPenaltyPkScript overrides the default operator forfeit
+	// penalty output script for this specific forfeited VTXO when
+	// non-empty (for example, an asset-preserving Taproot Asset anchor
+	// script).
+	ForfeitPenaltyPkScript []byte
 }
 
 // CommitmentTxValidated is emitted after the client successfully validates

@@ -9,6 +9,8 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
@@ -2621,60 +2623,15 @@ func (s *CommitmentTxValidatedState) processEvent(ctx context.Context,
 				slog.String("round_id", s.RoundID.String()),
 				slog.Int("leave_count", len(s.Intents.Leaves)))
 
-			// Derive this round's forfeit penalty output script
-			// from the per-round forfeit key (replacing the removed
-			// global GetInfo forfeit script).
-			forfeitScript, err := forfeitPenaltyScript(s.ForfeitKey)
-			if err != nil {
-
-				// Error carried into failed state.
-				return failBeforeForfeitSigning(
-					"invalid round forfeit key", err, false,
-					s.RoundID, s.Intents.Forfeits,
-				), nil
-			}
-
-			// Arm the forfeit-collection timeout FIRST, before
-			// dispatching any per-VTXO forfeit requests. This
-			// transition advances the in-memory FSM to
-			// ForfeitSignaturesCollectingState without
-			// checkpointing, so a restart cannot recover it. If a
-			// later ForfeitRequestToVTXO Tell fails, processOutbox
-			// aborts on that error and never reaches a trailing
-			// timeout, leaving the round wedged waiting for forfeit
-			// signatures forever. Emitting StartTimeoutReq first
-			// guarantees the timeout is scheduled regardless of any
-			// subsequent per-VTXO send failure, so the round can
-			// still time out into a recoverable failed state.
-			var outbox []ClientOutMsg
-			outbox = append(outbox, &StartTimeoutReq{
-				RoundKey: RoundKeyStr(s.RoundID.KeyString()),
-				Phase:    TimeoutPhaseForfeitCollection,
-				Duration: env.ForfeitCollectionTimeout,
-			})
-
-			// Build forfeit request messages for each VTXO being
-			// forfeited.
-			forfeitReqs := forfeitRequestMap(
-				s.Intents.Forfeits,
+			outbox, err := buildForfeitCollectionOutbox(
+				s.ForfeitKey, s.RoundID, s.Intents,
+				s.ForfeitMappings, env.ForfeitCollectionTimeout,
 			)
-			for vtxoOutpoint, info := range s.ForfeitMappings {
-				connOut := info.ConnectorOutpoint
-				connScript := info.ConnectorPkScript
-				connAmt := info.ConnectorAmount
-				roundIDStr := s.RoundID.String()
-				req := forfeitReqs[vtxoOutpoint]
-
-				msg := &ForfeitRequestToVTXO{
-					VTXOOutpoint:          vtxoOutpoint,
-					RoundID:               roundIDStr,
-					ConnectorOutpoint:     connOut,
-					ConnectorPkScript:     connScript,
-					ConnectorAmount:       connAmt,
-					ServerForfeitPkScript: forfeitScript,
-					ForfeitSpend:          req.ForfeitSpend,
-				}
-				outbox = append(outbox, msg)
+			if err != nil {
+				return failBeforeForfeitSigning(
+					"invalid forfeit collection setup", err,
+					false, s.RoundID, s.Intents.Forfeits,
+				), nil
 			}
 
 			// Transition directly to forfeit collection.
@@ -2888,6 +2845,13 @@ func (s *ForfeitSignaturesCollectingState) processEvent(ctx context.Context,
 		// per-round forfeit key (replacing the removed global GetInfo
 		// forfeit script).
 		forfeitScript, err := forfeitPenaltyScript(s.ForfeitKey)
+		if err != nil {
+			return nil, fmt.Errorf("forfeit penalty script for "+
+				"VTXO %s: %w", evt.VTXOOutpoint, err)
+		}
+		forfeitScript, _, err = resolveForfeitPenaltyScript(
+			forfeitScript, connectorInfo, req,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("forfeit penalty script for "+
 				"VTXO %s: %w", evt.VTXOOutpoint, err)
@@ -3758,52 +3722,15 @@ func (s *PartialSigsSentState) transitionToForfeitCollection(
 	ctx context.Context, env *ClientEnvironment) (*ClientStateTransition,
 	error) {
 
-	// Derive this round's forfeit penalty output script from the per-round
-	// forfeit key (replacing the removed global GetInfo forfeit script).
-	forfeitScript, err := forfeitPenaltyScript(s.ForfeitKey)
+	outbox, err := buildForfeitCollectionOutbox(
+		s.ForfeitKey, s.RoundID, s.Intents, s.ForfeitMappings,
+		env.ForfeitCollectionTimeout,
+	)
 	if err != nil {
-
-		// Error carried into failed state.
-		return &ClientStateTransition{ //nolint:nilerr
-			NextState: &ClientFailedState{
-				Reason:      "invalid round forfeit key",
-				Error:       err,
-				Recoverable: false,
-			},
-		}, nil
-	}
-
-	// Arm the forfeit-collection timeout FIRST, before dispatching any
-	// per-VTXO forfeit requests. This transition advances the in-memory
-	// FSM to ForfeitSignaturesCollectingState without checkpointing, so a
-	// restart cannot recover it. If a later ForfeitRequestToVTXO Tell
-	// fails, processOutbox aborts on that error and never reaches a
-	// trailing timeout, leaving the round wedged waiting for forfeit
-	// signatures forever. Emitting StartTimeoutReq first guarantees the
-	// timeout is scheduled regardless of any subsequent per-VTXO send
-	// failure, so the round can still time out into a recoverable failed
-	// state.
-	var outbox []ClientOutMsg
-	outbox = append(outbox, &StartTimeoutReq{
-		RoundKey: RoundKeyStr(s.RoundID.KeyString()),
-		Phase:    TimeoutPhaseForfeitCollection,
-		Duration: env.ForfeitCollectionTimeout,
-	})
-
-	// Build forfeit request messages for each VTXO being refreshed.
-	forfeitReqs := forfeitRequestMap(s.Intents.Forfeits)
-	for vtxoOutpoint, info := range s.ForfeitMappings {
-		req := forfeitReqs[vtxoOutpoint]
-		msg := &ForfeitRequestToVTXO{
-			VTXOOutpoint:          vtxoOutpoint,
-			RoundID:               s.RoundID.String(),
-			ConnectorOutpoint:     info.ConnectorOutpoint,
-			ConnectorPkScript:     info.ConnectorPkScript,
-			ConnectorAmount:       info.ConnectorAmount,
-			ServerForfeitPkScript: forfeitScript,
-			ForfeitSpend:          req.ForfeitSpend,
-		}
-		outbox = append(outbox, msg)
+		return failBeforeForfeitSigning(
+			"invalid forfeit collection setup", err, false,
+			s.RoundID, s.Intents.Forfeits,
+		), nil
 	}
 
 	env.Log.InfoS(ctx, "Transitioning to forfeit collection",
@@ -3876,6 +3803,176 @@ func forfeitRollbackOutpoints(requests []types.ForfeitRequest) ([]wire.OutPoint,
 	}
 
 	return standard, custom
+}
+
+// resolveForfeitPenaltyScript resolves the forfeit penalty output script and
+// asset-transition opt-in flag for one forfeited VTXO. Client consent is
+// derived strictly from local ForfeitRequest asset metadata:
+//   - Asset forfeits require an operator-supplied P2TR ForfeitPenaltyPkScript
+//     override and opt into AllowAssetTransition.
+//   - Plain Bitcoin forfeits reject any ForfeitPenaltyPkScript override so the
+//     operator can never redirect a Bitcoin forfeit away from the per-round
+//     forfeit key or implicitly opt a VTXO into AllowAssetTransition.
+func resolveForfeitPenaltyScript(defaultScript []byte, info *ConnectorLeafInfo,
+	req types.ForfeitRequest) ([]byte, bool, error) {
+
+	if info == nil {
+		return nil, false, fmt.Errorf("connector leaf info is nil")
+	}
+	if err := req.ValidateAssetFields(); err != nil {
+		return nil, false, err
+	}
+
+	isAsset := req.AssetRef != ""
+	hasOverride := len(info.ForfeitPenaltyPkScript) > 0
+
+	if !isAsset {
+		if hasOverride {
+			return nil, false, fmt.Errorf("unexpected forfeit " +
+				"penalty script override for Bitcoin VTXO")
+		}
+
+		return defaultScript, false, nil
+	}
+
+	if !hasOverride {
+		return nil, false, fmt.Errorf("asset forfeit requires " +
+			"per-input penalty script")
+	}
+	if !txscript.IsPayToTaproot(info.ForfeitPenaltyPkScript) {
+		return nil, false, fmt.Errorf("asset forfeit penalty script " +
+			"must be P2TR")
+	}
+
+	return info.ForfeitPenaltyPkScript, true, nil
+}
+
+// validateAssetForfeitConservation checks that whenever a round forfeits
+// asset-bearing VTXOs, the client's verified asset VTXO outputs in the
+// commitment tree cover every forfeited (plus any boarded) asset unit per
+// normalized asset ref. This prevents signing an asset forfeit in a leave-only
+// or under-covered round before cooperative asset leaves are supported.
+func validateAssetForfeitConservation(intents Intents) error {
+	forfeited := make(map[string]uint64)
+	for _, req := range intents.Forfeits {
+		if err := req.ValidateAssetFields(); err != nil {
+			return err
+		}
+		if req.AssetRef == "" {
+			continue
+		}
+		ref := strings.ToLower(req.AssetRef)
+		if req.AssetAmount > math.MaxUint64-forfeited[ref] {
+			return fmt.Errorf("forfeited asset amount "+
+				"overflow for %s", ref)
+		}
+		forfeited[ref] += req.AssetAmount
+	}
+	if len(forfeited) == 0 {
+		return nil
+	}
+
+	required := make(map[string]uint64, len(forfeited))
+	maps.Copy(required, forfeited)
+	for _, b := range intents.Boarding {
+		if b.Request.AssetRef == "" || b.Request.AssetAmount == 0 {
+			continue
+		}
+		ref := strings.ToLower(b.Request.AssetRef)
+		if _, tracked := required[ref]; !tracked {
+			continue
+		}
+		if b.Request.AssetAmount > math.MaxUint64-required[ref] {
+			return fmt.Errorf("boarded asset amount "+
+				"overflow for %s", ref)
+		}
+		required[ref] += b.Request.AssetAmount
+	}
+
+	returned := make(map[string]uint64, len(required))
+	for _, v := range intents.VTXOs {
+		if v.AssetRef == "" || v.AssetAmount == 0 {
+			continue
+		}
+		ref := strings.ToLower(v.AssetRef)
+		if v.AssetAmount > math.MaxUint64-returned[ref] {
+			return fmt.Errorf("output asset amount overflow for %s",
+				ref)
+		}
+		returned[ref] += v.AssetAmount
+	}
+
+	for ref, want := range required {
+		if returned[ref] < want {
+			return fmt.Errorf("asset forfeit conservation failed "+
+				"for %s: required %d exceeds verified "+
+				"output %d", ref, want, returned[ref])
+		}
+	}
+
+	return nil
+}
+
+// buildForfeitCollectionOutbox validates asset forfeit conservation and builds
+// the forfeit-collection timeout plus per-VTXO forfeit request messages. All
+// mappings are validated before any message is returned.
+func buildForfeitCollectionOutbox(forfeitKey *btcec.PublicKey, roundID RoundID,
+	intents Intents, mappings map[wire.OutPoint]*ConnectorLeafInfo,
+	timeout time.Duration) ([]ClientOutMsg, error) {
+
+	// Derive this round's forfeit penalty output script from the per-round
+	// forfeit key (replacing the removed global GetInfo forfeit script).
+	forfeitScript, err := forfeitPenaltyScript(forfeitKey)
+	if err != nil {
+		return nil, fmt.Errorf("invalid round forfeit key: %w", err)
+	}
+
+	if err := validateAssetForfeitConservation(intents); err != nil {
+		return nil, err
+	}
+
+	// Arm the forfeit-collection timeout FIRST, before dispatching any
+	// per-VTXO forfeit requests. This transition advances the in-memory
+	// FSM to ForfeitSignaturesCollectingState without checkpointing, so a
+	// restart cannot recover it. If a later ForfeitRequestToVTXO Tell
+	// fails, processOutbox aborts on that error and never reaches a
+	// trailing timeout, leaving the round wedged waiting for forfeit
+	// signatures forever. Emitting StartTimeoutReq first guarantees the
+	// timeout is scheduled regardless of any subsequent per-VTXO send
+	// failure, so the round can still time out into a recoverable failed
+	// state.
+	outbox := make([]ClientOutMsg, 0, 1+len(mappings))
+	outbox = append(outbox, &StartTimeoutReq{
+		RoundKey: RoundKeyStr(roundID.KeyString()),
+		Phase:    TimeoutPhaseForfeitCollection,
+		Duration: timeout,
+	})
+
+	forfeitReqs := forfeitRequestMap(intents.Forfeits)
+	roundIDStr := roundID.String()
+	for vtxoOutpoint, info := range mappings {
+		req := forfeitReqs[vtxoOutpoint]
+		penaltyScript, allowAsset, err := resolveForfeitPenaltyScript(
+			forfeitScript, info, req,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("forfeit penalty script for "+
+				"VTXO %s: %w", vtxoOutpoint, err)
+		}
+
+		outbox = append(outbox, &ForfeitRequestToVTXO{
+			VTXOOutpoint:          vtxoOutpoint,
+			RoundID:               roundIDStr,
+			ConnectorOutpoint:     info.ConnectorOutpoint,
+			ConnectorPkScript:     info.ConnectorPkScript,
+			ConnectorAmount:       info.ConnectorAmount,
+			ServerForfeitPkScript: penaltyScript,
+			ForfeitSpend:          req.ForfeitSpend,
+			AllowAssetTransition:  allowAsset,
+		})
+	}
+
+	return outbox, nil
 }
 
 // forfeitRequestMap indexes local forfeit requests by outpoint so custom local

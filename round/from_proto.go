@@ -7,6 +7,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/google/uuid"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
@@ -17,6 +18,48 @@ import (
 	"github.com/lightningnetwork/lnd/keychain"
 	"google.golang.org/protobuf/proto"
 )
+
+// connectorLeafInfoFromProto converts and validates a server ConnectorLeafInfo
+// entry for a forfeited VTXO outpoint.
+func connectorLeafInfoFromProto(key string,
+	info *roundpb.ConnectorLeafInfo) (*ConnectorLeafInfo, error) {
+
+	connOP, connErr := roundpb.OutpointFromProto(info.LeafOutpoint)
+	if connErr != nil {
+		return nil, fmt.Errorf("connector_leaf_map[%s] "+
+			"leaf_outpoint: %w", key, connErr)
+	}
+
+	leafOut, leafErr := roundpb.TxOutFromProto(info.LeafOutput)
+	if leafErr != nil {
+		return nil, fmt.Errorf("connector_leaf_map[%s] leaf_output: %w",
+			key, leafErr)
+	}
+	if leafOut == nil {
+		return nil, fmt.Errorf("connector_leaf_map[%s] nil leaf_output",
+			key)
+	}
+
+	var penaltyScript []byte
+	if raw := info.GetForfeitPenaltyPkScript(); len(raw) > 0 {
+		if !txscript.IsPayToTaproot(raw) {
+			return nil, fmt.Errorf("connector_leaf_map[%s] "+
+				"forfeit_penalty_pk_script is not P2TR", key)
+		}
+		penaltyScript = append([]byte(nil), raw...)
+	}
+
+	return &ConnectorLeafInfo{
+		ConnectorOutpoint:      connOP,
+		ConnectorPkScript:      leafOut.PkScript,
+		ConnectorAmount:        leafOut.Value,
+		RootOutputIndex:        info.GetRootOutputIndex(),
+		NumLeaves:              info.GetNumLeaves(),
+		Radix:                  info.GetRadix(),
+		LeafIndex:              int(info.GetLeafIndex()),
+		ForfeitPenaltyPkScript: penaltyScript,
+	}, nil
+}
 
 // MaxQuoteEntriesPerClient bounds the per-quote VTXO / leave entry
 // slices the client is willing to decode from the server. The
@@ -273,35 +316,11 @@ func (e *CommitmentTxBuilt) FromProto(p proto.Message) error {
 					"%q: %w", key, opErr)
 			}
 
-			connOP, connErr := roundpb.OutpointFromProto(
-				info.LeafOutpoint,
-			)
-			if connErr != nil {
-				return fmt.Errorf("connector_leaf_map[%s] "+
-					"leaf_outpoint: %w", key, connErr)
-			}
-
-			leafOut, leafErr := roundpb.TxOutFromProto(
-				info.LeafOutput,
-			)
+			leaf, leafErr := connectorLeafInfoFromProto(key, info)
 			if leafErr != nil {
-				return fmt.Errorf("connector_leaf_map[%s] "+
-					"leaf_output: %w", key, leafErr)
+				return leafErr
 			}
-			if leafOut == nil {
-				return fmt.Errorf("connector_leaf_map[%s] nil "+
-					"leaf_output", key)
-			}
-
-			e.ForfeitMappings[op] = &ConnectorLeafInfo{
-				ConnectorOutpoint: connOP,
-				ConnectorPkScript: leafOut.PkScript,
-				ConnectorAmount:   leafOut.Value,
-				RootOutputIndex:   info.GetRootOutputIndex(),
-				NumLeaves:         info.GetNumLeaves(),
-				Radix:             info.GetRadix(),
-				LeafIndex:         int(info.GetLeafIndex()),
-			}
+			e.ForfeitMappings[op] = leaf
 		}
 	}
 

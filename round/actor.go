@@ -3794,6 +3794,7 @@ func (a *RoundClientActor) deliverOutbox(ctx context.Context,
 						ConnectorAmount:       m.ConnectorAmount,
 						ServerForfeitPkScript: m.ServerForfeitPkScript,
 						ForfeitSpend:          m.ForfeitSpend,
+						AllowAssetTransition:  m.AllowAssetTransition,
 					},
 				)
 				if err != nil {

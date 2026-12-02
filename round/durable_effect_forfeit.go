@@ -17,7 +17,7 @@ func encodeDurableForfeitRequest(req *ForfeitRequestToVTXO) ([]byte, error) {
 		return nil, err
 	}
 
-	return encodeDurableFields(
+	records := []tlv.Record{
 		tlv.MakePrimitiveRecord(1, &point),
 		tlv.MakePrimitiveRecord(3, &connector),
 		tlv.MakePrimitiveRecord(5, &id),
@@ -25,22 +25,38 @@ func encodeDurableForfeitRequest(req *ForfeitRequestToVTXO) ([]byte, error) {
 		tlv.MakePrimitiveRecord(9, &req.ConnectorPkScript),
 		tlv.MakePrimitiveRecord(11, &req.ServerForfeitPkScript),
 		tlv.MakePrimitiveRecord(13, &spend),
-	)
+	}
+	var allowAsset uint8
+	if req.AllowAssetTransition {
+		allowAsset = 1
+		records = append(
+			records, tlv.MakePrimitiveRecord(15, &allowAsset),
+		)
+	}
+
+	return encodeDurableFields(records...)
 }
 
 // decodeDurableForfeitRequest does not regenerate a default custom policy.
 func decodeDurableForfeitRequest(raw []byte) (ClientOutMsg, error) {
 	var point, connector, id, spend []byte
 	var amount uint64
+	var allowAsset uint8
 	req := &ForfeitRequestToVTXO{}
-	err := decodeDurableFields(
-		raw, tlv.MakePrimitiveRecord(1, &point),
-		tlv.MakePrimitiveRecord(3, &connector),
-		tlv.MakePrimitiveRecord(5, &id),
-		tlv.MakePrimitiveRecord(7, &amount),
-		tlv.MakePrimitiveRecord(9, &req.ConnectorPkScript),
-		tlv.MakePrimitiveRecord(11, &req.ServerForfeitPkScript),
-		tlv.MakePrimitiveRecord(13, &spend),
+	err := decodeDurableFieldsWithOptional(
+		raw,
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(1, &point),
+			tlv.MakePrimitiveRecord(3, &connector),
+			tlv.MakePrimitiveRecord(5, &id),
+			tlv.MakePrimitiveRecord(7, &amount),
+			tlv.MakePrimitiveRecord(9, &req.ConnectorPkScript),
+			tlv.MakePrimitiveRecord(11, &req.ServerForfeitPkScript),
+			tlv.MakePrimitiveRecord(13, &spend),
+		},
+		[]tlv.Record{
+			tlv.MakePrimitiveRecord(15, &allowAsset),
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -60,6 +76,7 @@ func decodeDurableForfeitRequest(raw []byte) (ClientOutMsg, error) {
 		}
 	}
 	req.RoundID, req.ConnectorAmount = string(id), int64(amount)
+	req.AllowAssetTransition = allowAsset != 0
 
 	return req, nil
 }

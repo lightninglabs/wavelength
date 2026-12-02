@@ -109,6 +109,15 @@ state transitions and validation rules live under [Invariants](#invariants).
   `ForfeitReleasedEvent.RoundID` identifies the round releasing the VTXO;
   `SpendReserveEvent.AllowAssetTransition` opts into reserving an asset VTXO
   for an asset-aware OOR spend while keeping plain Bitcoin spends fail-closed.
+  `PendingForfeitEvent.AllowAssetTransition` and
+  `ForfeitRequestEvent.AllowAssetTransition` opt an asset VTXO into an
+  asset-preserving cooperative forfeit while keeping plain Bitcoin forfeits
+  fail-closed. The round FSM derives `ForfeitRequestToVTXO.AllowAssetTransition`
+  strictly from local `ForfeitRequest` asset metadata (`AssetRef` /
+  `AssetAmount`), enforces per-asset conservation against verified output VTXOs
+  before emitting any forfeit request, requires a P2TR `ForfeitPenaltyPkScript`
+  override for asset inputs, and rejects any `ForfeitPenaltyPkScript` override
+  on plain Bitcoin inputs.
 
 ### Misc
 
