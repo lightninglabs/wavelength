@@ -241,7 +241,10 @@ func (d *assetDepositService) create(ctx context.Context,
 			"does not admit asset %s into rounds", req.AssetRef)
 	}
 
-	roundFee, err := d.quoteBoardingFee(ctx, 2*terms.MinVTXOAmountFloor())
+	roundFee, err := d.quoteBoardingFee(
+		ctx,
+		terms.EffectiveAssetCarrierFloor()+terms.MinVTXOAmountFloor(),
+	)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "quote "+
 			"boarding fee: %v", err)
@@ -774,15 +777,17 @@ func depositTargetConf(req *waverpc.DepositAssetRequest) uint32 {
 	}
 }
 
-// depositValue sizes a deposit output to board: the asset VTXO and the BTC
-// VTXO that takes the rest each need the minimum VTXO amount, and the round
-// fee comes out of the same value. Doubling the fee quote lets the deposit
-// board after fees rise; the unused part stays in the BTC VTXO.
+// depositValue sizes a deposit output to board: the asset VTXO needs the
+// operator's asset carrier floor, the BTC VTXO that takes the rest needs the
+// minimum VTXO amount, and the round fee comes out of the same value. Doubling
+// the fee quote lets the deposit board after fees rise; the unused part stays
+// in the BTC VTXO.
 func depositValue(terms *types.OperatorTerms,
 	roundFee btcutil.Amount) btcutil.Amount {
 
 	fee := max(roundFee, terms.MinOperatorFee)
-	value := 2*terms.MinVTXOAmountFloor() + 2*fee
+	value := terms.EffectiveAssetCarrierFloor() +
+		terms.MinVTXOAmountFloor() + 2*fee
 
 	return max(value, terms.MinBoardingAmount)
 }
@@ -792,7 +797,7 @@ func depositValue(terms *types.OperatorTerms,
 func boardingAmounts(terms *types.OperatorTerms,
 	value, roundFee btcutil.Amount) (btcutil.Amount, btcutil.Amount) {
 
-	assetSat := terms.MinVTXOAmountFloor()
+	assetSat := terms.EffectiveAssetCarrierFloor()
 	fee := max(roundFee, terms.MinOperatorFee)
 
 	return assetSat, value - assetSat - fee
