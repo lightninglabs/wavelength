@@ -457,6 +457,15 @@ func TestDepositValue(t *testing.T) {
 		},
 		want: 660,
 	}, {
+		name: "330-sat asset carrier floor with 1000-sat BTC minimum",
+		terms: types.OperatorTerms{
+			DustLimit:         1_000,
+			MinVTXOAmount:     1_000,
+			AssetCarrierFloor: 330,
+		},
+		roundFee: 300,
+		want:     1_930,
+	}, {
 		name: "boarding minimum",
 		terms: types.OperatorTerms{
 			MinVTXOAmount:     1_000,
@@ -464,6 +473,15 @@ func TestDepositValue(t *testing.T) {
 		},
 		roundFee: 300,
 		want:     10_000,
+	}, {
+		name: "overflow saturates at MaxSatoshi",
+		terms: types.OperatorTerms{
+			MinVTXOAmount:     1_000,
+			AssetCarrierFloor: btcutil.MaxSatoshi,
+			MinBoardingAmount: 10_000,
+		},
+		roundFee: 300,
+		want:     btcutil.MaxSatoshi,
 	}}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -473,6 +491,16 @@ func TestDepositValue(t *testing.T) {
 			require.Equal(t, test.want, got)
 		})
 	}
+
+	// boardingAmounts gives the asset VTXO the asset carrier floor (330
+	// sat) while the BTC change VTXO receives the rest after the round fee.
+	assetSat, changeSat := boardingAmounts(&types.OperatorTerms{
+		DustLimit:         1_000,
+		MinVTXOAmount:     1_000,
+		AssetCarrierFloor: 330,
+	}, 2_000, 300)
+	require.EqualValues(t, 330, assetSat)
+	require.EqualValues(t, 1_370, changeSat)
 }
 
 // TestAssetDepositConfirmation checks that a published deposit stores its

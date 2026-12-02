@@ -526,8 +526,9 @@ issuances of the asset group, and any surplus returns to the asset wallet as
 change. The daemon's own wallet pays and signs for the network fee, bounded by
 `--max-fee-sat`, and the Bitcoin value of
 the deposit output (`value_sat`) beyond what the spent asset outputs carry. The
-daemon sizes the deposit value from the operator's terms: two
-minimum VTXOs plus twice the quoted round fee. When the deposit boards, the value pays the round fee and
+daemon sizes the deposit value from the operator's terms: the asset carrier
+floor plus one minimum BTC VTXO plus twice the quoted round fee. When the
+deposit boards, the value pays the round fee and
 the asset VTXO's satoshis, and the rest becomes a BTC VTXO. Retrying with the
 same `--request-id` resumes the deposit instead of funding it again. A
 deposit is `published` once the daemon broadcasts it and `confirmed` once it has the
@@ -543,7 +544,7 @@ wavecli dev daemon list-asset-deposits
 ### `dev daemon board-asset-deposit`
 
 Join the next round with a confirmed asset deposit. The round creates an asset
-VTXO holding the deposited units and the operator's minimum VTXO amount, and a
+VTXO holding the deposited units and the operator's asset carrier floor, and a
 BTC VTXO with the rest of the deposit's value after the round fee. Once the
 round checkpoints, `list-asset-deposits` shows its `round_id`. A deposit that a
 round already spends is refused; a failed round frees it to board again.

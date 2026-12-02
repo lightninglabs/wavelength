@@ -210,10 +210,10 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"does not admit asset %s", assetRef)
 	}
 
-	outputFloor := terms.MinVTXOAmountFloor()
+	outputFloor := terms.EffectiveAssetCarrierFloor()
 	if outputFloor <= 0 {
 		return nil, status.Errorf(codes.FailedPrecondition,
-			"operator minimum VTXO output floor must be positive")
+			"operator asset carrier floor must be positive")
 	}
 
 	recipientPolicy, err := resolveAssetOORRecipientPolicy(req, terms)
