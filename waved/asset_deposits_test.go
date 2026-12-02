@@ -35,6 +35,10 @@ type fakeDepositBackend struct {
 
 	// proof replaces the proof file ExportProof returns.
 	proof []byte
+
+	// proofsByIssuance maps each issuance ID to the proof bytes ExportProof
+	// returns for that issuance.
+	proofsByIssuance map[tapsdk.AssetID][]byte
 }
 
 func (f *fakeDepositBackend) GetInfo(context.Context) (*tapsdk.Info, error) {
@@ -53,9 +57,16 @@ func (f *fakeDepositBackend) ListTransfers(context.Context,
 	return f.transfers, nil
 }
 
-func (f *fakeDepositBackend) ExportProof(_ context.Context, _ tapsdk.AssetRef,
+func (f *fakeDepositBackend) ExportProof(_ context.Context, ref tapsdk.AssetRef,
 	_ tapsdk.PubKey, outpoint *tapsdk.Outpoint) (*tapsdk.ProofFile, error) {
 
+	if f.proofsByIssuance != nil {
+		if id, ok := ref.AssetID(); ok {
+			if raw, exists := f.proofsByIssuance[id]; exists {
+				return &tapsdk.ProofFile{RawProofFile: raw}, nil
+			}
+		}
+	}
 	if f.proof != nil {
 		return &tapsdk.ProofFile{RawProofFile: f.proof}, nil
 	}
@@ -880,4 +891,217 @@ func TestAssetDepositClaimFinalOnBestChain(t *testing.T) {
 	claim, err = f.service.ClaimOf(ctx, "alice-1")
 	require.NoError(t, err)
 	require.Equal(t, db.AssetDepositClaimed, claim.Status)
+}
+
+// TestAssetDepositMultiIssuanceLifecycle walks a grouped-asset deposit funded
+// across three issuances through funding, confirmation, boarding, and claiming.
+func TestAssetDepositMultiIssuanceLifecycle(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	_, groupPub := btcec.PrivKeyFromBytes([]byte{0x77})
+	groupKey, err := tapsdk.ParsePubKey(groupPub.SerializeCompressed())
+	require.NoError(t, err)
+	groupRef := tapsdk.AssetRefFromGroupKey(groupKey)
+	f.assetRef = groupRef.String()
+	f.terms.AssetRefs = []string{f.assetRef}
+
+	issuances := []tapsdk.AssetID{{0x21}, {0x22}, {0x23}}
+	amounts := []uint64{1_500, 1_200, 1_300}
+	scriptKeys := make([]tapsdk.PubKey, 3)
+	for i := range 3 {
+		_, k := btcec.PrivKeyFromBytes([]byte{byte(0x31 + i)})
+		scriptKeys[i], err = tapsdk.ParsePubKey(k.SerializeCompressed())
+		require.NoError(t, err)
+	}
+
+	f.backend.utxos = map[string]*tapsdk.ManagedUtxo{
+		"anchor-1": {
+			OutPoint: tapsdk.Outpoint{
+				Txid: tapsdk.Hash{
+					1,
+				},
+				Index: 0,
+			},
+			Assets: []*tapsdk.AssetRecord{
+				{
+					AssetRef: groupRef,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: issuances[0],
+					},
+					Amount: amounts[0],
+				},
+				{
+					AssetRef: groupRef,
+					Genesis: tapsdk.IssuanceGenesis{
+						IssuanceID: issuances[1],
+					},
+					Amount: amounts[1],
+				},
+			},
+		},
+		"anchor-2": {
+			OutPoint: tapsdk.Outpoint{
+				Txid: tapsdk.Hash{
+					2,
+				},
+				Index: 0,
+			},
+			Assets: []*tapsdk.AssetRecord{{
+				AssetRef: groupRef,
+				Genesis: tapsdk.IssuanceGenesis{
+					IssuanceID: issuances[2],
+				},
+				Amount: amounts[2],
+			}},
+		},
+	}
+
+	f.backend.proofsByIssuance = map[tapsdk.AssetID][]byte{
+		issuances[0]: []byte("confirmed-proof-0"),
+		issuances[1]: []byte("confirmed-proof-1"),
+		issuances[2]: []byte("confirmed-proof-2"),
+	}
+	f.backend.transfers = []*tapsdk.AssetTransfer{{
+		AnchorTxid: f.output.Hash.String(),
+		Outputs: []tapsdk.TransferOutput{
+			{
+				AnchorOutpoint: tapsdk.Outpoint{
+					Txid:  tapsdk.Hash(f.output.Hash),
+					Index: f.output.Index,
+				},
+				IssuanceID: issuances[2],
+				ScriptKey:  scriptKeys[2],
+				Amount:     amounts[2],
+			},
+			{
+				AnchorOutpoint: tapsdk.Outpoint{
+					Txid:  tapsdk.Hash(f.output.Hash),
+					Index: f.output.Index,
+				},
+				IssuanceID: issuances[0],
+				ScriptKey:  scriptKeys[0],
+				Amount:     amounts[0],
+			},
+			{
+				AnchorOutpoint: tapsdk.Outpoint{
+					Txid:  tapsdk.Hash(f.output.Hash),
+					Index: f.output.Index,
+				},
+				IssuanceID: issuances[1],
+				ScriptKey:  scriptKeys[1],
+				Amount:     amounts[1],
+			},
+		},
+	}}
+
+	leaves := make([]tapassets.OnboardingLeaf, 3)
+	for i := range 3 {
+		leaves[i] = tapassets.OnboardingLeaf{
+			IssuanceID: issuances[i],
+			Amount:     amounts[i],
+			ScriptKey:  scriptKeys[i],
+			OPTrueWitness: [][]byte{
+				{
+					0x51,
+				},
+				{
+					0xc0,
+					byte(i + 1),
+				},
+			},
+		}
+	}
+	f.onboarder.result.ScriptKey = leaves[0].ScriptKey
+	f.onboarder.result.OPTrueWitness = leaves[0].OPTrueWitness
+	f.onboarder.result.Leaves = leaves
+
+	req := &waverpc.DepositAssetRequest{
+		RequestId:   "multi-1",
+		AssetRef:    f.assetRef,
+		AssetAmount: 4_000,
+		MaxFeeSat:   5_000,
+	}
+	published, err := f.service.Deposit(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, db.AssetDepositPublished, published.Status)
+	require.Len(t, published.EffectiveLeaves(), 3)
+	require.Len(t, f.onboarder.requests[0].ProofFiles, 3)
+
+	// Confirm the multi-issuance deposit and verify every leaf's proof is
+	// matched and persisted.
+	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{9}
+	f.backend.transfers[0].AnchorTxBlockHeight = 300
+	f.backend.height = 300
+	f.service.confirmPublished(ctx)
+
+	deposits, err := f.service.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, deposits, 1)
+	require.Equal(t, db.AssetDepositConfirmed, deposits[0].Status)
+	gotLeaves := deposits[0].EffectiveLeaves()
+	require.Len(t, gotLeaves, 3)
+	for i := range 3 {
+		require.Equal(
+			t, [32]byte(issuances[i]), gotLeaves[i].IssuanceID,
+		)
+		require.Equal(t, amounts[i], gotLeaves[i].Amount)
+		require.Equal(
+			t, f.backend.proofsByIssuance[issuances[i]],
+			gotLeaves[i].ProofFile,
+		)
+	}
+
+	// Boarding passes all 3 issuance leaves on the boarding request.
+	_, err = f.service.Board(ctx, "multi-1")
+	require.NoError(t, err)
+	require.Len(t, f.boardings, 1)
+	boardReq := f.boardings[0].Boarding.Request
+	require.Equal(t, f.assetRef, boardReq.AssetRef)
+	require.EqualValues(t, 4_000, boardReq.AssetAmount)
+	require.Len(t, boardReq.AssetLeaves, 3)
+	require.Empty(t, boardReq.AssetProof)
+	for i := range 3 {
+		require.Equal(
+			t, f.backend.proofsByIssuance[issuances[i]],
+			boardReq.AssetLeaves[i].Proof,
+		)
+		require.Equal(
+			t, leaves[i].OPTrueWitness,
+			boardReq.AssetLeaves[i].Witness,
+		)
+	}
+
+	// Unilateral claim spends all 3 issuance leaves from the deposit
+	// output.
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return nil
+	}
+	f.backend.height = 300 + 143
+	_, err = f.service.Claim(ctx, "multi-1")
+	require.NoError(t, err)
+	require.Len(t, claimer.request.Inputs, 3)
+	for i := range 3 {
+		require.Equal(t, amounts[i], claimer.request.Inputs[i].Amount)
+		require.Equal(
+			t, f.backend.proofsByIssuance[issuances[i]],
+			claimer.request.Inputs[i].ProofFile,
+		)
+		require.Equal(
+			t, leaves[i].OPTrueWitness,
+			claimer.request.Inputs[i].OPTrueWitness,
+		)
+	}
 }

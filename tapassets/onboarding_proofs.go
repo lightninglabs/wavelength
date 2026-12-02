@@ -396,24 +396,6 @@ func checkAnchorIssuanceLimits(anchors []ownedAssetAnchor) error {
 	return nil
 }
 
-// ExportOnboardedProof exports the confirmed proof file of a single-issuance
-// onboarding output from the asset backend that funded it, with its
-// confirmation height.
-func ExportOnboardedProof(ctx context.Context, client onboardingProofClient,
-	outpoint wire.OutPoint) ([]byte, uint32, error) {
-
-	proofs, height, err := ExportOnboardedProofs(ctx, client, outpoint)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(proofs) != 1 {
-		return nil, 0, fmt.Errorf("onboarding output %v holds %d "+
-			"assets", outpoint, len(proofs))
-	}
-
-	return proofs[0].ProofFile, height, nil
-}
-
 // ExportOnboardedProofs exports every confirmed proof file anchored in an
 // onboarding output (one per issuance) along with the anchor confirmation
 // height. An unconfirmed transfer returns ErrOnboardedProofPending.

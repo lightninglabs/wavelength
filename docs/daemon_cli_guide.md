@@ -521,9 +521,10 @@ wavecli dev daemon ListAssetSends
 
 Fund a boarding output holding a Taproot Asset from the asset wallet, and list
 those deposits. Requires `--assets.enabled`. The daemon signs its
-asset inputs with keys from its seed. The units come from one issuance, and any
-surplus returns to the asset wallet as change. The daemon's own wallet pays and
-signs for the network fee, bounded by `--max-fee-sat`, and the Bitcoin value of
+asset inputs with keys from its seed. The units may come from one or more
+issuances of the asset group, and any surplus returns to the asset wallet as
+change. The daemon's own wallet pays and signs for the network fee, bounded by
+`--max-fee-sat`, and the Bitcoin value of
 the deposit output (`value_sat`) beyond what the spent asset outputs carry. The
 daemon sizes the deposit value from the operator's terms: two
 minimum VTXOs plus twice the quoted round fee. When the deposit boards, the value pays the round fee and
