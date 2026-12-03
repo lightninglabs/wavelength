@@ -822,4 +822,13 @@ the actor DB write transaction (`Server.incomingAssetVerifier` →
 `tapassets.VTXOVerifier.VerifyOORAssetVTXO`, wired as `nil` when assets are
 disabled so sibling Bitcoin outputs remain unaffected), and persist
 `TaprootAssetSealedPackage` on the materialized `vtxo.Descriptor` for
-unilateral claims and respends.
+unilateral claims and respends. `RefreshVTXOs` shares `resolveRefreshPreviewTargets`
+between dry-run and real refresh: `--all` skips asset VTXOs when `Assets.Enabled`
+is false, the VTXO is expired, metadata is incomplete/unadmitted by the cached
+`OperatorTerms.AssetRefs`, or no plain Bitcoin VTXO is available to fund round
+fees; explicit asset outpoints require `Assets.Enabled` (`InvalidArgument`),
+live status (`FailedPrecondition`), valid canonical asset ref admitted by the
+operator (`FailedPrecondition`), and at least one plain Bitcoin VTXO in the
+selection (`InvalidArgument`); and the `wallet.VTXOReader` adapter forwards
+`TaprootAssetRoot`, `TaprootAssetRef`, and `TaprootAssetAmount` so `wallet.Ark`
+can initiate composed asset refreshes.
