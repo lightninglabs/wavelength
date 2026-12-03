@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/google/uuid"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
 	"github.com/lightningnetwork/lnd/clock"
@@ -81,6 +84,16 @@ func (s *VHTLCRecoveryStoreDB) ArmRecovery(ctx context.Context,
 	}
 	if len(job.SwapID) == 0 {
 		return nil, false, fmt.Errorf("swap id is required")
+	}
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return nil, false, err
+	}
+	if job.TaprootAssetRoot != nil {
+		parsedRef, err := tapsdk.ParseAssetRef(job.TaprootAssetRef)
+		if err != nil {
+			return nil, false, err
+		}
+		job.TaprootAssetRef = parsedRef.String()
 	}
 	if job.ID == "" {
 		job.ID = uuid.NewString()
@@ -476,6 +489,16 @@ func vhtlcRecoveryInsertParams(job vhtlcrecovery.RecoveryJob,
 			Valid: true,
 		}
 	}
+	if job.TaprootAssetRoot != nil {
+		params.TaprootAssetRoot = cloneBytes(job.TaprootAssetRoot[:])
+		params.TaprootAssetRef = sql.NullString{
+			String: job.TaprootAssetRef,
+			Valid:  true,
+		}
+		amountBytes := make([]byte, 8)
+		binary.BigEndian.PutUint64(amountBytes, job.TaprootAssetAmount)
+		params.TaprootAssetAmount = amountBytes
+	}
 
 	return params
 }
@@ -498,20 +521,50 @@ func vhtlcRecoveryJobFromRow(row sqlc.VhtlcRecoveryJob) (
 			"recovery unroll target: %w", err)
 	}
 
+	var (
+		assetRoot   *chainhash.Hash
+		assetRef    string
+		assetAmount uint64
+	)
+	if len(row.TaprootAssetRoot) > 0 {
+		parsedRoot, err := hashFromBytes(row.TaprootAssetRoot)
+		if err != nil {
+			return vhtlcrecovery.RecoveryJob{}, fmt.Errorf(
+				"decode vhtlc recovery asset root: %w", err)
+		}
+		assetRoot = &parsedRoot
+	}
+	if row.TaprootAssetRef.Valid {
+		assetRef = row.TaprootAssetRef.String
+	}
+	if len(row.TaprootAssetAmount) > 0 {
+		if len(row.TaprootAssetAmount) != 8 {
+			return vhtlcrecovery.RecoveryJob{}, fmt.Errorf(
+				"invalid vhtlc recovery asset amount "+
+					"length: %d", len(
+					row.TaprootAssetAmount,
+				))
+		}
+		assetAmount = binary.BigEndian.Uint64(row.TaprootAssetAmount)
+	}
+
 	outpoint := wire.OutPoint{
 		Hash:  targetHash,
 		Index: uint32(row.VtxoVout),
 	}
 
-	return vhtlcrecovery.RecoveryJob{
-		ID:            row.ID,
-		RequestID:     row.RequestID,
-		SwapID:        cloneBytes(row.SwapID),
-		Direction:     row.Direction,
-		Action:        row.Action,
-		State:         row.State,
-		VTXOOutpoint:  outpoint,
-		VTXOAmountSat: row.VtxoAmountSat,
+	job := vhtlcrecovery.RecoveryJob{
+		ID:                 row.ID,
+		RequestID:          row.RequestID,
+		SwapID:             cloneBytes(row.SwapID),
+		Direction:          row.Direction,
+		Action:             row.Action,
+		State:              row.State,
+		VTXOOutpoint:       outpoint,
+		VTXOAmountSat:      row.VtxoAmountSat,
+		TaprootAssetRoot:   assetRoot,
+		TaprootAssetRef:    assetRef,
+		TaprootAssetAmount: assetAmount,
 		SenderPubkey: cloneBytes(
 			row.SenderPubkey,
 		),
@@ -552,7 +605,12 @@ func vhtlcRecoveryJobFromRow(row sqlc.VhtlcRecoveryJob) (
 		ExitTxBuiltAt:           timeFromNull(row.ExitTxBuiltAt),
 		ExitTxBroadcastAt:       timeFromNull(row.ExitTxBroadcastAt),
 		TerminalAt:              timeFromNull(row.TerminalAt),
-	}, nil
+	}
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return vhtlcrecovery.RecoveryJob{}, err
+	}
+
+	return job, nil
 }
 
 // sameArmParameters reports whether two jobs describe the same recovery intent.
@@ -562,6 +620,9 @@ func sameArmParameters(a, b vhtlcrecovery.RecoveryJob) bool {
 		a.Action == b.Action &&
 		a.VTXOOutpoint == b.VTXOOutpoint &&
 		a.VTXOAmountSat == b.VTXOAmountSat &&
+		sameOptionalHash(a.TaprootAssetRoot, b.TaprootAssetRoot) &&
+		a.TaprootAssetRef == b.TaprootAssetRef &&
+		a.TaprootAssetAmount == b.TaprootAssetAmount &&
 		bytes.Equal(a.SenderPubkey, b.SenderPubkey) &&
 		bytes.Equal(a.ReceiverPubkey, b.ReceiverPubkey) &&
 		bytes.Equal(a.ServerPubkey, b.ServerPubkey) &&
@@ -578,6 +639,15 @@ func sameArmParameters(a, b vhtlcrecovery.RecoveryJob) bool {
 		sameOptionalOutpoint(
 			a.UnrollTargetOutpoint, b.UnrollTargetOutpoint,
 		)
+}
+
+// sameOptionalHash compares nullable chain hashes.
+func sameOptionalHash(a, b *chainhash.Hash) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+
+	return *a == *b
 }
 
 // sameOptionalOutpoint compares nullable outpoints.

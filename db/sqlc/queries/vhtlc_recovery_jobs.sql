@@ -8,11 +8,13 @@ INSERT INTO vhtlc_recovery_jobs (
     unilateral_refund_delay, unilateral_refund_without_receiver_delay,
     preimage_hash, signer_key_family, signer_key_index, destination_script,
     max_fee_rate_sat_per_kw, unroll_target_outpoint_hash,
-    unroll_target_outpoint_index, exit_policy_kind, created_at, updated_at,
+    unroll_target_outpoint_index, exit_policy_kind, taproot_asset_root,
+    taproot_asset_ref, taproot_asset_amount, created_at, updated_at,
     armed_at
 ) VALUES (
     $1, $2, $3, $4, $5, 'armed', $6, $7, $8, $9, $10, $11, $12, $13,
-    $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24, $24
+    $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+    $27, $27, $27
 );
 
 -- name: GetVHTLCRecoveryJob :one
