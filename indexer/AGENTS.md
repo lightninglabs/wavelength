@@ -26,6 +26,10 @@ proofs for proof-of-control.
 - `TaprootScriptScope.PolicyTemplate` selects an exact-policy proof for
   `ListVTXOsByScripts`. `newPolicyScope` signs the script and canonical policy
   under the explicit `policy_script_scope` type. It creates no registration.
+  When `TaprootScriptScope.TaprootAssetRoot` is also set, `newPolicyScope`
+  validates `PkScript` against `policy.MatchesComposedPkScript` and commits the
+  32-byte sibling root in optional TLV 14 (`proofTLVTypeTaprootAssetRoot`);
+  non-asset scopes omit TLV 14.
   Legacy `script_scope` proofs keep their original wire format.
   `TaprootScriptScope.SignerScript` is a local-only script key lookup override
   for composed asset outputs: the RPC request queries the composed `PkScript`,
