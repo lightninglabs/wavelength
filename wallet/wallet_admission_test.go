@@ -66,6 +66,12 @@ type mockVTXOManagerBehavior struct {
 	// received.
 	forfeitReserveCalls int
 
+	// forfeitReserveReqs records each ReserveForfeitRequest in order.
+	forfeitReserveReqs []*actormsg.ReserveForfeitRequest
+
+	// forfeitReserveFn, when set, overrides forfeitReserveErr per request.
+	forfeitReserveFn func(*actormsg.ReserveForfeitRequest) error
+
 	// forfeitReserveErr when set causes ReserveForfeitRequest to fail.
 	forfeitReserveErr error
 
@@ -78,6 +84,9 @@ type mockVTXOManagerBehavior struct {
 	// forfeitReleaseCalls tracks how many ReleaseForfeitRequest were
 	// received.
 	forfeitReleaseCalls int
+
+	// forfeitReleaseReqs records each ReleaseForfeitRequest in order.
+	forfeitReleaseReqs []*actormsg.ReleaseForfeitRequest
 
 	// customActivateReq is the last ActivateCustomForfeitInputsRequest
 	// received.
@@ -156,8 +165,13 @@ func (m *mockVTXOManagerBehavior) Receive(_ context.Context,
 
 	case *actormsg.ReserveForfeitRequest:
 		m.forfeitReserveCalls++
+		m.forfeitReserveReqs = append(m.forfeitReserveReqs, msg)
 
-		if m.forfeitReserveErr != nil {
+		if m.forfeitReserveFn != nil {
+			if err := m.forfeitReserveFn(msg); err != nil {
+				return fn.Err[actormsg.VTXOManagerResp](err)
+			}
+		} else if m.forfeitReserveErr != nil {
 			return fn.Err[actormsg.VTXOManagerResp](
 				m.forfeitReserveErr,
 			)
@@ -169,6 +183,7 @@ func (m *mockVTXOManagerBehavior) Receive(_ context.Context,
 
 	case *actormsg.ReleaseForfeitRequest:
 		m.forfeitReleaseCalls++
+		m.forfeitReleaseReqs = append(m.forfeitReleaseReqs, msg)
 
 		if m.forfeitReleaseErr != nil {
 			return fn.Err[actormsg.VTXOManagerResp](
@@ -529,6 +544,10 @@ type mockRoundActorBehavior struct {
 	// while exercising caller-side Await cancellation.
 	registerGate <-chan struct{}
 
+	// onRegister, when set, runs when RegisterIntentMsg is processed before
+	// returning a response.
+	onRegister func()
+
 	// registerCalls tracks how many times RegisterIntentMsg was received.
 	registerCalls int
 
@@ -592,6 +611,9 @@ func (m *mockRoundActorBehavior) Receive(_ context.Context,
 	case *actormsg.RegisterIntentMsg:
 		if m.registerGate != nil {
 			<-m.registerGate
+		}
+		if m.onRegister != nil {
+			m.onRegister()
 		}
 
 		m.registerCalls++
