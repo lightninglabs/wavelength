@@ -171,6 +171,12 @@ message GetInfoResponse {
     // funded asset OOR outputs remain operator-trusted until refreshed in
     // a round.
     bytes oor_carrier_pubkey = 27;
+
+    // asset_carrier_floor_sat is the operator-advertised minimum Bitcoin
+    // carrier value in satoshis for an asset-bearing VTXO output, independent
+    // of min_vtxo_amount_sat for plain Bitcoin VTXOs. Zero means clients fall
+    // back to min_vtxo_amount_sat.
+    int64 asset_carrier_floor_sat = 28;
 }
 
 // AssetPolicy describes one Taproot Asset the operator admits into rounds.

@@ -274,25 +274,31 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 	}, time.Minute, 250*time.Millisecond,
 		"Alice did not settle spent inputs and change VTXOs")
 
-	// Trigger a real unilateral exit on Bob's merged OOR asset VTXO. Bob's
-	// unroll subsystem broadcasts the asset tree, float tree, all three
-	// checkpoints, and the Ark tx, waits for CSV maturity, and invokes
-	// assetVTXOClaimer on Bob's real embedded asset engine.
+	// Trigger a real unilateral exit on Bob's merged OOR asset VTXO
+	// directly to an external Taproot Assets V2 destination address.
+	issuerWallet := tapsdk.NewWallet(issuer, tapsdk.Network("regtest"))
+	destAddr, err := issuerWallet.NewReceiveAddress(ctx, ref)
+	require.NoError(t, err)
+	balBefore, err := issuerWallet.GetBalance(ctx, ref)
+	require.NoError(t, err)
+
 	unrollResp, err := bob.client.Unroll(ctx, &waverpc.UnrollRequest{
-		Outpoint: bobOutpoint.String(),
+		Outpoint:                bobOutpoint.String(),
+		AssetDestinationAddress: destAddr.Encoded,
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, unrollResp.ActorId)
 
 	// Drive block production on regtest as Bob's unroll broadcasts each
-	// tier of the DAG, matures the CSV exit delay, and finalizes the claim.
+	// tier of the DAG, matures the CSV exit delay, and delivers proofs to
+	// the external V2 destination.
 	require.Eventually(t, func() bool {
 		h.Harness.Generate(1)
+		bal, err := issuerWallet.GetBalance(ctx, ref)
 
-		return embeddedAssetUnits(t, bob.client, ref) ==
-			assetOORSendUnits
+		return err == nil && bal == balBefore+assetOORSendUnits
 	}, 3*time.Minute, 2*time.Second,
-		"Bob never unilaterally claimed 550 merged asset units")
+		"external V2 destination never received 550 merged asset units")
 }
 
 // assetOORLeafSpec holds one real materialized asset leaf ready to seed into
@@ -1274,11 +1280,9 @@ func startEmbeddedAssetDaemonAt(t *testing.T, h *SysTestHarness, dataDir,
 	waitForDaemonReady(t, client)
 
 	if fresh {
-		funding, err := client.NewAssetFundingAddress(
-			rpcCtx, &waverpc.NewAssetFundingAddressRequest{},
-		)
+		fundingAddr, err := server.NewWalletAddress(rpcCtx)
 		require.NoError(t, err)
-		h.Harness.Faucet(funding.Address, assetTestWalletFunds)
+		h.Harness.Faucet(fundingAddr, assetTestWalletFunds)
 		h.Harness.GenerateAndWait(1)
 		require.Eventually(t, func() bool {
 			utxos, err := server.ListWalletUnspent(
@@ -1309,11 +1313,9 @@ func fundDaemonWalletExtraUTXOs(t *testing.T, h *SysTestHarness,
 	defer cancel()
 
 	for range count {
-		funding, err := d.client.NewAssetFundingAddress(
-			ctx, &waverpc.NewAssetFundingAddressRequest{},
-		)
+		fundingAddr, err := d.server.NewWalletAddress(ctx)
 		require.NoError(t, err)
-		h.Harness.Faucet(funding.Address, assetTestWalletFunds)
+		h.Harness.Faucet(fundingAddr, assetTestWalletFunds)
 	}
 	h.Harness.GenerateAndWait(1)
 

@@ -295,6 +295,106 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 
+// TestSendAssetOORCarrierFloor330 verifies that an advertised 330-sat asset
+// carrier floor allows spending a 330-sat round-origin asset leaf independently
+// of the 1,000-sat plain Bitcoin VTXO minimum, while legacy operators without
+// the field keep the 1,000-sat floor.
+func TestSendAssetOORCarrierFloor330(t *testing.T) {
+	t.Parallel()
+
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	carrierPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	ownerPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	recipPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	infoResp := &arkrpc.GetInfoResponse{
+		Pubkey:             operatorPriv.PubKey().SerializeCompressed(),
+		DustLimit:          1_000,
+		MinVtxoAmountSat:   1_000,
+		SelectedArkVersion: arkrpc.ArkProtocolVersionV1,
+		VtxoExitDelay:      144,
+		Assets: []*arkrpc.AssetPolicy{{
+			AssetRef: testAssetOORRef,
+		}},
+		OorCarrierPubkey: carrierPriv.PubKey().SerializeCompressed(),
+	}
+	rpcSrv, vtxoStore, _, _ := newSendAssetOORTestRPC(t, infoResp)
+
+	root := chainhash.Hash{0x03}
+	template, err := arkscript.EncodeStandardVTXOTemplate(
+		ownerPriv.PubKey(), operatorPriv.PubKey(), 144,
+	)
+	require.NoError(t, err)
+	tmpl, err := arkscript.DecodePolicyTemplate(template)
+	require.NoError(t, err)
+	compiled, err := tmpl.Compile()
+	require.NoError(t, err)
+	composed, err := arkscript.ComposeWithSiblingRoot(compiled, root)
+	require.NoError(t, err)
+	pkScript, err := txscript.PayToTaprootScript(composed.OutputKey())
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		vtxoStore.SaveVTXO(
+			t.Context(), &vtxo.Descriptor{
+				Outpoint: wire.OutPoint{
+					Hash:  chainhash.Hash{0x03},
+					Index: 0,
+				},
+				Amount:         330,
+				PkScript:       pkScript,
+				PolicyTemplate: template,
+				ClientKey: keychain.KeyDescriptor{
+					PubKey: ownerPriv.PubKey(),
+				},
+				OperatorKey: operatorPriv.PubKey(),
+				RoundID:     "round-1",
+				CommitmentTxID: chainhash.Hash{
+					0x99,
+				},
+				BatchExpiry:        10_000,
+				RelativeExpiry:     144,
+				ChainDepth:         0,
+				CreatedHeight:      100,
+				Status:             vtxo.VTXOStatusLive,
+				TaprootAssetRoot:   &root,
+				TaprootAssetRef:    testAssetOORRef,
+				TaprootAssetAmount: 500,
+				TaprootAssetSealedPackage: []byte(
+					"sealed-pkg",
+				),
+			},
+		),
+	)
+
+	req := &waverpc.SendAssetOORRequest{
+		AssetRef: testAssetOORRef,
+		Amount:   200,
+		Destination: &waverpc.SendAssetOORRequest_Pubkey{
+			Pubkey: schnorr.SerializePubKey(recipPriv.PubKey()),
+		},
+		DryRun: true,
+	}
+
+	// Without asset_carrier_floor_sat, the legacy 1,000-sat floor rejects
+	// a 330-sat round-origin carrier change.
+	_, err = rpcSrv.SendAssetOOR(t.Context(), req)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Advertising a 330-sat asset carrier floor accepts the 330-sat leaf
+	// while keeping MinVtxoAmountSat at 1,000 sats.
+	infoResp.AssetCarrierFloorSat = 330
+	preview, err := rpcSrv.SendAssetOOR(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "preview", preview.Status)
+	require.EqualValues(t, 300, preview.AssetChangeAmount)
+	require.EqualValues(t, 330, preview.SenderBtcChangeSat)
+}
+
 // TestSendAssetOORRollsBackSelectionOnLoadFailure verifies that when loading
 // selected asset inputs fails after wallet selection, the locked outpoints are
 // unlocked via UnlockVTXOsRequest.
