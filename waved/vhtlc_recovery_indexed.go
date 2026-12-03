@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightninglabs/wavelength/internal/indexerlimits"
+	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
+	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -38,9 +44,27 @@ func (s *Server) fetchIndexedRecoveryTarget(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	script, err := policy.PkScript()
-	if err != nil {
+	if err := job.ValidateAssetMetadata(); err != nil {
 		return nil, err
+	}
+	var script []byte
+	if job.TaprootAssetRoot != nil {
+		composed, err := policy.ComposeWithSiblingRoot(
+			*job.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose recovery vhtlc "+
+				"pkscript: %w", err)
+		}
+		script, err = composed.PkScript()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		script, err = policy.PkScript()
+		if err != nil {
+			return nil, err
+		}
 	}
 	template, err := policy.Template.Encode()
 	if err != nil {
@@ -74,7 +98,9 @@ func (s *Server) fetchIndexedRecoveryTarget(ctx context.Context,
 		resp, err := idx.ListVTXOsByScriptsTaproot(
 			ctx,
 			[]indexer.TaprootScriptScope{{
-				PkScript: script, PolicyTemplate: template,
+				PkScript:         script,
+				PolicyTemplate:   template,
+				TaprootAssetRoot: job.TaprootAssetRoot,
 			}},
 			cursor, vtxo.DefaultIncomingAncestryIndexPageSize, nil,
 		)
@@ -186,6 +212,12 @@ func (m *vhtlcRecoveryTargetMaterializer) buildIndexedRecoveryDescriptor(
 		),
 	)
 	foundTarget := false
+	var (
+		targetArk         *psbt.Packet
+		targetCheckpoints []*psbt.Packet
+		targetRawTransfer []byte
+		ancestorPackages  []oor.PackageArtifact
+	)
 	for _, pkg := range candidate.GetAncestryPackages() {
 		ark, err := psbtutil.Parse(pkg.GetArkPsbt())
 		if err != nil {
@@ -206,7 +238,20 @@ func (m *vhtlcRecoveryTargetMaterializer) buildIndexedRecoveryDescriptor(
 			checkpoints = append(checkpoints, checkpoint)
 		}
 		id := ark.UnsignedTx.TxHash()
-		foundTarget = foundTarget || id == op.Hash
+		if id == op.Hash {
+			foundTarget = true
+			targetArk = ark
+			targetCheckpoints = checkpoints
+			targetRawTransfer = pkg.GetTaprootAssetTransfer()
+		} else {
+			ancestorPackages = append(
+				ancestorPackages, oor.PackageArtifact{
+					SessionID:            oor.SessionID(id),
+					ArkPSBT:              ark,
+					FinalCheckpointPSBTs: checkpoints,
+				},
+			)
+		}
 		packages = append(packages, &db.OORPackageBundle{
 			SessionID: id, ArkPSBT: ark,
 			FinalCheckpointPSBTs: checkpoints,
@@ -215,6 +260,16 @@ func (m *vhtlcRecoveryTargetMaterializer) buildIndexedRecoveryDescriptor(
 	if !foundTarget {
 		return nil, fmt.Errorf("indexed recovery creating package " +
 			"missing")
+	}
+	if job.IsAsset() {
+		arkPkg, err := m.decodeAndVerifyIndexedAssetPackage(
+			ctx, job, desc, targetArk, targetCheckpoints,
+			ancestorPackages, targetRawTransfer,
+		)
+		if err != nil {
+			return nil, err
+		}
+		desc.TaprootAssetSealedPackage = arkPkg
 	}
 	for _, pkg := range packages {
 		if err := persistIndexedRecoveryPackage(
@@ -270,6 +325,9 @@ func recoveryDescriptor(job vhtlcrecovery.RecoveryJob,
 		return nil, err
 	}
 	desc := *meta
+	if err := applyRecoveryAssetMetadata(job, &desc); err != nil {
+		return nil, err
+	}
 	desc.PolicyTemplate = template
 	desc.RelativeExpiry = delay
 	desc.Status = vtxo.VTXOStatusUnilateralExit
@@ -282,4 +340,185 @@ func recoveryDescriptor(job vhtlcrecovery.RecoveryJob,
 	}
 
 	return &desc, nil
+}
+
+// applyRecoveryAssetMetadata ensures the materialized recovery descriptor's
+// Taproot Asset fields match the recovery job, preventing a plain Bitcoin
+// recovery from touching an asset VTXO or an asset recovery from accepting
+// mismatched asset metadata.
+func applyRecoveryAssetMetadata(job vhtlcrecovery.RecoveryJob,
+	desc *vtxo.Descriptor) error {
+
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return err
+	}
+	if !job.IsAsset() {
+		if desc.TaprootAssetRoot != nil {
+			return vtxo.ErrAssetVTXORequiresTransition
+		}
+
+		return nil
+	}
+
+	parsedJobRef, err := tapsdk.ParseAssetRef(job.TaprootAssetRef)
+	if err != nil {
+		return fmt.Errorf("invalid recovery job asset ref: %w", err)
+	}
+	if desc.TaprootAssetRoot != nil &&
+		*desc.TaprootAssetRoot != *job.TaprootAssetRoot {
+		return fmt.Errorf("recovery target asset root mismatch")
+	}
+	if desc.TaprootAssetRef != "" {
+		parsedDescRef, err := tapsdk.ParseAssetRef(desc.TaprootAssetRef)
+		if err != nil || !parsedDescRef.Equivalent(parsedJobRef) {
+			return fmt.Errorf("recovery target asset ref mismatch")
+		}
+	}
+	if desc.TaprootAssetAmount != 0 &&
+		desc.TaprootAssetAmount != job.TaprootAssetAmount {
+		return fmt.Errorf("recovery target asset amount mismatch")
+	}
+
+	root := *job.TaprootAssetRoot
+	desc.TaprootAssetRoot = &root
+	desc.TaprootAssetRef = parsedJobRef.String()
+	desc.TaprootAssetAmount = job.TaprootAssetAmount
+
+	return nil
+}
+
+// decodeAndVerifyIndexedAssetPackage unmarshals the versioned Wavelength OOR
+// Taproot Asset transfer container from the indexer package, validates its
+// embedded tap-sdk sealed Ark package for job.VTXOOutpoint, and runs the
+// daemon's full incoming asset proof verifier when wired.
+func (m *vhtlcRecoveryTargetMaterializer) decodeAndVerifyIndexedAssetPackage(
+	ctx context.Context, job vhtlcrecovery.RecoveryJob,
+	desc *vtxo.Descriptor, targetArk *psbt.Packet,
+	targetCheckpoints []*psbt.Packet,
+	ancestorPackages []oor.PackageArtifact, rawTransfer []byte) ([]byte,
+	error) {
+
+	if len(rawTransfer) == 0 {
+		return nil, fmt.Errorf("indexed asset recovery target %s "+
+			"missing taproot asset transfer container",
+			job.VTXOOutpoint)
+	}
+	if len(rawTransfer) > oortx.MaxTaprootAssetTransferBytes {
+		return nil, fmt.Errorf("indexed asset recovery transfer "+
+			"container exceeds %d bytes",
+			oortx.MaxTaprootAssetTransferBytes)
+	}
+
+	var xfer oortx.TaprootAssetTransfer
+	if err := xfer.UnmarshalBinary(rawTransfer); err != nil {
+		return nil, fmt.Errorf("decode indexed asset transfer "+
+			"container: %w", err)
+	}
+	if err := xfer.Validate(len(targetCheckpoints)); err != nil {
+		return nil, fmt.Errorf("validate indexed asset transfer "+
+			"container: %w", err)
+	}
+
+	arkPkg := bytes.Clone(xfer.ArkPackage)
+	if err := m.validateAssetPackageBytes(
+		arkPkg, job.VTXOOutpoint, job.TaprootAssetAmount,
+	); err != nil {
+		return nil, err
+	}
+
+	if m.verifyAssetPackage == nil {
+		return nil, fmt.Errorf("asset recovery package verifier not " +
+			"configured")
+	}
+
+	verifyReq := oor.IncomingAssetVerification{
+		SessionID: oor.SessionID(targetArk.UnsignedTx.TxHash()),
+		Recipient: oor.ArkRecipientOutput{
+			OutputIndex: job.VTXOOutpoint.Index,
+			PkScript:    bytes.Clone(desc.PkScript),
+			Value:       desc.Amount,
+			Asset: &oortx.RecipientAsset{
+				Ref:    desc.TaprootAssetRef,
+				Amount: job.TaprootAssetAmount,
+				Root:   *job.TaprootAssetRoot,
+			},
+		},
+		ArkPSBT:              targetArk,
+		FinalCheckpointPSBTs: targetCheckpoints,
+		AncestorPackages:     ancestorPackages,
+		Metadata: oor.IncomingVTXOMetadata{
+			Ancestry:       desc.Ancestry,
+			RoundID:        desc.RoundID,
+			CommitmentTxID: desc.CommitmentTxID,
+			BatchExpiry:    desc.BatchExpiry,
+			ChainDepth:     desc.ChainDepth,
+			CreatedHeight:  desc.CreatedHeight,
+		},
+		TaprootAssetTransfer: &xfer,
+	}
+	if err := m.verifyAssetPackage(ctx, verifyReq); err != nil {
+		return nil, fmt.Errorf("verify indexed asset recovery "+
+			"package: %w", err)
+	}
+
+	return arkPkg, nil
+}
+
+// validateRecoveryAssetSealedPackage ensures an asset recovery descriptor
+// carries a decodable sealed tap-sdk package matching job.TaprootAssetAmount
+// before SaveVTXO or ForceExit runs.
+func (m *vhtlcRecoveryTargetMaterializer) validateRecoveryAssetSealedPackage(
+	desc *vtxo.Descriptor, job vhtlcrecovery.RecoveryJob) error {
+
+	if desc == nil {
+		return fmt.Errorf("asset recovery descriptor is nil")
+	}
+	if len(desc.TaprootAssetSealedPackage) == 0 {
+		return fmt.Errorf("asset recovery target %s missing "+
+			"sealed package", desc.Outpoint)
+	}
+
+	return m.validateAssetPackageBytes(
+		desc.TaprootAssetSealedPackage, desc.Outpoint,
+		job.TaprootAssetAmount,
+	)
+}
+
+func (m *vhtlcRecoveryTargetMaterializer) validateAssetPackageBytes(
+	arkPkg []byte, outpoint wire.OutPoint, expectedAmount uint64) error {
+
+	decode := m.decodeAssetPackage
+	if decode == nil {
+		decode = validateRecoveryAssetPackageBytes
+	}
+
+	return decode(arkPkg, outpoint, expectedAmount)
+}
+
+func validateRecoveryAssetPackageBytes(arkPkg []byte, outpoint wire.OutPoint,
+	expectedAmount uint64) error {
+
+	if len(arkPkg) == 0 {
+		return fmt.Errorf("asset recovery target %s missing "+
+			"sealed package", outpoint)
+	}
+	sources, err := tapassets.DecodeAssetVTXOClaimInputs(arkPkg, outpoint)
+	if err != nil {
+		return fmt.Errorf("decode asset recovery sealed package for "+
+			"%s: %w", outpoint, err)
+	}
+	var total uint64
+	for _, src := range sources {
+		if src.Amount > math.MaxUint64-total {
+			return fmt.Errorf("asset recovery package amount "+
+				"overflow for %s", outpoint)
+		}
+		total += src.Amount
+	}
+	if total != expectedAmount {
+		return fmt.Errorf("asset recovery package holds %d units, job "+
+			"expects %d", total, expectedAmount)
+	}
+
+	return nil
 }

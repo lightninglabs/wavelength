@@ -6492,6 +6492,14 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 		)
 	}
 
+	exitPolicyResolver := unrollpolicy.ExitSpendPolicyResolver{
+		Jobs:     recoveryStore,
+		Preimage: preimages,
+	}
+	assetClaimer := s.unrollAssetClaimer(
+		chainSourceRef, exitPolicyResolver,
+	)
+
 	registry := unroll.NewUnrollRegistryActor(unroll.RegistryConfig{
 		Store: &unroll.DBRegistryStore{
 			UEStore: ueStore,
@@ -6510,11 +6518,8 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 		MaxSweepFeeRateSatPerVByte: s.unrollMaxFeeRate(),
 		SweepFeeRateFallbackSatPerVByte: s.
 			unrollSweepFeeRateFallback(),
-		ExitSpendPolicyResolver: unrollpolicy.ExitSpendPolicyResolver{
-			Jobs:     recoveryStore,
-			Preimage: preimages,
-		},
-		AssetClaimer: s.unrollAssetClaimer(chainSourceRef),
+		ExitSpendPolicyResolver: exitPolicyResolver,
+		AssetClaimer:            assetClaimer,
 		ArmedExitPolicy: func(ctx context.Context,
 			target wire.OutPoint) (unroll.ExitPolicyKind, string,
 			bool, error) {
@@ -6538,6 +6543,8 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 	)
 	materializer.fetchTarget = s.fetchIndexedRecoveryTarget
 	materializer.authenticateExpiry = s.expiryAuthenticator
+	materializer.assetsEnabled = assetClaimer != nil
+	materializer.verifyAssetPackage = s.incomingAssetVerifier()
 	recoverySvc, err := coordinator.NewService(coordinator.ServiceConfig{
 		Store:  recoveryStore,
 		Unroll: coordinator.NewActorUnrollRegistry(registry.Ref()),
