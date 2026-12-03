@@ -474,6 +474,111 @@ func TestDropCustomForfeitInputsKeepsExistingVTXORow(t *testing.T) {
 	store.AssertExpectations(t)
 }
 
+// TestDropCustomForfeitInputsNeverDeletesUntrackedWalletAssetVTXO verifies that
+// dropping an outpoint that was never synthesized by custom forfeit activation
+// fails safe and never deletes the wallet-owned VTXO row from storage.
+func TestDropCustomForfeitInputsNeverDeletesUntrackedWalletAssetVTXO(
+	t *testing.T) {
+
+	t.Parallel()
+
+	system := actor.NewActorSystem()
+	t.Cleanup(func() {
+		require.NoError(t, system.Shutdown(context.Background()))
+	})
+
+	store := &MockVTXOStore{}
+	mgr := &Manager{
+		cfg: &ManagerConfig{
+			Store:       store,
+			ActorSystem: system,
+			ChainSource: noopChainSourceRef{},
+			RoundActor:  newMockRoundActorRef(t),
+		},
+		actors: make(map[wire.OutPoint]VTXOActorRef),
+	}
+
+	desc := makeDescriptor(t, 1_000, 93)
+	desc.Status = VTXOStatusLive
+	root := chainhash.HashH([]byte("wallet-asset-vtxo"))
+	desc.TaprootAssetRoot = &root
+	desc.TaprootAssetRef = "asset:01010101010101010101010101010101" +
+		"01010101010101010101010101010101"
+	desc.TaprootAssetAmount = 500
+
+	store.On("GetVTXO", mock.Anything, desc.Outpoint).Return(
+		desc, nil,
+	).Times(2)
+
+	dropResult := mgr.Receive(
+		t.Context(), &DropCustomForfeitInputsRequest{
+			Outpoints: []wire.OutPoint{desc.Outpoint},
+		},
+	)
+	dropRespVal, err := dropResult.Unpack()
+	require.NoError(t, err)
+
+	dropResp, ok := dropRespVal.(*DropCustomForfeitInputsResponse)
+	require.True(t, ok)
+	require.Equal(t, 1, dropResp.DroppedCount)
+
+	store.AssertNotCalled(
+		t, "DeleteVTXO", mock.Anything, desc.Outpoint,
+	)
+	store.AssertExpectations(t)
+}
+
+// TestDropCustomForfeitInputsDeletesUntrackedSwapRowAfterRestart verifies that
+// after a daemon restart (when customForfeitSynthetic is empty), dropping a
+// plain Bitcoin custom-forfeit swap row still deletes the temporary row so it
+// never leaks into the wallet's live VTXO set.
+func TestDropCustomForfeitInputsDeletesUntrackedSwapRowAfterRestart(
+	t *testing.T) {
+
+	t.Parallel()
+
+	system := actor.NewActorSystem()
+	t.Cleanup(func() {
+		require.NoError(t, system.Shutdown(context.Background()))
+	})
+
+	store := &MockVTXOStore{}
+	mgr := &Manager{
+		cfg: &ManagerConfig{
+			Store:       store,
+			ActorSystem: system,
+			ChainSource: noopChainSourceRef{},
+			RoundActor:  newMockRoundActorRef(t),
+		},
+		actors: make(map[wire.OutPoint]VTXOActorRef),
+	}
+
+	desc := makeDescriptor(t, 42_000, 94)
+	desc.Status = VTXOStatusLive
+
+	store.On("GetVTXO", mock.Anything, desc.Outpoint).Return(
+		desc, nil,
+	).Once()
+	store.On("DeleteVTXO", mock.Anything, desc.Outpoint).Return(
+		nil,
+	).Once()
+
+	dropResult := mgr.Receive(
+		t.Context(), &DropCustomForfeitInputsRequest{
+			Outpoints: []wire.OutPoint{desc.Outpoint},
+		},
+	)
+	dropRespVal, err := dropResult.Unpack()
+	require.NoError(t, err)
+
+	dropResp, ok := dropRespVal.(*DropCustomForfeitInputsResponse)
+	require.True(t, ok)
+	require.Equal(t, 1, dropResp.DroppedCount)
+	require.NotContains(t, mgr.actors, desc.Outpoint)
+
+	store.AssertExpectations(t)
+}
+
 func oppositeCompressedParity(t *testing.T,
 	key *btcec.PublicKey) *btcec.PublicKey {
 

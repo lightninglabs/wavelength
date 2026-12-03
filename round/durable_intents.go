@@ -329,16 +329,23 @@ func encodeDurableForfeit(req types.ForfeitRequest) ([]byte, error) {
 			tlv.MakePrimitiveRecord(11, &assetAmount),
 		)
 	}
+	if req.IsCustom {
+		isCustom := uint8(1)
+		records = append(
+			records, tlv.MakePrimitiveRecord(13, &isCustom),
+		)
+	}
 
 	return encodeDurableFields(records...)
 }
 
 // decodeDurableForfeit restores both authorization and collaborative paths as
-// well as optional local asset metadata.
+// well as optional local asset metadata and custom-input ownership.
 func decodeDurableForfeit(raw []byte) (types.ForfeitRequest, error) {
 	var req types.ForfeitRequest
 	var point, auth, spend, assetRef []byte
 	var amount, assetAmount uint64
+	var isCustom uint8
 	err := decodeDurableFieldsWithOptional(
 		raw,
 		[]tlv.Record{
@@ -350,6 +357,7 @@ func decodeDurableForfeit(raw []byte) (types.ForfeitRequest, error) {
 		[]tlv.Record{
 			tlv.MakePrimitiveRecord(9, &assetRef),
 			tlv.MakePrimitiveRecord(11, &assetAmount),
+			tlv.MakePrimitiveRecord(13, &isCustom),
 		},
 	)
 	if err != nil {
@@ -358,6 +366,7 @@ func decodeDurableForfeit(raw []byte) (types.ForfeitRequest, error) {
 	req.Amount = btcutil.Amount(int64(amount))
 	req.AssetRef = string(assetRef)
 	req.AssetAmount = assetAmount
+	req.IsCustom = isCustom != 0
 	if err := req.ValidateAssetFields(); err != nil {
 		return req, err
 	}
@@ -379,6 +388,13 @@ func decodeDurableForfeit(raw []byte) (types.ForfeitRequest, error) {
 		if err != nil {
 			return req, err
 		}
+	}
+	// Legacy checkpoints written before TLV 13 existed inferred custom
+	// ownership from AuthSpend/ForfeitSpend on plain Bitcoin forfeits.
+	if !req.IsCustom && req.AssetRef == "" &&
+		(req.AuthSpend != nil || req.ForfeitSpend != nil) {
+
+		req.IsCustom = true
 	}
 
 	return req, nil

@@ -521,12 +521,13 @@ func (s *PendingRoundAssembly) processEvent(ctx context.Context,
 			)
 		}
 
-		// Untagged requests retain the historic pkScript deduplication
-		// so wallet-driven and auto-expiry paths racing the same
-		// replacement do not double-pay it. Tagged refresh requests
-		// deduplicate by their source outpoint instead: distinct
-		// same-policy inputs legitimately require one replacement each
-		// even when pkScripts are identical.
+		// Untagged plain Bitcoin requests retain the historic pkScript
+		// deduplication so wallet-driven and auto-expiry paths racing
+		// the same replacement do not double-pay it. Tagged refresh
+		// requests deduplicate by their source outpoint instead, and
+		// asset requests never participate in uncomposed pkScript
+		// deduplication so same-owner asset and Bitcoin outputs cannot
+		// collapse into one replacement.
 		vtxoScriptSeen := fn.NewSet[string]()
 		untaggedVTXOScriptSeen := fn.NewSet[string]()
 		refreshSourceSeen := fn.NewSet[wire.OutPoint]()
@@ -542,11 +543,16 @@ func (s *PendingRoundAssembly) processEvent(ctx context.Context,
 				), nil
 			}
 
+			if v.RefreshSourceOutpoint != nil {
+				refreshSourceSeen.Add(*v.RefreshSourceOutpoint)
+			}
+			if v.AssetRef != "" {
+				continue
+			}
+
 			vtxoScriptSeen.Add(string(pkScript))
 			if v.RefreshSourceOutpoint == nil {
 				untaggedVTXOScriptSeen.Add(string(pkScript))
-			} else {
-				refreshSourceSeen.Add(*v.RefreshSourceOutpoint)
 			}
 		}
 
@@ -561,6 +567,19 @@ func (s *PendingRoundAssembly) processEvent(ctx context.Context,
 					true,
 					fn.None[RoundID](),
 				), nil
+			}
+
+			if newVTXO.AssetRef != "" {
+				if newVTXO.RefreshSourceOutpoint != nil {
+					source := *newVTXO.RefreshSourceOutpoint
+					if refreshSourceSeen.Contains(source) {
+						continue
+					}
+					refreshSourceSeen.Add(source)
+				}
+				updatedVTXOs = append(updatedVTXOs, newVTXO)
+
+				continue
 			}
 
 			key := string(pkScript)
@@ -3765,9 +3784,10 @@ func (s *PartialSigsSentState) transitionToForfeitCollection(
 }
 
 // forfeitRollbackOutpoints splits forfeits into standard wallet reservations
-// that should be released and custom refresh inputs that should be dropped when
-// a round fails before signing. Custom forfeits carry explicit spend paths
-// because they are not normal wallet VTXOs.
+// that should be released and temporary custom refresh inputs (IsCustom=true)
+// that should be dropped when a round fails before signing. Wallet-owned asset
+// forfeits carry AuthSpend for composed BIP-322 auth but have IsCustom=false
+// and must always be released back to LiveState rather than dropped.
 func forfeitRollbackOutpoints(requests []types.ForfeitRequest) ([]wire.OutPoint,
 	[]wire.OutPoint) {
 
@@ -3783,7 +3803,7 @@ func forfeitRollbackOutpoints(requests []types.ForfeitRequest) ([]wire.OutPoint,
 		}
 
 		op := *req.VTXOOutpoint
-		if req.AuthSpend != nil || req.ForfeitSpend != nil {
+		if req.IsCustom {
 			if _, ok := customSeen[op]; ok {
 				continue
 			}

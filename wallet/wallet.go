@@ -2044,6 +2044,7 @@ func (a *Ark) handleRefreshCustomVTXOs(ctx context.Context,
 			Amount:       input.Amount,
 			AuthSpend:    input.AuthSpend,
 			ForfeitSpend: input.ForfeitSpend,
+			IsCustom:     true,
 		})
 		vtxos = append(vtxos, types.VTXORequest{
 			PolicyTemplate: append(

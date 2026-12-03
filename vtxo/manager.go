@@ -3693,21 +3693,17 @@ func (m *Manager) respawnCustomForfeitBaseActor(ctx context.Context,
 }
 
 // dropCustomForfeitSynthetic forgets and returns the synthetic-descriptor bit
-// for a custom signer actor. Missing entries default to true for compatibility
-// with actors created before this field was introduced; those actors were
-// historically treated as rollback-owned descriptors.
-func (m *Manager) dropCustomForfeitSynthetic(op wire.OutPoint) bool {
+// for a custom signer actor, together with whether this manager tracked the
+// outpoint in memory.
+func (m *Manager) dropCustomForfeitSynthetic(op wire.OutPoint) (bool, bool) {
 	if m.customForfeitSynthetic == nil {
-		return true
+		return false, false
 	}
 
 	synthetic, ok := m.customForfeitSynthetic[op]
 	delete(m.customForfeitSynthetic, op)
-	if !ok {
-		return true
-	}
 
-	return synthetic
+	return synthetic, ok
 }
 
 // rollbackActivatedCustomForfeitInputs drops custom signer overlays created by
@@ -3754,7 +3750,32 @@ func (m *Manager) handleDropCustomForfeitInputs(ctx context.Context,
 			delete(m.actors, op)
 		}
 
-		synthetic := m.dropCustomForfeitSynthetic(op)
+		synthetic, tracked := m.dropCustomForfeitSynthetic(op)
+		if !tracked {
+			// After a restart the in-memory synthetic map is empty.
+			// Preserve legacy custom-swap teardown (deleting the
+			// temporary swap row) while refusing to delete any row
+			// carrying a Taproot Asset commitment.
+			desc, err := m.cfg.Store.GetVTXO(ctx, op)
+			switch {
+			case err == nil && desc != nil &&
+				desc.TaprootAssetRoot != nil:
+
+				synthetic = false
+
+			case err == nil, errors.Is(err, ErrVTXONotFound):
+				synthetic = true
+
+			default:
+				errs = append(
+					errs, fmt.Errorf("inspect custom "+
+						"forfeit input %s: %w", op,
+						err),
+				)
+
+				continue
+			}
+		}
 		if !synthetic {
 			if err := m.respawnCustomForfeitBaseActor(
 				ctx, op,
