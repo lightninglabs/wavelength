@@ -374,10 +374,10 @@ func transitionWithOutbox(nextState State,
 //     flip Sweep.Status to Confirmed and remember its block height.
 //     This is what graduates AwaitingSweepConfirmation → Completed.
 //
-//   - A proof-graph node: move the txid from InFlightTxids to
-//     ConfirmedTxids. If this happens to be the target transaction
-//     itself we also record TargetConfirmHeight — the planner needs
-//     that to compute when the CSV delay has matured.
+//   - A proof-graph node: move the txid and its in-proof ancestors from
+//     InFlightTxids to ConfirmedTxids. If this happens to be the target
+//     transaction itself we also record TargetConfirmHeight — the
+//     planner needs that to compute when the CSV delay has matured.
 //
 // Height is always advanced (max of current and event height) so late
 // confirmations for earlier blocks do not roll the clock back.
@@ -400,15 +400,7 @@ func applyConfirmedEvent(job *JobState, event *TxConfirmedEvent,
 		return
 	}
 
-	job.PlannerState.ConfirmedTxids = appendUniqueSorted(
-		job.PlannerState.ConfirmedTxids, event.Txid,
-	)
-	job.PlannerState.InFlightTxids = removeHash(
-		job.PlannerState.InFlightTxids, event.Txid,
-	)
-	job.DeferredCheckpoints = removeDeferredCheckpoint(
-		job.DeferredCheckpoints, event.Txid,
-	)
+	confirmWithAncestors(job, env, event.Txid)
 
 	if env != nil && env.Proof != nil &&
 		event.Txid == env.Proof.TargetOutpoint().Hash &&
@@ -419,6 +411,47 @@ func applyConfirmedEvent(job *JobState, event *TxConfirmedEvent,
 
 	if event.Height > job.Height {
 		job.Height = event.Height
+	}
+}
+
+// confirmWithAncestors records txid and its in-proof ancestors as confirmed.
+// Proof edges come from each node's own inputs, so a confirmed node proves its
+// ancestors confirmed. Notifications for one block arrive in no fixed order,
+// and a child can be reported before a parent.
+func confirmWithAncestors(job *JobState, env *Environment,
+	txid chainhash.Hash) {
+
+	pending := []chainhash.Hash{txid}
+	for len(pending) > 0 {
+		next := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+
+		// Planner validation guarantees that a recorded node already
+		// has its ancestors recorded.
+		if containsHash(job.PlannerState.ConfirmedTxids, next) {
+			continue
+		}
+
+		job.PlannerState.ConfirmedTxids = appendUniqueSorted(
+			job.PlannerState.ConfirmedTxids, next,
+		)
+		job.PlannerState.InFlightTxids = removeHash(
+			job.PlannerState.InFlightTxids, next,
+		)
+		job.DeferredCheckpoints = removeDeferredCheckpoint(
+			job.DeferredCheckpoints, next,
+		)
+
+		if env == nil || env.Proof == nil {
+			continue
+		}
+
+		// Planner validation rejects a txid outside the proof.
+		parents, err := env.Proof.ParentTxids(next)
+		if err != nil {
+			continue
+		}
+		pending = append(pending, parents...)
 	}
 }
 

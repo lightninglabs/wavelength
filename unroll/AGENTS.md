@@ -356,6 +356,11 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/unroll.<
   network fallback or a policy-owned emergency rate permits construction
   without a fresh estimate; vHTLC policies use the latter because another
   valid leaf can race either recovery action.
+- **A confirmed proof node confirms its ancestry.** Proof edges come from
+  each node's own inputs, so recording a confirmation also records every
+  unrecorded in-proof ancestor. Spend watches and txconfirm report the
+  transactions of one block in no fixed order; recording only the reported
+  child would fail planner validation and stop the FSM.
 - **Reissue fails hard on missing state.** The
   `ReissueInFlightTransactions` and `ReissueSweepConfirmation`
   outbox branches return errors on a missing proof node or nil
