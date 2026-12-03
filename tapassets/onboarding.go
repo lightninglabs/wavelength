@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -102,9 +103,18 @@ func onboardingProofFiles(request *OnboardingRequest) [][]byte {
 // OnboardingKeyDeriver returns the next wallet-owned standard VTXO key.
 type OnboardingKeyDeriver func(context.Context) (*keychain.KeyDescriptor, error)
 
+// OnboardingLeaf describes one committed issuance leaf inside a published
+// onboarding output.
+type OnboardingLeaf struct {
+	IssuanceID    tapsdk.AssetID
+	Amount        uint64
+	ScriptKey     tapsdk.PubKey
+	OPTrueWitness [][]byte
+}
+
 // OnboardingResult describes a boarding output accepted by the asset backend
-// for publication. Callers must wait for confirmation and export its proof
-// using ScriptKey before joining a round.
+// for publication. Callers must wait for confirmation and export each leaf's
+// proof before joining a round.
 type OnboardingResult struct {
 	Outpoint         wire.OutPoint
 	ValueSat         int64
@@ -121,12 +131,17 @@ type OnboardingResult struct {
 	// Digest scopes the output's deterministic asset script key.
 	Digest tapsdk.Hash
 
-	// ScriptKey identifies the proof in the asset backend; the OP_TRUE
-	// output is not part of the asset wallet's spendable inventory.
+	// ScriptKey identifies the first leaf's proof in the asset backend.
+	// Multi-issuance deposits inspect Leaves.
 	ScriptKey tapsdk.PubKey
 
-	// OPTrueWitness authorizes the asset transition into a round.
+	// OPTrueWitness authorizes the first leaf's asset transition into a
+	// round. Multi-issuance deposits inspect Leaves.
 	OPTrueWitness [][]byte
+
+	// Leaves carries every committed issuance leaf on the boarding output,
+	// ordered by IssuanceID.
+	Leaves []OnboardingLeaf
 }
 
 type onboardingDriver interface {
@@ -1062,7 +1077,7 @@ type onboardingAssetInput struct {
 }
 
 // verifyInputs matches proofs to wallet inventory and requires complete
-// selection of each spent anchor from one issuance.
+// selection of each spent anchor across any issuances of the requested asset.
 func (o *Onboarder) verifyInputs(ctx context.Context,
 	request *OnboardingRequest) (tapsdk.AssetRef, []onboardingAssetInput,
 	error) {
@@ -1088,8 +1103,10 @@ func (o *Onboarder) verifyInputs(ctx context.Context,
 	}
 	var (
 		inputs   = make([]onboardingAssetInput, 0, len(proofs))
-		selected = make(map[onboardingRecord]struct{}, len(proofs))
-		issuance tapsdk.AssetID
+		selected = make(
+			map[onboardingRecord]struct{}, len(proofs),
+		)
+		issuanceCounts = make(map[tapsdk.AssetID]int)
 	)
 	for idx, proofFile := range proofs {
 		verified, err := o.inventory.VerifyProof(ctx, proofFile)
@@ -1118,11 +1135,12 @@ func (o *Onboarder) verifyInputs(ctx context.Context,
 				"selects asset record twice", idx)
 		}
 		selected[id] = struct{}{}
-		if idx > 0 && issuance != tip.IssuanceID {
-			return "", nil, fmt.Errorf("onboarding requires " +
-				"funding from one issuance")
+		issuanceCounts[tip.IssuanceID]++
+		if issuanceCounts[tip.IssuanceID] > MaxTransitionInputs {
+			return "", nil, fmt.Errorf("%w: issuance %x exceeds %d",
+				ErrTooManyTransitionInputs, tip.IssuanceID[:],
+				MaxTransitionInputs)
 		}
-		issuance = tip.IssuanceID
 
 		var anchor *tapsdk.ManagedUtxo
 		for _, candidate := range utxos {
@@ -1252,14 +1270,22 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 	committed *commitResult) (*OnboardingResult, error) {
 
 	wantInputs := len(onboardingProofFiles(request))
-	wantOutputs := 1
-	if state.Change != nil {
-		wantOutputs = 2
-	}
 	if committed == nil || len(committed.inputs) != wantInputs ||
-		len(committed.outputs) != wantOutputs {
+		len(committed.outputs) == 0 {
 		return nil, fmt.Errorf("onboarding package must contain %d "+
-			"inputs and %d outputs", wantInputs, wantOutputs)
+			"inputs and at least one output", wantInputs)
+	}
+	for idx := range committed.outputs {
+		logicalID := committed.outputs[idx].logicalOutputID
+		if logicalID == onboardingOutputID ||
+			(state.Change != nil &&
+				logicalID == onboardingChangeID) {
+
+			continue
+		}
+
+		return nil, fmt.Errorf("onboarding package committed "+
+			"unexpected output %q", logicalID)
 	}
 	if committed.fundingMode != customanchor.FundingCallerFundedExact {
 		return nil, fmt.Errorf("onboarding package funding mode %d is "+
@@ -1274,7 +1300,7 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 	if err != nil {
 		return nil, err
 	}
-	output, err := committedOutput(committed, onboardingOutputID)
+	boardingOutputs, err := committedOutputs(committed, onboardingOutputID)
 	if err != nil {
 		return nil, err
 	}
@@ -1283,7 +1309,10 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 	if state.Change != nil {
 		wantTotal += state.Change.Amount
 	}
-	var inputTotal uint64
+	var (
+		inputTotal     uint64
+		inputIssuances = make(map[tapsdk.AssetID]struct{})
+	)
 	for idx := range committed.inputs {
 		input := committed.inputs[idx]
 		if !input.assetRef.Equivalent(assetRef) {
@@ -1295,37 +1324,68 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 				"amounts overflow")
 		}
 		inputTotal += input.amount
+		inputIssuances[input.issuanceID] = struct{}{}
 	}
 	if inputTotal != wantTotal {
 		return nil, fmt.Errorf("onboarding package spends %d units, "+
 			"the boarding and change carry %d", inputTotal,
 			wantTotal)
 	}
-	if !output.assetRef.Equivalent(assetRef) ||
-		output.amount != request.AssetAmount {
+	if boardingOutputs.amount != request.AssetAmount {
 		return nil, fmt.Errorf("onboarding package asset selection " +
 			"mismatch")
 	}
-	if output.anchorOutputIndex != 0 || output.anchorValueSat !=
+
+	first := boardingOutputs.outputs[0]
+	if first.anchorOutputIndex != 0 || first.anchorValueSat !=
 		int64(request.CarrierValueSat) {
 		return nil, fmt.Errorf("onboarding package output shape " +
 			"mismatch")
 	}
-	if output.anchorOutpoint.Index != output.anchorOutputIndex {
+	if first.anchorOutpoint.Index != first.anchorOutputIndex {
 		return nil, fmt.Errorf("onboarding package output index " +
 			"mismatch")
 	}
-	if output.taprootAssetRoot == (tapsdk.Hash{}) ||
-		output.taprootMerkleRoot == (tapsdk.Hash{}) {
+	if first.taprootAssetRoot == (tapsdk.Hash{}) ||
+		first.taprootMerkleRoot == (tapsdk.Hash{}) {
 		return nil, fmt.Errorf("onboarding package root hints are " +
 			"missing")
 	}
-	if len(output.proofBlob) == 0 {
-		return nil, fmt.Errorf("onboarding package proof update is " +
-			"missing")
-	}
 
-	root := chainhash.Hash(output.taprootAssetRoot)
+	leaves := make([]OnboardingLeaf, 0, len(boardingOutputs.outputs))
+	for idx := range boardingOutputs.outputs {
+		out := &boardingOutputs.outputs[idx]
+		if !out.assetRef.Equivalent(assetRef) {
+			return nil, fmt.Errorf("onboarding package asset " +
+				"selection mismatch")
+		}
+		if len(out.proofBlob) == 0 {
+			return nil, fmt.Errorf("onboarding package proof " +
+				"update is missing")
+		}
+		if out.scriptMode != customanchor.AssetScriptOPTrue ||
+			len(out.opTrueWitness) == 0 {
+			return nil, fmt.Errorf("onboarding package output %d "+
+				"is not OP_TRUE locked", idx)
+		}
+		leaves = append(leaves, OnboardingLeaf{
+			IssuanceID:    out.issuanceID,
+			Amount:        out.amount,
+			ScriptKey:     out.scriptKey,
+			OPTrueWitness: cloneByteSlices(out.opTrueWitness),
+		})
+	}
+	slices.SortFunc(leaves, func(a, b OnboardingLeaf) int {
+		if c := bytes.Compare(
+			a.IssuanceID[:], b.IssuanceID[:],
+		); c != 0 {
+			return c
+		}
+
+		return bytes.Compare(a.ScriptKey[:], b.ScriptKey[:])
+	})
+
+	root := chainhash.Hash(first.taprootAssetRoot)
 	composed, err := arkscript.ComposeWithSiblingRoot(
 		policy.CompiledPolicy, root,
 	)
@@ -1340,17 +1400,17 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 	if err != nil {
 		return nil, err
 	}
-	if output.anchorOutputIndex >= uint32(len(packet.UnsignedTx.TxOut)) {
+	if first.anchorOutputIndex >= uint32(len(packet.UnsignedTx.TxOut)) {
 		return nil, fmt.Errorf("onboarding package output index is " +
 			"out of range")
 	}
-	anchorOutput := packet.UnsignedTx.TxOut[output.anchorOutputIndex]
-	if anchorOutput.Value != output.anchorValueSat {
+	anchorOutput := packet.UnsignedTx.TxOut[first.anchorOutputIndex]
+	if anchorOutput.Value != first.anchorValueSat {
 		return nil, fmt.Errorf("committed onboarding anchor does not " +
 			"match VTXO policy and root")
 	}
 	if err := validateOutputCommitment(
-		anchorOutput, policy.InternalKey, policy.RootHash, output,
+		anchorOutput, policy.InternalKey, policy.RootHash, first,
 	); err != nil {
 		return nil, fmt.Errorf("committed onboarding output: %w", err)
 	}
@@ -1359,49 +1419,54 @@ func onboardingResultFromCommit(request *OnboardingRequest,
 			"mismatch")
 	}
 	outpoint := wire.OutPoint{
-		Hash:  chainhash.Hash(output.anchorOutpoint.Txid),
-		Index: output.anchorOutpoint.Index,
+		Hash:  chainhash.Hash(first.anchorOutpoint.Txid),
+		Index: first.anchorOutpoint.Index,
 	}
 	if packet.UnsignedTx.TxHash() != outpoint.Hash {
 		return nil, fmt.Errorf("onboarding package outpoint mismatch")
 	}
+	multiIssuance := len(inputIssuances) > 1
 	if err := checkOnboardingChange(
-		state.Change, committed, packet.UnsignedTx,
+		state.Change, assetRef, multiIssuance, committed,
+		packet.UnsignedTx,
 	); err != nil {
 		return nil, fmt.Errorf("committed onboarding change: %w", err)
 	}
 
 	return &OnboardingResult{
 		Outpoint:         outpoint,
-		ValueSat:         output.anchorValueSat,
-		AssetRef:         output.assetRef.String(),
-		AssetAmount:      output.amount,
+		ValueSat:         first.anchorValueSat,
+		AssetRef:         assetRef.String(),
+		AssetAmount:      boardingOutputs.amount,
 		ActualFeeSat:     committed.actualFeeSat,
 		PolicyTemplate:   append([]byte(nil), state.PolicyTemplate...),
 		PkScript:         pkScript,
 		TaprootAssetRoot: root,
-		ScriptKey:        output.scriptKey,
+		ScriptKey:        leaves[0].ScriptKey,
 		OwnerKey:         ownerKey,
 		OperatorKey:      request.OperatorKey,
 		ExitDelay:        request.ExitDelay,
 		Digest:           digest,
-		OPTrueWitness:    cloneByteSlices(output.opTrueWitness),
+		OPTrueWitness:    cloneByteSlices(leaves[0].OPTrueWitness),
+		Leaves:           leaves,
 	}, nil
 }
 
 // checkOnboardingChange binds the committed change to its saved amount,
 // output index, and wallet keys.
-func checkOnboardingChange(change *onboardingChange, committed *commitResult,
+func checkOnboardingChange(change *onboardingChange, assetRef tapsdk.AssetRef,
+	multiIssuance bool, committed *commitResult,
 	anchorTx *wire.MsgTx) error {
 
 	if change == nil {
 		return nil
 	}
 
-	out, err := committedOutput(committed, onboardingChangeID)
+	changeOutputs, err := committedOutputs(committed, onboardingChangeID)
 	if err != nil {
 		return err
 	}
+	out := changeOutputs.outputs[0]
 	if out.anchorOutputIndex != onboardingChangeOutputIndex {
 		return fmt.Errorf("output index %d, want %d",
 			out.anchorOutputIndex, onboardingChangeOutputIndex)
@@ -1409,21 +1474,41 @@ func checkOnboardingChange(change *onboardingChange, committed *commitResult,
 	if out.anchorOutpoint.Index != out.anchorOutputIndex {
 		return fmt.Errorf("outpoint index mismatch")
 	}
-	if out.amount != change.Amount {
-		return fmt.Errorf("amount %d, want %d", out.amount,
+	if changeOutputs.amount != change.Amount {
+		return fmt.Errorf("amount %d, want %d", changeOutputs.amount,
 			change.Amount)
 	}
 	if out.anchorValueSat != change.OutputValueSat {
 		return fmt.Errorf("value %d, want %d", out.anchorValueSat,
 			change.OutputValueSat)
 	}
-	if out.scriptMode != scriptExternal {
-		return fmt.Errorf("script mode %d is not the pinned external "+
-			"wallet key", out.scriptMode)
-	}
-	if out.scriptKey != change.ScriptKey.PubKey {
-		return fmt.Errorf("script key does not reproduce the pinned " +
-			"wallet key")
+	for idx := range changeOutputs.outputs {
+		leaf := &changeOutputs.outputs[idx]
+		if !leaf.assetRef.Equivalent(assetRef) {
+			return fmt.Errorf("change output %d asset ref mismatch",
+				idx)
+		}
+		if leaf.scriptMode != scriptExternal {
+			return fmt.Errorf("script mode %d is not the pinned "+
+				"external wallet key", leaf.scriptMode)
+		}
+		if multiIssuance {
+			expectedKey, err := customanchor.DeriveUniqueScriptKey(
+				change.ScriptKey, leaf.issuanceID,
+			)
+			if err != nil {
+				return fmt.Errorf("derive change output %d "+
+					"unique script key: %w", idx, err)
+			}
+			if leaf.scriptKey != expectedKey {
+				return fmt.Errorf("change output %d script "+
+					"key does not reproduce the pinned "+
+					"wallet key", idx)
+			}
+		} else if leaf.scriptKey != change.ScriptKey.PubKey {
+			return fmt.Errorf("script key does not reproduce the " +
+				"pinned wallet key")
+		}
 	}
 	if out.taprootAssetRoot == (tapsdk.Hash{}) ||
 		out.taprootMerkleRoot == (tapsdk.Hash{}) {

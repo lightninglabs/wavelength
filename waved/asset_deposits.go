@@ -99,7 +99,8 @@ type assetDepositStore interface {
 	MarkAssetDepositPublished(context.Context, string,
 		*db.AssetDepositOutput) error
 
-	MarkAssetDepositConfirmed(context.Context, string, []byte, uint32) error
+	MarkAssetDepositConfirmedLeaves(context.Context, string,
+		[]db.AssetDepositLeaf, uint32) error
 
 	SetAssetDepositError(context.Context, string, string) error
 
@@ -331,6 +332,15 @@ func (d *assetDepositService) fund(ctx context.Context,
 			req.RequestID, err)
 	}
 
+	leaves := make([]db.AssetDepositLeaf, len(result.Leaves))
+	for idx, leaf := range result.Leaves {
+		leaves[idx] = db.AssetDepositLeaf{
+			IssuanceID:    leaf.IssuanceID,
+			Amount:        leaf.Amount,
+			ScriptKey:     bytes.Clone(leaf.ScriptKey[:]),
+			OPTrueWitness: cloneWitnessStack(leaf.OPTrueWitness),
+		}
+	}
 	output := &db.AssetDepositOutput{
 		Outpoint:         result.Outpoint,
 		ValueSat:         result.ValueSat,
@@ -342,6 +352,7 @@ func (d *assetDepositService) fund(ctx context.Context,
 		ScriptKey:        bytes.Clone(result.ScriptKey[:]),
 		TaprootAssetRoot: result.TaprootAssetRoot,
 		OPTrueWitness:    result.OPTrueWitness,
+		Leaves:           leaves,
 	}
 	err = d.store.MarkAssetDepositPublished(ctx, req.RequestID, output)
 	if err != nil {
@@ -539,7 +550,7 @@ func (d *assetDepositService) confirmPublished(ctx context.Context) {
 		if deposit.Output == nil {
 			continue
 		}
-		proof, height, err := tapassets.ExportOnboardedProof(
+		proofs, height, err := tapassets.ExportOnboardedProofs(
 			ctx, d.backend, deposit.Output.Outpoint,
 		)
 		if errors.Is(err, tapassets.ErrOnboardedProofPending) {
@@ -556,8 +567,15 @@ func (d *assetDepositService) confirmPublished(ctx context.Context) {
 			continue
 		}
 
-		err = d.store.MarkAssetDepositConfirmed(
-			ctx, deposit.Request.RequestID, proof, height,
+		leaves, err := attachConfirmedLeafProofs(deposit, proofs)
+		if err != nil {
+			d.recordError(ctx, deposit.Request.RequestID, err)
+
+			continue
+		}
+
+		err = d.store.MarkAssetDepositConfirmedLeaves(
+			ctx, deposit.Request.RequestID, leaves, height,
 		)
 		if err != nil {
 			d.recordError(ctx, deposit.Request.RequestID, err)
@@ -570,8 +588,119 @@ func (d *assetDepositService) confirmPublished(ctx context.Context) {
 				"outpoint", deposit.Output.Outpoint.String(),
 			),
 			slog.Int("height", int(height)),
+			slog.Int("leaves", len(leaves)),
 		)
 	}
+}
+
+// attachConfirmedLeafProofs matches every exported onboarding proof to its
+// published leaf on the deposit output, returning the confirmed leaves in the
+// published order. Legacy single-leaf rows without stored issuance IDs match
+// by script key.
+func attachConfirmedLeafProofs(deposit *db.AssetDeposit,
+	proofs []tapassets.OnboardedProof) ([]db.AssetDepositLeaf, error) {
+
+	expected := deposit.EffectiveLeaves()
+	if len(expected) == 0 {
+		return nil, fmt.Errorf("asset deposit %s has no leaves",
+			deposit.Request.RequestID)
+	}
+	if len(proofs) != len(expected) {
+		return nil, fmt.Errorf("asset deposit %s exported %d "+
+			"proof(s), expected %d", deposit.Request.RequestID,
+			len(proofs), len(expected))
+	}
+
+	byIssuance := make(
+		map[[32]byte]tapassets.OnboardedProof, len(proofs),
+	)
+	for _, proof := range proofs {
+		if len(proof.ProofFile) == 0 {
+			return nil, fmt.Errorf("asset deposit %s exported an "+
+				"empty proof for issuance %x",
+				deposit.Request.RequestID, proof.IssuanceID[:])
+		}
+		if _, dup := byIssuance[proof.IssuanceID]; dup {
+			return nil, fmt.Errorf("asset deposit %s exported "+
+				"duplicate issuance %x",
+				deposit.Request.RequestID, proof.IssuanceID[:])
+		}
+		byIssuance[proof.IssuanceID] = proof
+	}
+
+	var total uint64
+	matched := make(map[[32]byte]struct{}, len(expected))
+	confirmed := make([]db.AssetDepositLeaf, len(expected))
+	for idx, leaf := range expected {
+		var (
+			proof tapassets.OnboardedProof
+			ok    bool
+		)
+		if leaf.IssuanceID == ([32]byte{}) {
+			if len(proofs) != 1 {
+				return nil, fmt.Errorf("asset deposit %s leaf "+
+					"%d is missing its issuance ID",
+					deposit.Request.RequestID, idx)
+			}
+			proof = proofs[0]
+			ok = true
+			leaf.IssuanceID = proof.IssuanceID
+		} else {
+			proof, ok = byIssuance[leaf.IssuanceID]
+		}
+		if !ok {
+			return nil, fmt.Errorf("asset deposit %s missing "+
+				"proof for issuance %x",
+				deposit.Request.RequestID, leaf.IssuanceID[:])
+		}
+		if !bytes.Equal(proof.ScriptKey[:], leaf.ScriptKey) {
+			return nil, fmt.Errorf("asset deposit %s issuance %x "+
+				"script key mismatch",
+				deposit.Request.RequestID, leaf.IssuanceID[:])
+		}
+		if proof.Amount != 0 && proof.Amount != leaf.Amount {
+			return nil, fmt.Errorf("asset deposit %s issuance %x "+
+				"exported amount %d, expected %d",
+				deposit.Request.RequestID, leaf.IssuanceID[:],
+				proof.Amount, leaf.Amount)
+		}
+		if _, dup := matched[leaf.IssuanceID]; dup {
+			return nil, fmt.Errorf("asset deposit %s repeats "+
+				"issuance %x", deposit.Request.RequestID,
+				leaf.IssuanceID[:])
+		}
+		matched[leaf.IssuanceID] = struct{}{}
+
+		if leaf.Amount > math.MaxUint64-total {
+			return nil, fmt.Errorf("asset deposit %s leaf amounts "+
+				"overflow", deposit.Request.RequestID)
+		}
+		total += leaf.Amount
+
+		leaf.ProofFile = bytes.Clone(proof.ProofFile)
+		confirmed[idx] = leaf
+	}
+	if total != deposit.Request.AssetAmount {
+		return nil, fmt.Errorf("asset deposit %s leaf amounts sum to "+
+			"%d, expected %d", deposit.Request.RequestID, total,
+			deposit.Request.AssetAmount)
+	}
+
+	return confirmed, nil
+}
+
+// cloneWitnessStack deep-copies a witness stack.
+func cloneWitnessStack(stack [][]byte) [][]byte {
+	if len(stack) == 0 {
+		return nil
+	}
+
+	cloned := make([][]byte, len(stack))
+	for idx := range stack {
+		cloned[idx] = bytes.Clone(stack[idx])
+	}
+
+	return cloned
 }
 
 // recordError stores the latest failure of a deposit.

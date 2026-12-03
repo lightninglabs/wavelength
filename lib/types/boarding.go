@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -441,6 +442,17 @@ func (r *VTXORequest) HasLocalOwner() bool {
 	return r != nil && r.OwnerKey.PubKey != nil
 }
 
+// BoardingAssetLeaf carries one asset issuance leaf committed in a Taproot
+// Asset boarding output: its confirmed proof file and spend witness stack.
+type BoardingAssetLeaf struct {
+	// Proof is the leaf's confirmed proof file.
+	Proof []byte
+
+	// Witness is the witness stack that spends this leaf in the round's
+	// commitment transition.
+	Witness [][]byte
+}
+
 // BoardingRequest represents a request to board the Ark via a UTXO.
 type BoardingRequest struct {
 	// Outpoint represents the UTXO that will be used as input to the batch
@@ -510,6 +522,31 @@ type BoardingRequest struct {
 	// by design — so it stays outside the auth digest. The operator must
 	// verify it against the proved script key before accepting the deposit.
 	AssetWitness [][]byte
+
+	// AssetLeaves carries every asset issuance leaf committed in the
+	// boarding output. When populated, it takes precedence over the
+	// singular AssetProof and AssetWitness fields.
+	AssetLeaves []BoardingAssetLeaf
+}
+
+// EffectiveAssetLeaves returns the request's asset leaves, normalizing legacy
+// singular AssetProof/AssetWitness fields into a one-element slice when
+// AssetLeaves is empty.
+func (b *BoardingRequest) EffectiveAssetLeaves() []BoardingAssetLeaf {
+	if b == nil {
+		return nil
+	}
+	if len(b.AssetLeaves) != 0 {
+		return b.AssetLeaves
+	}
+	if len(b.AssetProof) == 0 && len(b.AssetWitness) == 0 {
+		return nil
+	}
+
+	return []BoardingAssetLeaf{{
+		Proof:   b.AssetProof,
+		Witness: b.AssetWitness,
+	}}
 }
 
 // ValidateAssetFields checks the signed asset claim's shape. Proof and witness
@@ -521,7 +558,8 @@ func (b *BoardingRequest) ValidateAssetFields() error {
 	if b.AssetRef == "" {
 		if b.AssetAmount != 0 || len(b.AssetDigest) != 0 ||
 			len(b.AssetCommitmentLeafHash) != 0 ||
-			len(b.AssetProof) != 0 || len(b.AssetWitness) != 0 {
+			len(b.AssetProof) != 0 || len(b.AssetWitness) != 0 ||
+			len(b.AssetLeaves) != 0 {
 			return fmt.Errorf("boarding asset fields require an " +
 				"asset ref")
 		}
@@ -533,8 +571,41 @@ func (b *BoardingRequest) ValidateAssetFields() error {
 		return fmt.Errorf("asset boarding requires a non-zero amount " +
 			"and 32-byte digest and commitment leaf hash")
 	}
+	for idx, leaf := range b.AssetLeaves {
+		if len(leaf.Proof) == 0 || len(leaf.Witness) == 0 {
+			return fmt.Errorf("asset boarding leaf %d requires "+
+				"proof and witness", idx)
+		}
+	}
+	if len(b.AssetLeaves) > 0 &&
+		(len(b.AssetProof) > 0 || len(b.AssetWitness) > 0) {
+
+		if len(b.AssetLeaves) != 1 ||
+			!bytes.Equal(b.AssetLeaves[0].Proof, b.AssetProof) ||
+			!equalByteSlices(
+				b.AssetLeaves[0].Witness, b.AssetWitness,
+			) {
+			return fmt.Errorf("asset boarding legacy fields " +
+				"disagree with asset leaves")
+		}
+	}
 
 	return nil
+}
+
+// equalByteSlices reports whether two nested byte slices are element-for-
+// element identical.
+func equalByteSlices(a, b [][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // BoardingInputSignature represents the client's signature for a boarding

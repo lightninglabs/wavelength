@@ -59,6 +59,11 @@ func TestAssetBoardingProtoRoundTrip(t *testing.T) {
 		}},
 	}
 	encoded := request.ToProto().UnwrapOrFail(t)
+	pbJoin := encoded.(*roundpb.JoinRoundRequest)
+	require.Empty(
+		t, pbJoin.BoardingRequests[0].AssetLeaves, "single-leaf "+
+			"boarding must not duplicate proof into asset_leaves",
+	)
 	snapshot := proto.Clone(encoded)
 	var decoded JoinRoundRequest
 	require.NoError(t, decoded.FromProto(encoded))
@@ -72,6 +77,109 @@ func TestAssetBoardingProtoRoundTrip(t *testing.T) {
 	disclosure.AssetWitness[0][0]++
 	disclosure.AssetWitness[1] = []byte{5}
 	require.True(t, proto.Equal(snapshot, encoded))
+}
+
+// TestAssetBoardingMultiLeafProtoRoundTrip preserves multiple issuance leaves
+// across proto serialization without sharing mutable slices with the wire.
+func TestAssetBoardingMultiLeafProtoRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	_, owner := btcec.PrivKeyFromBytes([]byte{1})
+	_, operator := btcec.PrivKeyFromBytes([]byte{2})
+	policy, err := arkscript.EncodeStandardVTXOTemplate(
+		owner, operator, 144,
+	)
+	require.NoError(t, err)
+
+	request := &JoinRoundRequest{
+		BatchSlot: fn.Some(batchschedule.Selection{
+			ScheduleID: batchschedule.ID{1},
+			Cutoff:     time.Unix(1_800_000_000, 0).UTC(),
+		}),
+		BoardingRequests: []types.BoardingRequest{{
+			Outpoint: &wire.OutPoint{
+				Index: 2,
+			},
+			PolicyTemplate: policy,
+			AssetRef: "group:" +
+				"02020202020202020202020202020202" +
+				"0202020202020202020202020202020202",
+			AssetAmount: 4_000,
+			AssetDigest: bytes.Repeat([]byte{2}, 32),
+			AssetCommitmentLeafHash: bytes.Repeat(
+				[]byte{3}, 32,
+			),
+			AssetLeaves: []types.BoardingAssetLeaf{
+				{
+					Proof: []byte("proof-issuance-1"),
+					Witness: [][]byte{
+						{
+							0x51,
+						},
+						{
+							0xc0,
+							0x01,
+						},
+					},
+				},
+				{
+					Proof: []byte("proof-issuance-2"),
+					Witness: [][]byte{
+						{
+							0x51,
+						},
+						{
+							0xc0,
+							0x02,
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	encoded := request.ToProto().UnwrapOrFail(t)
+	pbReq, ok := encoded.(*roundpb.JoinRoundRequest)
+	require.True(t, ok)
+	pbBoard := pbReq.BoardingRequests[0]
+	require.Len(t, pbBoard.AssetLeaves, 2)
+	require.Empty(t, pbBoard.AssetProof)
+	require.Empty(t, pbBoard.AssetWitness)
+
+	snapshot := proto.Clone(encoded)
+	var decoded JoinRoundRequest
+	require.NoError(t, decoded.FromProto(encoded))
+
+	got := &decoded.BoardingRequests[0]
+	require.Len(t, got.AssetLeaves, 2)
+	require.Equal(
+		t, request.BoardingRequests[0].AssetLeaves, got.AssetLeaves,
+	)
+	require.Empty(t, got.AssetProof)
+	require.Empty(t, got.AssetWitness)
+
+	roundTrip := decoded.ToProto().UnwrapOrFail(t)
+	require.True(t, proto.Equal(encoded, roundTrip))
+
+	got.AssetLeaves[0].Proof[0]++
+	got.AssetLeaves[0].Witness[0][0]++
+	require.True(t, proto.Equal(snapshot, encoded))
+
+	// A proto with an empty leaf entry is rejected.
+	var bad JoinRoundRequest
+	err = bad.FromProto(&roundpb.JoinRoundRequest{
+		BoardingRequests: []*roundpb.BoardingRequest{{
+			PolicyTemplate:          policy,
+			AssetRef:                request.BoardingRequests[0].AssetRef,
+			AssetAmount:             4_000,
+			AssetDigest:             bytes.Repeat([]byte{2}, 32),
+			AssetCommitmentLeafHash: bytes.Repeat([]byte{3}, 32),
+			AssetLeaves: []*roundpb.BoardingAssetLeaf{{
+				Proof: []byte("missing-witness"),
+			}},
+		}},
+	})
+	require.Error(t, err)
 }
 
 // TestAssetBoardingProtoRejectsMalformedClaim checks both transport boundaries

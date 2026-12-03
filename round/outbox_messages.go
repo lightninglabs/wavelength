@@ -301,20 +301,31 @@ func (m *JoinRoundRequest) ToProto() fn.Result[proto.Message] {
 			)
 		}
 
+		leaves := req.EffectiveAssetLeaves()
 		br := &roundpb.BoardingRequest{
 			AssetRef:    req.AssetRef,
 			AssetAmount: req.AssetAmount,
 			AssetDigest: bytes.Clone(req.AssetDigest),
-			AssetProof: bytes.Clone(
-				req.AssetProof,
-			),
 			AssetCommitmentLeafHash: bytes.Clone(
 				req.AssetCommitmentLeafHash,
 			),
-			AssetWitness: cloneAssetWitness(
-				req.AssetWitness,
-			),
 			PolicyTemplate: policyTemplate,
+		}
+		if len(leaves) == 1 {
+			br.AssetProof = bytes.Clone(leaves[0].Proof)
+			br.AssetWitness = cloneAssetWitness(leaves[0].Witness)
+		} else if len(leaves) > 1 {
+			br.AssetLeaves = make(
+				[]*roundpb.BoardingAssetLeaf, len(leaves),
+			)
+			for j, leaf := range leaves {
+				br.AssetLeaves[j] = &roundpb.BoardingAssetLeaf{
+					Proof: bytes.Clone(leaf.Proof),
+					Witness: cloneAssetWitness(
+						leaf.Witness,
+					),
+				}
+			}
 		}
 		if req.Outpoint != nil {
 			br.Outpoint = roundpb.OutpointToProto(
@@ -1109,4 +1120,23 @@ func cloneAssetWitness(witness [][]byte) [][]byte {
 	}
 
 	return result
+}
+
+// cloneBoardingAssetLeaves deep-copies a slice of boarding asset leaves.
+func cloneBoardingAssetLeaves(
+	leaves []types.BoardingAssetLeaf) []types.BoardingAssetLeaf {
+
+	if len(leaves) == 0 {
+		return nil
+	}
+
+	cloned := make([]types.BoardingAssetLeaf, len(leaves))
+	for idx, leaf := range leaves {
+		cloned[idx] = types.BoardingAssetLeaf{
+			Proof:   bytes.Clone(leaf.Proof),
+			Witness: cloneAssetWitness(leaf.Witness),
+		}
+	}
+
+	return cloned
 }

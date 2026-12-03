@@ -11,7 +11,7 @@ import (
 )
 
 const GetAssetDeposit = `-- name: GetAssetDeposit :one
-SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at FROM asset_deposits WHERE request_id = $1
+SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits WHERE request_id = $1
 `
 
 func (q *Queries) GetAssetDeposit(ctx context.Context, requestID string) (AssetDeposit, error) {
@@ -47,12 +47,13 @@ func (q *Queries) GetAssetDeposit(ctx context.Context, requestID string) (AssetD
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Leaves,
 	)
 	return i, err
 }
 
 const GetAssetDepositByOutpoint = `-- name: GetAssetDepositByOutpoint :one
-SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at FROM asset_deposits
+SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits
 WHERE outpoint_hash = $1 AND outpoint_index = $2
 `
 
@@ -94,6 +95,7 @@ func (q *Queries) GetAssetDepositByOutpoint(ctx context.Context, arg GetAssetDep
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Leaves,
 	)
 	return i, err
 }
@@ -305,7 +307,7 @@ func (q *Queries) ListAssetDepositClaimsByStatus(ctx context.Context, status str
 }
 
 const ListAssetDeposits = `-- name: ListAssetDeposits :many
-SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at FROM asset_deposits ORDER BY created_at, request_id
+SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits ORDER BY created_at, request_id
 `
 
 func (q *Queries) ListAssetDeposits(ctx context.Context) ([]AssetDeposit, error) {
@@ -347,6 +349,7 @@ func (q *Queries) ListAssetDeposits(ctx context.Context) ([]AssetDeposit, error)
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Leaves,
 		); err != nil {
 			return nil, err
 		}
@@ -362,7 +365,7 @@ func (q *Queries) ListAssetDeposits(ctx context.Context) ([]AssetDeposit, error)
 }
 
 const ListAssetDepositsByStatus = `-- name: ListAssetDepositsByStatus :many
-SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at FROM asset_deposits WHERE status = $1
+SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits WHERE status = $1
 ORDER BY created_at, request_id
 `
 
@@ -405,6 +408,7 @@ func (q *Queries) ListAssetDepositsByStatus(ctx context.Context, status string) 
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Leaves,
 		); err != nil {
 			return nil, err
 		}
@@ -446,6 +450,7 @@ UPDATE asset_deposits SET
     status = 'confirmed',
     proof_file = $2,
     confirmed_height = $3,
+    leaves = COALESCE($5, leaves),
     last_error = '',
     updated_at = $4
 WHERE request_id = $1 AND status = 'published'
@@ -456,9 +461,10 @@ type MarkAssetDepositConfirmedParams struct {
 	ProofFile       []byte
 	ConfirmedHeight sql.NullInt32
 	UpdatedAt       int64
+	Leaves          []byte
 }
 
-// MarkAssetDepositConfirmed stores the output's confirmed proof. Only a
+// MarkAssetDepositConfirmed stores the output's confirmed proofs. Only a
 // published deposit moves.
 func (q *Queries) MarkAssetDepositConfirmed(ctx context.Context, arg MarkAssetDepositConfirmedParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, MarkAssetDepositConfirmed,
@@ -466,6 +472,7 @@ func (q *Queries) MarkAssetDepositConfirmed(ctx context.Context, arg MarkAssetDe
 		arg.ProofFile,
 		arg.ConfirmedHeight,
 		arg.UpdatedAt,
+		arg.Leaves,
 	)
 	if err != nil {
 		return 0, err
@@ -489,6 +496,7 @@ UPDATE asset_deposits SET
     script_key = $12,
     taproot_asset_root = $13,
     op_true_witness = $14,
+    leaves = $16,
     last_error = '',
     updated_at = $15
 WHERE request_id = $1 AND status = 'funding'
@@ -510,6 +518,7 @@ type MarkAssetDepositPublishedParams struct {
 	TaprootAssetRoot []byte
 	OpTrueWitness    []byte
 	UpdatedAt        int64
+	Leaves           []byte
 }
 
 // MarkAssetDepositPublished stores the funded output and its boarding claim.
@@ -531,6 +540,7 @@ func (q *Queries) MarkAssetDepositPublished(ctx context.Context, arg MarkAssetDe
 		arg.TaprootAssetRoot,
 		arg.OpTrueWitness,
 		arg.UpdatedAt,
+		arg.Leaves,
 	)
 	if err != nil {
 		return 0, err

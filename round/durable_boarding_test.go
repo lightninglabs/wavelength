@@ -120,6 +120,38 @@ func durableBoardingFixture(t testing.TB) BoardingIntent {
 					11,
 				},
 			},
+			AssetLeaves: []types.BoardingAssetLeaf{
+				{
+					Proof: []byte{
+						6,
+						7,
+					},
+					Witness: [][]byte{
+						{
+							9,
+						},
+						{
+							10,
+							11,
+						},
+					},
+				},
+				{
+					Proof: []byte{
+						12,
+						13,
+					},
+					Witness: [][]byte{
+						{
+							14,
+						},
+						{
+							15,
+							16,
+						},
+					},
+				},
+			},
 		},
 	}
 	requireDurableFixtureFields(
