@@ -71,6 +71,12 @@ type OORAssetInput struct {
 
 	// Verifier verifies the pieces' proof paths.
 	Verifier customanchor.ConfirmedProofVerifier
+
+	// CustomSpend optionally supplies the non-standard spend path (e.g. a
+	// composed vHTLC claim or timeout refund leaf) whose CLTV locktime and
+	// CSV sequence constraints must be stamped onto the checkpoint and Ark
+	// transactions before asset commitment.
+	CustomSpend *arkscript.SpendPath
 }
 
 // OORAssetOutput is one asset VTXO an OOR transfer creates.
@@ -178,6 +184,7 @@ func buildOORTransfer(ctx context.Context, driver oorTransferDriver,
 		[]oortx.CheckpointOutput, 0,
 		len(req.Inputs)+len(req.Checkpoints),
 	)
+	txContexts := make(map[chainhash.Hash]oorTxContext, len(req.Inputs))
 	var sources []*assetSpendSource
 	for idx := range req.Inputs {
 		checkpoint, err := commitOORCheckpoint(
@@ -198,6 +205,10 @@ func buildOORTransfer(ctx context.Context, driver oorTransferDriver,
 			result.CheckpointPackages, checkpoint.packageBytes,
 		)
 		checkpoints = append(checkpoints, checkpoint.output)
+		if req.Inputs[idx].CustomSpend != nil {
+			txContexts[checkpoint.output.Txid] =
+				checkpoint.txContext
+		}
 		sources = append(sources, checkpoint.sources...)
 	}
 	checkpoints = append(checkpoints, req.Checkpoints...)
@@ -205,7 +216,9 @@ func buildOORTransfer(ctx context.Context, driver oorTransferDriver,
 		return nil, err
 	}
 
-	ark, err := commitOORArk(ctx, driver, req, checkpoints, sources)
+	ark, err := commitOORArk(
+		ctx, driver, req, checkpoints, txContexts, sources,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("asset Ark transition: %w", err)
 	}
@@ -214,6 +227,29 @@ func buildOORTransfer(ctx context.Context, driver oorTransferDriver,
 	result.Recipients = ark.recipients
 
 	return result, nil
+}
+
+// validateOORCustomSpend verifies an optional custom spend path and confirms
+// that it binds to the spent VTXO's pkScript before committing any asset state.
+func validateOORCustomSpend(idx int, input *OORAssetInput) error {
+	if input.CustomSpend == nil {
+		return nil
+	}
+	if err := input.CustomSpend.Validate(); err != nil {
+		return fmt.Errorf("asset input %d custom spend: %w", idx, err)
+	}
+	if input.Checkpoint.SpentVTXO.Output == nil {
+		return fmt.Errorf("asset input %d custom spend requires spent "+
+			"VTXO output", idx)
+	}
+	if err := input.CustomSpend.VerifyBindsToPkScript(
+		input.Checkpoint.SpentVTXO.Output.PkScript,
+	); err != nil {
+		return fmt.Errorf("asset input %d custom spend does not bind "+
+			"to spent VTXO pkScript: %w", idx, err)
+	}
+
+	return nil
 }
 
 // validate checks the request before anything is committed.
@@ -254,6 +290,9 @@ func (r *OORTransferRequest) validate() error {
 		if input.Verifier == nil {
 			return fmt.Errorf("asset input %d verifier is required",
 				idx)
+		}
+		if err := validateOORCustomSpend(idx, input); err != nil {
+			return err
 		}
 		if len(input.Pieces) == 0 {
 			return fmt.Errorf("asset input %d holds no asset", idx)
@@ -355,6 +394,91 @@ func (r *OORTransferRequest) validate() error {
 	return nil
 }
 
+// oorTxContext carries transaction-level locktime and input sequence
+// constraints derived from a custom spend path.
+type oorTxContext struct {
+	lockTime uint32
+	sequence uint32
+}
+
+// oorCustomSpendSequence returns the tx input sequence required by spendPath.
+// CLTV paths require a non-final sequence even without an explicit CSV delay.
+func oorCustomSpendSequence(spendPath *arkscript.SpendPath) uint32 {
+	switch {
+	case spendPath == nil:
+		return wire.MaxTxInSequenceNum
+
+	case spendPath.RequiredSequence != 0:
+		return spendPath.RequiredSequence
+
+	case spendPath.RequiredLockTime != 0:
+		return wire.MaxTxInSequenceNum - 1
+
+	default:
+		return wire.MaxTxInSequenceNum
+	}
+}
+
+// applyOORCustomSpendContext stamps a custom spend path's locktime and input
+// sequence onto tx before asset commitment.
+func applyOORCustomSpendContext(tx *wire.MsgTx,
+	spendPath *arkscript.SpendPath) oorTxContext {
+
+	if tx == nil || spendPath == nil {
+		return oorTxContext{sequence: wire.MaxTxInSequenceNum}
+	}
+
+	if spendPath.RequiredLockTime != 0 {
+		tx.LockTime = spendPath.RequiredLockTime
+	}
+	seq := oorCustomSpendSequence(spendPath)
+	for i := range tx.TxIn {
+		tx.TxIn[i].Sequence = seq
+	}
+
+	return oorTxContext{
+		lockTime: spendPath.RequiredLockTime,
+		sequence: seq,
+	}
+}
+
+// applyOORArkTxContext mirrors per-checkpoint custom spend locktime and
+// sequence constraints onto the Ark transaction after checkpoint sorting,
+// rejecting incompatible mixed block-height and timestamp locktimes.
+func applyOORArkTxContext(tx *wire.MsgTx,
+	txContexts map[chainhash.Hash]oorTxContext) error {
+
+	if tx == nil || len(txContexts) == 0 {
+		return nil
+	}
+
+	var hasHeightLock, hasTimeLock bool
+	for i := range tx.TxIn {
+		meta, ok := txContexts[tx.TxIn[i].PreviousOutPoint.Hash]
+		if !ok {
+			continue
+		}
+		if meta.lockTime > 0 {
+			if meta.lockTime >= txscript.LockTimeThreshold {
+				hasTimeLock = true
+			} else {
+				hasHeightLock = true
+			}
+			if hasHeightLock && hasTimeLock {
+				return fmt.Errorf("cannot mix block-height " +
+					"and timestamp locktimes in one Ark " +
+					"transaction")
+			}
+			if meta.lockTime > tx.LockTime {
+				tx.LockTime = meta.lockTime
+			}
+		}
+		tx.TxIn[i].Sequence = meta.sequence
+	}
+
+	return nil
+}
+
 // oorCheckpoint is one committed checkpoint transition.
 type oorCheckpoint struct {
 	artifact     *oortx.CheckpointArtifact
@@ -362,6 +486,7 @@ type oorCheckpoint struct {
 	assetRoot    chainhash.Hash
 	packageBytes []byte
 	sources      []*assetSpendSource
+	txContext    oorTxContext
 }
 
 // commitOORCheckpoint moves an asset VTXO's pieces into its checkpoint output.
@@ -374,6 +499,9 @@ func commitOORCheckpoint(ctx context.Context, driver oorTransferDriver,
 	if err != nil {
 		return nil, err
 	}
+	txCtx := applyOORCustomSpendContext(
+		template.PSBT.UnsignedTx, input.CustomSpend,
+	)
 	tapscript, err := arkscript.CheckpointTapScript(
 		req.CheckpointPolicy, template.OwnerLeafScript,
 	)
@@ -498,6 +626,7 @@ func commitOORCheckpoint(ctx context.Context, driver oorTransferDriver,
 		assetRoot:    roots[0],
 		packageBytes: bytes.Clone(committed.packageBytes),
 		sources:      childSources,
+		txContext:    txCtx,
 	}, nil
 }
 
@@ -524,6 +653,7 @@ type oorArkOutput struct {
 // the previewed scripts sort into the order they were previewed in.
 func commitOORArk(ctx context.Context, driver oorTransferDriver,
 	req OORTransferRequest, checkpoints []oortx.CheckpointOutput,
+	txContexts map[chainhash.Hash]oorTxContext,
 	sources []*assetSpendSource) (*oorArk, error) {
 
 	outputs := make([]oorArkOutput, len(req.AssetOutputs))
@@ -561,8 +691,8 @@ func commitOORArk(ctx context.Context, driver oorTransferDriver,
 
 		for range maxOOROrderingRounds {
 			plan, err := planOORArk(
-				req, nonce, checkpoints, outputs, scripts,
-				assetInputs,
+				req, nonce, checkpoints, txContexts, outputs,
+				scripts, assetInputs,
 			)
 			if err != nil {
 				return nil, err
@@ -583,7 +713,8 @@ func commitOORArk(ctx context.Context, driver oorTransferDriver,
 			}
 
 			return commitPlannedOORArk(
-				ctx, driver, req, plan, sources, verifier,
+				ctx, driver, req, plan, txContexts, sources,
+				verifier,
 			)
 		}
 	}
@@ -603,7 +734,8 @@ type oorArkPlan struct {
 // planOORArk lays out the Ark transaction with asset outputs sorted under the
 // given scripts, and hands tap-sdk their uncomposed scripts.
 func planOORArk(req OORTransferRequest, nonce int,
-	checkpoints []oortx.CheckpointOutput, outputs []oorArkOutput,
+	checkpoints []oortx.CheckpointOutput,
+	txContexts map[chainhash.Hash]oorTxContext, outputs []oorArkOutput,
 	scripts [][]byte,
 	assetInputs []customanchor.AssetInput) (*oorArkPlan, error) {
 
@@ -620,6 +752,11 @@ func planOORArk(req OORTransferRequest, nonce int,
 
 	template, err := oortx.BuildArkPSBT(checkpoints, recipients)
 	if err != nil {
+		return nil, err
+	}
+	if err := applyOORArkTxContext(
+		template.UnsignedTx, txContexts,
+	); err != nil {
 		return nil, err
 	}
 
@@ -736,7 +873,8 @@ func (p *oorArkPlan) composedScripts(previews []outputCommitmentPreview) (
 // commitPlannedOORArk commits an Ark transition whose previewed scripts sort
 // into its layout, and fills in the asset outputs.
 func commitPlannedOORArk(ctx context.Context, driver oorTransferDriver,
-	req OORTransferRequest, plan *oorArkPlan, sources []*assetSpendSource,
+	req OORTransferRequest, plan *oorArkPlan,
+	txContexts map[chainhash.Hash]oorTxContext, sources []*assetSpendSource,
 	verifier customanchor.ConfirmedProofVerifier) (*oorArk, error) {
 
 	committed, err := driver.Commit(ctx, plan.request, verifier)
@@ -791,6 +929,9 @@ func commitPlannedOORArk(ctx context.Context, driver oorTransferDriver,
 	if err != nil {
 		return nil, fmt.Errorf("committed Ark outputs are not "+
 			"canonical: %w", err)
+	}
+	if err := applyOORArkTxContext(ark.UnsignedTx, txContexts); err != nil {
+		return nil, err
 	}
 	if ark.UnsignedTx.TxHash() != committedTx.TxHash() {
 		return nil, fmt.Errorf("committed Ark transaction is not " +

@@ -51,6 +51,13 @@ state.
   so restart replay reuses the same transaction.
 - `failed` means manual attention may be required; `cancelled` means recovery
   was safely superseded by cooperative completion or explicit cancellation.
+- Optional Taproot Asset metadata (`TaprootAssetRoot`, `TaprootAssetRef`,
+  `TaprootAssetAmount`) must be either all unset (plain Bitcoin vHTLC) or all
+  populated (`ValidateAssetMetadata`). For asset recovery jobs,
+  `vhtlcrecovery/unrollpolicy` composes the vHTLC policy via
+  `ComposeWithSiblingRoot`, exposes `ExitSpendPath()` and
+  `SignerKeyDescriptor()` for `unroll.AssetClaimer`, and refuses plain Bitcoin
+  `BuildSpendTx` with `vtxo.ErrAssetVTXORequiresTransition`.
 
 ## Deep Docs
 

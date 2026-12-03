@@ -201,6 +201,18 @@ Durable journals retain committed packages for restart recovery.
   path. Deposits from other clients are not in this wallet, so their anchor
   inventory comes from `customanchor.DeriveConfirmedProofInventory`, and the
   backend only verifies the confirmed proof chain.
+- **Custom spend tx-context is stamped before asset commitment.**
+  `OORAssetInput.CustomSpend` must bind to `Checkpoint.SpentVTXO.Output.PkScript`
+  (`VerifyBindsToPkScript`), rejects mixed block-height and timestamp locktimes
+  across Ark inputs, and stamps CLTV `LockTime` and non-final/CSV `Sequence`
+  constraints onto both checkpoint and Ark templates before `driver.Commit` so
+  composed vHTLC claim and timeout-refund transitions commit against the final
+  transaction IDs. `claimTemplate` propagates `ExitSpend.RequiredLockTime` and
+  `ExitSpend.Conditions` (e.g. preimage witnesses) on unilateral claims;
+  `claimRequestDigest` folds them in only when non-empty so standard deposit and
+  VTXO claim v1 digests stay byte-identical across upgrades. `Claimer.sign`
+  verifies the finalized witness with `txscript.NewEngine` against the claimed
+  output before journaling or publishing.
 
 ## Deep Docs
 

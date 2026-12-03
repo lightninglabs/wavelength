@@ -597,6 +597,92 @@ func TestPolicyScopeCommitsTemplate(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestPolicyScopeComposedAssetRoot verifies that an exact-policy query with
+// TaprootAssetRoot validates against the composed P2TR script, commits the
+// sibling root in TLV 14 under the Schnorr proof, and rejects uncomposed or
+// mismatched scripts.
+func TestPolicyScopeComposedAssetRoot(t *testing.T) {
+	t.Parallel()
+
+	key, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	receiver, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	contract, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender: key.PubKey(), Receiver: receiver.PubKey(),
+		Server: operator.PubKey(), PreimageHash: lntypes.Hash{2},
+		RefundLocktime: 1000, UnilateralClaimDelay: 144,
+		UnilateralRefundDelay:                144,
+		UnilateralRefundWithoutReceiverDelay: 144,
+	})
+	require.NoError(t, err)
+
+	uncomposedScript, err := contract.PkScript()
+	require.NoError(t, err)
+	assetRoot := chainhash.HashH([]byte("indexer-composed-asset-root"))
+	composed, err := contract.ComposeWithSiblingRoot(assetRoot)
+	require.NoError(t, err)
+	composedScript, err := composed.PkScript()
+	require.NoError(t, err)
+	policyBytes, err := contract.Template.Encode()
+	require.NoError(t, err)
+
+	client := New(
+		&recordingRPCClient{}, &PrivKeySchnorrSigner{
+			Key: key,
+		}, "test-server", "client:test",
+		fn.None[btclog.Logger](),
+	)
+
+	scope, err := client.newPolicyScope(t.Context(), TaprootScriptScope{
+		PkScript:         composedScript,
+		PolicyTemplate:   policyBytes,
+		TaprootAssetRoot: &assetRoot,
+	}, "list_vtxos_by_scripts")
+	require.NoError(t, err)
+	require.Equal(t, composedScript, scope.PkScript)
+
+	proof := scope.GetTaprootSchnorr()
+	var (
+		decodedPolicy []byte
+		decodedRoot   [32]byte
+	)
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(
+			proofTLVTypePolicyTemplate, &decodedPolicy,
+		),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypeTaprootAssetRoot, &decodedRoot,
+		),
+	)
+	require.NoError(t, err)
+	require.NoError(t, stream.DecodeP2P(bytes.NewReader(proof.Message)))
+	require.Equal(t, policyBytes, decodedPolicy)
+	require.Equal(t, [32]byte(assetRoot), decodedRoot)
+
+	sig, err := schnorr.ParseSignature(proof.Sig64)
+	require.NoError(t, err)
+	digest := chainhash.TaggedHash(proofTag(), proof.Message)
+	require.True(t, sig.Verify(digest[:], key.PubKey()))
+
+	// Uncomposed script must fail when TaprootAssetRoot is set.
+	_, err = client.newPolicyScope(t.Context(), TaprootScriptScope{
+		PkScript:         uncomposedScript,
+		PolicyTemplate:   policyBytes,
+		TaprootAssetRoot: &assetRoot,
+	}, "list_vtxos_by_scripts")
+	require.Error(t, err)
+
+	// Composed script must fail when TaprootAssetRoot is omitted.
+	_, err = client.newPolicyScope(t.Context(), TaprootScriptScope{
+		PkScript:       composedScript,
+		PolicyTemplate: policyBytes,
+	}, "list_vtxos_by_scripts")
+	require.Error(t, err)
+}
+
 // scriptAwareSigner records which lookup script was requested and only signs
 // when that lookup script matches expectedScript.
 type scriptAwareSigner struct {

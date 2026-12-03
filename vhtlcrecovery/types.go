@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 )
 
 const (
@@ -94,17 +96,25 @@ func ExitPolicyKindForAction(action string) (string, error) {
 
 // RecoveryJob is the durable vHTLC recovery control-plane row.
 type RecoveryJob struct {
-	ID             string
-	RequestID      string
-	SwapID         []byte
-	Direction      string
-	Action         string
-	State          string
-	VTXOOutpoint   wire.OutPoint
-	VTXOAmountSat  int64
-	SenderPubkey   []byte
-	ReceiverPubkey []byte
-	ServerPubkey   []byte
+	ID            string
+	RequestID     string
+	SwapID        []byte
+	Direction     string
+	Action        string
+	State         string
+	VTXOOutpoint  wire.OutPoint
+	VTXOAmountSat int64
+	// TaprootAssetRoot is the Taproot Asset commitment sibling root
+	// composed beside the vHTLC policy tree. Nil for plain Bitcoin vHTLCs.
+	TaprootAssetRoot *chainhash.Hash
+	// TaprootAssetRef identifies the Taproot Asset carried by this vHTLC.
+	TaprootAssetRef string
+	// TaprootAssetAmount is the number of Taproot Asset units carried by
+	// this vHTLC.
+	TaprootAssetAmount uint64
+	SenderPubkey       []byte
+	ReceiverPubkey     []byte
+	ServerPubkey       []byte
 	// RefundLocktime stores the vHTLC absolute locktime. It is signed to
 	// match sqlc's SQLite integer mapping; policy construction validates it
 	// before converting to the unsigned Bitcoin locktime domain.
@@ -144,4 +154,38 @@ func (j RecoveryJob) IsTerminal() bool {
 	return j.State == StateCompleted ||
 		j.State == StateCancelled ||
 		j.State == StateFailed
+}
+
+// IsAsset reports whether this recovery job targets a composed Taproot Asset
+// vHTLC.
+func (j RecoveryJob) IsAsset() bool {
+	return j.TaprootAssetRoot != nil
+}
+
+// ValidateAssetMetadata checks that the optional Taproot Asset fields are
+// either all unset (plain Bitcoin vHTLC) or all populated with a non-zero
+// commitment root, canonical parseable asset reference, and positive amount.
+func (j RecoveryJob) ValidateAssetMetadata() error {
+	if j.TaprootAssetRoot == nil {
+		if j.TaprootAssetRef != "" || j.TaprootAssetAmount != 0 {
+			return fmt.Errorf("vhtlc recovery asset ref/amount " +
+				"require taproot asset root")
+		}
+
+		return nil
+	}
+	if *j.TaprootAssetRoot == (chainhash.Hash{}) {
+		return fmt.Errorf("vhtlc recovery taproot asset root must be " +
+			"non-zero")
+	}
+	if j.TaprootAssetRef == "" || j.TaprootAssetAmount == 0 {
+		return fmt.Errorf("vhtlc recovery asset root requires asset " +
+			"ref and positive amount")
+	}
+	if _, err := tapsdk.ParseAssetRef(j.TaprootAssetRef); err != nil {
+		return fmt.Errorf("invalid vhtlc recovery asset ref %q: %w",
+			j.TaprootAssetRef, err)
+	}
+
+	return nil
 }

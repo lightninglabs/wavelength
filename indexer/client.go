@@ -171,6 +171,10 @@ const (
 
 	// proofTLVTypePolicyTemplate commits a custom output's complete policy.
 	proofTLVTypePolicyTemplate tlv.Type = 12
+
+	// proofTLVTypeTaprootAssetRoot optionally commits the 32-byte Taproot
+	// Asset sibling root composed into a custom policy output.
+	proofTLVTypeTaprootAssetRoot tlv.Type = 14
 )
 
 // New creates an Indexer client wrapper. The signer is used for all
@@ -317,14 +321,16 @@ func encodeProofTLVWithOwner(msgType, serverID, principal, purpose string,
 
 	return encodeProofTLVWithPolicy(
 		msgType, serverID, principal, purpose, pkScript, ownerPubKey,
-		nil, nonce, issuedAt, expiresAt,
+		nil, nil, nonce, issuedAt, expiresAt,
 	)
 }
 
-// encodeProofTLVWithPolicy commits the complete output policy into an owner
-// proof. The optional record is omitted for existing standard registrations.
+// encodeProofTLVWithPolicy commits the complete output policy (and optional
+// composed Taproot Asset sibling root) into an owner proof. Optional records
+// are omitted for existing standard registrations.
 func encodeProofTLVWithPolicy(msgType, serverID, principal, purpose string,
-	pkScript, ownerPubKey, policyTemplate, nonce []byte, issuedAt,
+	pkScript, ownerPubKey, policyTemplate []byte,
+	taprootAssetRoot *chainhash.Hash, nonce []byte, issuedAt,
 	expiresAt uint64) ([]byte, error) {
 
 	proofTypeBytes := []byte(msgType)
@@ -387,6 +393,14 @@ func encodeProofTLVWithPolicy(msgType, serverID, principal, purpose string,
 		records = append(
 			records, tlv.MakePrimitiveRecord(
 				proofTLVTypePolicyTemplate, &policyTemplate,
+			),
+		)
+	}
+	if taprootAssetRoot != nil {
+		rootBytes := append([]byte(nil), taprootAssetRoot[:]...)
+		records = append(
+			records, tlv.MakePrimitiveRecord(
+				proofTLVTypeTaprootAssetRoot, &rootBytes,
 			),
 		)
 	}
@@ -551,6 +565,12 @@ type TaprootScriptScope struct {
 	// registration-free funding query. The proof commits to this exact
 	// policy and output; empty preserves the existing scoped proof.
 	PolicyTemplate []byte
+
+	// TaprootAssetRoot optionally carries the 32-byte Taproot Asset
+	// sibling commitment root composed beside PolicyTemplate. When set,
+	// newPolicyScope verifies MatchesComposedPkScript and commits the root
+	// into the signed policy scope proof (TLV 14).
+	TaprootAssetRoot *chainhash.Hash
 }
 
 // newTaprootScope builds a ScriptScope proto with a TLV-encoded
@@ -634,7 +654,18 @@ func (c *Client) newPolicyScope(ctx context.Context, scope TaprootScriptScope,
 			"VTXO queries")
 	}
 	policy, err := arkscript.DecodePolicyTemplate(scope.PolicyTemplate)
-	if err != nil || !policy.MatchesPkScript(scope.PkScript) {
+	if err != nil {
+		return nil, fmt.Errorf("policy does not match pkScript")
+	}
+	var matched bool
+	if scope.TaprootAssetRoot != nil {
+		matched = policy.MatchesComposedPkScript(
+			scope.PkScript, *scope.TaprootAssetRoot,
+		)
+	} else {
+		matched = policy.MatchesPkScript(scope.PkScript)
+	}
+	if !matched {
 		return nil, fmt.Errorf("policy does not match pkScript")
 	}
 	key, err := proofOwnerPubKey(scope.PkScript, c.signer)
@@ -651,7 +682,8 @@ func (c *Client) newPolicyScope(ctx context.Context, scope TaprootScriptScope,
 	now := time.Now()
 	message, err := encodeProofTLVWithPolicy(
 		policyScopeMessageType, c.serverID, c.principal, purpose,
-		scope.PkScript, key, scope.PolicyTemplate, nonce,
+		scope.PkScript, key, scope.PolicyTemplate,
+		scope.TaprootAssetRoot, nonce,
 		uint64(
 			now.Unix(),
 		),

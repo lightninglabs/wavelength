@@ -15,6 +15,7 @@ import (
 	"github.com/lightninglabs/wavelength/lib/tx/arktx"
 	"github.com/lightninglabs/wavelength/unroll"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lntypes"
 )
@@ -203,8 +204,11 @@ type VHTLCExitSpendPolicy struct {
 	job       vhtlcrecovery.RecoveryJob
 	policy    *arkscript.VHTLCPolicy
 	spendPath *arkscript.SpendPath
+	pkScript  []byte
 	keyDesc   keychain.KeyDescriptor
 }
+
+var _ unroll.AssetExitSpendPolicy = (*VHTLCExitSpendPolicy)(nil)
 
 // NewClaimExitSpendPolicy creates a preimage claim exit policy. The caller
 // supplies the raw preimage from swap-owned state, and this constructor
@@ -214,6 +218,10 @@ type VHTLCExitSpendPolicy struct {
 func NewClaimExitSpendPolicy(job vhtlcrecovery.RecoveryJob,
 	preimage lntypes.Preimage) (*VHTLCExitSpendPolicy, error) {
 
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return nil, err
+	}
+
 	policy, err := policyFromJob(job)
 	if err != nil {
 		return nil, err
@@ -222,13 +230,30 @@ func NewClaimExitSpendPolicy(job vhtlcrecovery.RecoveryJob,
 		return nil, fmt.Errorf("preimage does not match recovery hash")
 	}
 
-	spendPath, err := policy.CompiledPolicy.SpendPathForNode(
-		policy.UnilateralClaimClosure, [][]byte{
-			preimage[:],
-		},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("unilateral claim spend path: %w", err)
+	var spendPath *arkscript.SpendPath
+	if job.TaprootAssetRoot != nil {
+		composed, err := policy.ComposeWithSiblingRoot(
+			*job.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose asset vhtlc "+
+				"unilateral claim: %w", err)
+		}
+		spendPath, err = composed.UnilateralClaimPath(preimage)
+		if err != nil {
+			return nil, fmt.Errorf("composed unilateral claim "+
+				"spend path: %w", err)
+		}
+	} else {
+		spendPath, err = policy.CompiledPolicy.SpendPathForNode(
+			policy.UnilateralClaimClosure, [][]byte{
+				preimage[:],
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("unilateral claim spend "+
+				"path: %w", err)
+		}
 	}
 
 	return newVHTLCExitSpendPolicy(job, policy, spendPath)
@@ -241,17 +266,37 @@ func NewClaimExitSpendPolicy(job vhtlcrecovery.RecoveryJob,
 func NewRefundWithoutReceiverExitSpendPolicy(job vhtlcrecovery.RecoveryJob) (
 	*VHTLCExitSpendPolicy, error) {
 
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return nil, err
+	}
+
 	policy, err := policyFromJob(job)
 	if err != nil {
 		return nil, err
 	}
 
-	spendPath, err := policy.CompiledPolicy.SpendPathForNode(
-		policy.UnilateralRefundWithoutReceiverClosure, nil,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("unilateral refund without receiver "+
-			"spend path: %w", err)
+	var spendPath *arkscript.SpendPath
+	if job.TaprootAssetRoot != nil {
+		composed, err := policy.ComposeWithSiblingRoot(
+			*job.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose asset vhtlc "+
+				"unilateral refund: %w", err)
+		}
+		spendPath, err = composed.UnilateralRefundWithoutReceiverPath()
+		if err != nil {
+			return nil, fmt.Errorf("composed unilateral refund "+
+				"without receiver spend path: %w", err)
+		}
+	} else {
+		spendPath, err = policy.CompiledPolicy.SpendPathForNode(
+			policy.UnilateralRefundWithoutReceiverClosure, nil,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("unilateral refund without "+
+				"receiver spend path: %w", err)
+		}
 	}
 
 	return newVHTLCExitSpendPolicy(job, policy, spendPath)
@@ -273,10 +318,32 @@ func newVHTLCExitSpendPolicy(job vhtlcrecovery.RecoveryJob,
 		return nil, err
 	}
 
+	var pkScript []byte
+	if job.TaprootAssetRoot != nil {
+		composed, err := policy.ComposeWithSiblingRoot(
+			*job.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("compose asset vhtlc "+
+				"pkscript: %w", err)
+		}
+		pkScript, err = composed.PkScript()
+		if err != nil {
+			return nil, fmt.Errorf("composed vhtlc pkscript: %w",
+				err)
+		}
+	} else {
+		pkScript, err = policy.PkScript()
+		if err != nil {
+			return nil, fmt.Errorf("vhtlc pkscript: %w", err)
+		}
+	}
+
 	return &VHTLCExitSpendPolicy{
 		job:       job,
 		policy:    policy,
 		spendPath: spendPath,
+		pkScript:  pkScript,
 		keyDesc: keychain.KeyDescriptor{
 			KeyLocator: keychain.KeyLocator{
 				Family: keychain.KeyFamily(job.SignerKeyFamily),
@@ -358,16 +425,63 @@ func (p *VHTLCExitSpendPolicy) ValidateTarget(target *wire.TxOut) error {
 		return fmt.Errorf("target output value must be positive")
 	}
 
-	pkScript, err := p.policy.PkScript()
-	if err != nil {
-		return fmt.Errorf("vhtlc pkscript: %w", err)
+	if len(p.pkScript) == 0 {
+		return fmt.Errorf("vhtlc pkscript missing")
 	}
-	if !bytes.Equal(target.PkScript, pkScript) {
+	if !bytes.Equal(target.PkScript, p.pkScript) {
 		return fmt.Errorf("target output pkscript does not match " +
 			"vhtlc policy")
 	}
 
 	return nil
+}
+
+// PkScript returns a copy of the expected target output script (composed with
+// the Taproot Asset sibling root when targeting an asset vHTLC).
+func (p *VHTLCExitSpendPolicy) PkScript() []byte {
+	if p == nil {
+		return nil
+	}
+
+	return bytes.Clone(p.pkScript)
+}
+
+// ExitSpendPath returns a copy of the compiled spend path (composed with the
+// Taproot Asset sibling root for asset vHTLCs) needed by the asset claimer.
+func (p *VHTLCExitSpendPolicy) ExitSpendPath() *arkscript.SpendPath {
+	if p == nil || p.spendPath == nil {
+		return nil
+	}
+
+	cloned := *p.spendPath
+	if p.spendPath.SpendInfo != nil {
+		infoCopy := *p.spendPath.SpendInfo
+		infoCopy.WitnessScript = bytes.Clone(
+			p.spendPath.WitnessScript,
+		)
+		infoCopy.ControlBlock = bytes.Clone(
+			p.spendPath.ControlBlock,
+		)
+		cloned.SpendInfo = &infoCopy
+	}
+	if len(p.spendPath.Conditions) > 0 {
+		cloned.Conditions = make([][]byte, len(p.spendPath.Conditions))
+		for i, cond := range p.spendPath.Conditions {
+			cloned.Conditions[i] = bytes.Clone(cond)
+		}
+	}
+
+	return &cloned
+}
+
+// SignerKeyDescriptor returns the local wallet key descriptor that signs this
+// unilateral vHTLC exit leaf.
+func (p *VHTLCExitSpendPolicy) SignerKeyDescriptor() keychain.KeyDescriptor {
+	if p == nil {
+		return keychain.KeyDescriptor{}
+	}
+
+	return p.keyDesc
 }
 
 // BuildSpendTx builds and signs the final vHTLC exit spend. It validates the
@@ -380,6 +494,10 @@ func (p *VHTLCExitSpendPolicy) BuildSpendTx(ctx context.Context,
 	// Unused today; kept for interface symmetry with policies that may
 	// need cancellable wallet or store work.
 	_ = ctx
+
+	if p != nil && p.job.TaprootAssetRoot != nil {
+		return nil, vtxo.ErrAssetVTXORequiresTransition
+	}
 
 	if err := p.ValidateTarget(req.TargetOutput); err != nil {
 		return nil, err
@@ -500,6 +618,11 @@ func policyFromJob(job vhtlcrecovery.RecoveryJob) (*arkscript.VHTLCPolicy,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if refundLocktime >= txscript.LockTimeThreshold {
+		return nil, fmt.Errorf("timestamp refund locktime %d is "+
+			"unsupported; block-height locktime required",
+			refundLocktime)
 	}
 	claimDelay, err := uint32Field(
 		job.UnilateralClaimDelay, "unilateral claim delay",

@@ -831,4 +831,17 @@ live status (`FailedPrecondition`), valid canonical asset ref admitted by the
 operator (`FailedPrecondition`), and at least one plain Bitcoin VTXO in the
 selection (`InvalidArgument`); and the `wallet.VTXOReader` adapter forwards
 `TaprootAssetRoot`, `TaprootAssetRef`, and `TaprootAssetAmount` so `wallet.Ark`
-can initiate composed asset refreshes.
+can initiate composed asset refreshes. Asset vHTLC recovery materialization
+(`vhtlc_recovery_target.go`, `vhtlc_recovery_indexed.go`) refuses asset jobs
+when `assetsEnabled` is false, queries composed scripts via `TaprootAssetRoot`,
+validates composed scripts via `MatchesComposedPkScript`, decodes the creating
+package's `WAVTAPOR` (`oortx.TaprootAssetTransfer`) container into its inner
+`TAPCAPKG` `ArkPackage`, verifies unit count (`DecodeAssetVTXOClaimInputs`) and
+`verifyAssetPackage` before `SaveVTXO` (failing closed rather than saving an
+empty or raw-container sealed package), and persists canonical asset metadata.
+`assetVTXOClaimer` resolves custom exit policies (`vhtlc_claim`,
+`vhtlc_refund_without_receiver`) through `unroll.ExitSpendPolicyResolver` /
+`unroll.AssetExitSpendPolicy`, enforces CLTV maturity
+(`ErrExitSpendNotMatured`), wraps deterministic failures with
+`unroll.ErrAssetClaimPermanent`, and keys VTXO claim journals by
+`vtxo/<outpoint>` before invoking `tapassets.Claimer`.

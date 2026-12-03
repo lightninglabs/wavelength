@@ -455,8 +455,17 @@ An unroll can materialize its presigned path, but its final Bitcoin sweep is
 withheld, including a sweep restored from a checkpoint.
 
 With an `AssetClaimer` configured, the matured exit of an asset VTXO is the
-claimer's claim instead: the leaf spent through its exit leaf into the asset
-wallet. The claim pays no fee, so `startSweep` hands it to txconfirm for CPFP
+claimer's claim instead (`ClaimAssetVTXO(ctx, AssetClaimRequest)` carries the
+VTXO descriptor, confirmation height hint, current chain height, and exit
+policy kind/ref so custom composed vHTLC exits can resolve
+`AssetExitSpendPolicy`, enforce CLTV maturity, and spend the matching composed
+exit leaf into the asset wallet, while standard asset VTXO exits spend their
+composed CSV exit leaf). `ErrExitSpendNotMatured` defers cleanly at debug
+level, transient claimer/chain errors retry at the next block, and
+`ErrAssetClaimPermanent` drives `SweepBuildFailedEvent` so deterministic
+configuration or package failures exhaust the bounded retry budget and surface
+in `last_error`. The claim pays no fee, so `startSweep` hands it to txconfirm
+for CPFP
 and follows it like a sweep, replacing any staged sweep. The asset backend
 leaves the claim's relay to the job, so the job asks txconfirm for
 `chainsource.DefaultFinalityDepth` confirmations and stays open, resuming the

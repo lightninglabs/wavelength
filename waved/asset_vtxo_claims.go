@@ -16,8 +16,8 @@ import (
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/unroll"
-	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/fn/v2"
+	"github.com/lightningnetwork/lnd/keychain"
 )
 
 const (
@@ -34,16 +34,17 @@ const (
 // unroll subsystem. It proves the asset from the VTXO's sealed package, with
 // the blocks that confirmed its tree path.
 type assetVTXOClaimer struct {
-	claimer     assetClaimer
-	chainSource chainSourceRef
+	claimer            assetClaimer
+	chainSource        chainSourceRef
+	exitPolicyResolver unroll.ExitSpendPolicyResolver
 }
 
 // ClaimAssetVTXO spends an asset VTXO through its owner's exit leaf into the
 // asset wallet. The claim journal returns the same claim for every call.
 func (c *assetVTXOClaimer) ClaimAssetVTXO(ctx context.Context,
-	desc *vtxo.Descriptor, heightHint uint32) (*wire.MsgTx, error) {
+	req unroll.AssetClaimRequest) (*wire.MsgTx, error) {
 
-	request, err := c.claimRequest(ctx, desc, heightHint)
+	request, err := c.claimRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -55,39 +56,131 @@ func (c *assetVTXOClaimer) ClaimAssetVTXO(ctx context.Context,
 	return result.Tx, nil
 }
 
+// resolvedAssetExitSpend holds the exit spend path and signing key resolved
+// for one asset VTXO claim.
+type resolvedAssetExitSpend struct {
+	spendPath *arkscript.SpendPath
+	ownerKey  keychain.KeyDescriptor
+}
+
+// resolveAssetExitSpend returns the composed exit spend path and owner signing
+// key for an asset VTXO claim. Standard VTXO exits use the composed standard
+// exit leaf; custom exit policies (such as vHTLC recovery) resolve their
+// composed spend path through exitPolicyResolver and enforce CLTV maturity.
+func (c *assetVTXOClaimer) resolveAssetExitSpend(ctx context.Context,
+	req unroll.AssetClaimRequest, output *wire.TxOut) (
+	resolvedAssetExitSpend, error) {
+
+	desc := req.VTXO
+	if req.ExitPolicyKind == "" ||
+		req.ExitPolicyKind == unroll.StandardVTXOTimeoutExitPolicyKind {
+
+		if desc.ClientKey.PubKey == nil || desc.OperatorKey == nil {
+			return resolvedAssetExitSpend{}, fmt.Errorf("%w: VTXO "+
+				"%v has no exit keys",
+				unroll.ErrAssetClaimPermanent, desc.Outpoint)
+		}
+		exitSpend, err := arkscript.ComposedBoardingExitSpend(
+			desc.ClientKey.PubKey, desc.OperatorKey,
+			desc.RelativeExpiry, *desc.TaprootAssetRoot,
+		)
+		if err != nil {
+			return resolvedAssetExitSpend{}, fmt.Errorf("%w: %w",
+				unroll.ErrAssetClaimPermanent, err)
+		}
+
+		return resolvedAssetExitSpend{
+			spendPath: exitSpend,
+			ownerKey:  desc.ClientKey,
+		}, nil
+	}
+
+	if c.exitPolicyResolver == nil {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: exit spend "+
+			"policy resolver required for %s",
+			unroll.ErrAssetClaimPermanent, req.ExitPolicyKind)
+	}
+	policy, err := c.exitPolicyResolver.ResolveExitSpendPolicy(
+		ctx, unroll.ExitSpendPolicyRequest{
+			Kind: req.ExitPolicyKind,
+			Ref:  req.ExitPolicyRef,
+		},
+	)
+	if err != nil {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: %w",
+			unroll.ErrAssetClaimPermanent, err)
+	}
+	if err := policy.ValidateTarget(output); err != nil {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: %w",
+			unroll.ErrAssetClaimPermanent, err)
+	}
+	provider, ok := policy.(unroll.AssetExitSpendPolicy)
+	if !ok {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: exit policy "+
+			"%s does not support asset claims",
+			unroll.ErrAssetClaimPermanent, req.ExitPolicyKind)
+	}
+	exitSpend := provider.ExitSpendPath()
+	ownerKey := provider.SignerKeyDescriptor()
+	if exitSpend == nil || ownerKey.PubKey == nil {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: exit policy "+
+			"%s returned incomplete asset spend",
+			unroll.ErrAssetClaimPermanent, req.ExitPolicyKind)
+	}
+	if lockTime := policy.RequiredLockTime(); lockTime > 0 &&
+		(req.CurrentHeight <= 0 ||
+			uint32(req.CurrentHeight) < lockTime) {
+		return resolvedAssetExitSpend{}, fmt.Errorf("%w: locktime %d "+
+			"> current height %d", unroll.ErrExitSpendNotMatured,
+			lockTime, req.CurrentHeight)
+	}
+
+	return resolvedAssetExitSpend{
+		spendPath: exitSpend,
+		ownerKey:  ownerKey,
+	}, nil
+}
+
 // claimRequest builds the claim of an asset VTXO: the leaf spent through its
 // exit leaf, composed with the asset root, and the proof of each issuance it
 // holds confirmed by the blocks of the VTXO's tree path.
 func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
-	desc *vtxo.Descriptor, heightHint uint32) (*tapassets.ClaimRequest,
-	error) {
+	req unroll.AssetClaimRequest) (*tapassets.ClaimRequest, error) {
 
+	desc := req.VTXO
 	switch {
 	case desc == nil:
-		return nil, fmt.Errorf("asset VTXO descriptor is required")
+		return nil, fmt.Errorf("%w: asset VTXO descriptor is required",
+			unroll.ErrAssetClaimPermanent)
 
 	case desc.TaprootAssetRoot == nil || desc.TaprootAssetRef == "" ||
 		desc.TaprootAssetAmount == 0 ||
 		len(desc.TaprootAssetSealedPackage) == 0:
-		return nil, fmt.Errorf("VTXO %v carries no asset state",
-			desc.Outpoint)
+		return nil, fmt.Errorf("%w: VTXO %v carries no asset state",
+			unroll.ErrAssetClaimPermanent, desc.Outpoint)
+	}
 
-	case desc.ClientKey.PubKey == nil || desc.OperatorKey == nil:
-		return nil, fmt.Errorf("VTXO %v has no exit keys",
-			desc.Outpoint)
+	output := wire.NewTxOut(int64(desc.Amount), desc.PkScript)
+	resolved, err := c.resolveAssetExitSpend(ctx, req, output)
+	if err != nil {
+		return nil, err
 	}
 
 	sources, err := tapassets.DecodeAssetVTXOClaimInputs(
 		desc.TaprootAssetSealedPackage, desc.Outpoint,
 	)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", unroll.ErrAssetClaimPermanent,
+			err)
 	}
 	anchors, err := claimAnchorTransactions(sources)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", unroll.ErrAssetClaimPermanent,
+			err)
 	}
-	confirmations, err := c.anchorConfirmations(ctx, anchors, heightHint)
+	confirmations, err := c.anchorConfirmations(
+		ctx, anchors, req.HeightHint,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +192,9 @@ func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
 			confirmations,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("confirm asset VTXO proof "+
-				"%d: %w", idx, err)
+			return nil, fmt.Errorf("%w: confirm asset VTXO proof "+
+				"%d: %w", unroll.ErrAssetClaimPermanent, idx,
+				err)
 		}
 		inputs[idx] = tapassets.ClaimInput{
 			Amount:        source.Amount,
@@ -108,32 +202,24 @@ func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
 			OPTrueWitness: source.OPTrueWitness,
 		}
 		if source.Amount > math.MaxUint64-total {
-			return nil, fmt.Errorf("VTXO %v asset amount overflow",
+			return nil, fmt.Errorf("%w: VTXO %v asset amount "+
+				"overflow", unroll.ErrAssetClaimPermanent,
 				desc.Outpoint)
 		}
 		total += source.Amount
 	}
 	if total != desc.TaprootAssetAmount {
-		return nil, fmt.Errorf("VTXO %v package holds %d units, "+
-			"descriptor %d", desc.Outpoint, total,
-			desc.TaprootAssetAmount)
-	}
-
-	exitSpend, err := arkscript.ComposedBoardingExitSpend(
-		desc.ClientKey.PubKey, desc.OperatorKey, desc.RelativeExpiry,
-		*desc.TaprootAssetRoot,
-	)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: VTXO %v package holds %d units, "+
+			"descriptor %d", unroll.ErrAssetClaimPermanent,
+			desc.Outpoint, total, desc.TaprootAssetAmount)
 	}
 
 	return &tapassets.ClaimRequest{
-		RequestID: assetVTXOClaimJournalPrefix +
-			desc.Outpoint.String(),
+		RequestID: assetVTXOClaimJournalPrefix + desc.Outpoint.String(),
 		Outpoint:  desc.Outpoint,
-		Output:    wire.NewTxOut(int64(desc.Amount), desc.PkScript),
-		ExitSpend: exitSpend,
-		OwnerKey:  desc.ClientKey,
+		Output:    output,
+		ExitSpend: resolved.spendPath,
+		OwnerKey:  resolved.ownerKey,
 		AssetRef:  tapsdk.AssetRef(desc.TaprootAssetRef),
 		Inputs:    inputs,
 	}, nil
@@ -251,15 +337,16 @@ func (c *assetVTXOClaimer) confirmedBlock(ctx context.Context,
 
 // unrollAssetClaimer returns the claimer the unroll subsystem hands matured
 // asset VTXOs to, or nil when assets are disabled.
-func (s *Server) unrollAssetClaimer(
-	chainSource chainSourceRef) unroll.AssetClaimer {
+func (s *Server) unrollAssetClaimer(chainSource chainSourceRef,
+	resolver unroll.ExitSpendPolicyResolver) unroll.AssetClaimer {
 
 	if s.assetClaimer == nil {
 		return nil
 	}
 
 	return &assetVTXOClaimer{
-		claimer:     s.assetClaimer,
-		chainSource: chainSource,
+		claimer:            s.assetClaimer,
+		chainSource:        chainSource,
+		exitPolicyResolver: resolver,
 	}
 }

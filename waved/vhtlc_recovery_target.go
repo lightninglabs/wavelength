@@ -85,6 +85,22 @@ type vhtlcRecoveryTargetMaterializer struct {
 	fetchTarget func(context.Context, vhtlcrecovery.RecoveryJob) (
 		*arkrpc.VTXO, error)
 	authenticateExpiry oor.IncomingExpiryAuthenticator
+
+	// assetsEnabled reports whether the daemon has an active asset claimer
+	// configured. Asset recovery targets are refused before SaveVTXO or
+	// ForceExit when false.
+	assetsEnabled bool
+
+	// verifyAssetPackage verifies decoded indexed asset transfer
+	// containers against the authenticated lineage and OOR package chain.
+	// Required for indexed asset recovery targets.
+	verifyAssetPackage oor.IncomingAssetVerifier
+
+	// decodeAssetPackage validates a sealed tap-sdk Ark package for the
+	// target outpoint and expected unit count. Defaults to
+	// validateRecoveryAssetPackageBytes.
+	decodeAssetPackage func(arkPkg []byte, outpoint wire.OutPoint,
+		expectedAmount uint64) error
 }
 
 // newVHTLCRecoveryTargetMaterializer creates the waved adapter used by the
@@ -96,9 +112,10 @@ func newVHTLCRecoveryTargetMaterializer(vtxos vtxo.VTXOStore,
 	log btclog.Logger) *vhtlcRecoveryTargetMaterializer {
 
 	return &vhtlcRecoveryTargetMaterializer{
-		vtxos:    vtxos,
-		packages: packages,
-		log:      log,
+		vtxos:              vtxos,
+		packages:           packages,
+		log:                log,
+		decodeAssetPackage: validateRecoveryAssetPackageBytes,
 	}
 }
 
@@ -118,10 +135,22 @@ func (m *vhtlcRecoveryTargetMaterializer) EnsureRecoveryTarget(
 	if m.packages == nil {
 		return fmt.Errorf("oor package store is required")
 	}
+	if job.IsAsset() && !m.assetsEnabled {
+		return fmt.Errorf("%w: asset vHTLC recovery requires Taproot "+
+			"Assets to be enabled",
+			vtxo.ErrAssetVTXORequiresTransition)
+	}
 
 	desc, err := m.buildRecoveryDescriptor(ctx, job)
 	if err != nil {
 		return err
+	}
+	if job.IsAsset() {
+		if err := m.validateRecoveryAssetSealedPackage(
+			desc, job,
+		); err != nil {
+			return err
+		}
 	}
 
 	if err := m.vtxos.SaveVTXO(ctx, desc); err != nil {
@@ -178,14 +207,31 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 
 	// A previously materialized target already holds validated foreign
 	// ancestry. Rebuild the job-owned fields without requiring its sender
-	// or the indexer to remain online after restart.
+	// or the indexer to remain online after restart, unless an asset job
+	// still lacks its verified sealed package.
 	known, err := m.vtxos.GetVTXO(ctx, target)
 	if err == nil && known.Status == vtxo.VTXOStatusUnilateralExit &&
-		len(known.Ancestry) > 0 {
+		len(known.Ancestry) > 0 &&
+		(!job.IsAsset() || len(known.TaprootAssetSealedPackage) > 0) {
 		return recoveryDescriptor(job, known)
 	}
 	if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
 		return nil, fmt.Errorf("load recovery descriptor: %w", err)
+	}
+
+	// Local OOR bundles do not store the Taproot Asset transfer container.
+	// When an asset job has no pre-existing sealed package on the VTXO row,
+	// fetch and verify the transfer package through the indexer instead of
+	// materializing an unclaimable empty-package target.
+	if job.IsAsset() &&
+		(known == nil || len(known.TaprootAssetSealedPackage) == 0) {
+
+		if m.fetchTarget != nil {
+			return m.buildIndexedRecoveryDescriptor(ctx, job)
+		}
+
+		return nil, fmt.Errorf("asset recovery target %s missing "+
+			"sealed package", target)
 	}
 
 	targetPkg, targetOutput, err := m.loadTargetPackage(ctx, job)
@@ -230,7 +276,7 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 
 	chainDepth := recoveryChainDepth(roots, 1)
 
-	return recoveryDescriptor(job, &vtxo.Descriptor{
+	meta := &vtxo.Descriptor{
 		Outpoint:       target,
 		Amount:         btcutil.Amount(targetOutput.Value),
 		PkScript:       append([]byte(nil), targetOutput.PkScript...),
@@ -241,7 +287,14 @@ func (m *vhtlcRecoveryTargetMaterializer) buildRecoveryDescriptor(
 		BatchExpiry:    batchExpiry,
 		ChainDepth:     chainDepth,
 		CreatedHeight:  createdHeight,
-	})
+	}
+	if known != nil && len(known.TaprootAssetSealedPackage) > 0 {
+		meta.TaprootAssetSealedPackage = append(
+			[]byte(nil), known.TaprootAssetSealedPackage...,
+		)
+	}
+
+	return recoveryDescriptor(job, meta)
 }
 
 // loadTargetPackage verifies that the OOR package whose session id equals the
@@ -505,7 +558,17 @@ func recoveryPolicyTemplate(job vhtlcrecovery.RecoveryJob,
 	if err != nil {
 		return nil, err
 	}
-	if !policy.Template.MatchesPkScript(targetPkScript) {
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return nil, err
+	}
+	if job.TaprootAssetRoot != nil {
+		if !policy.Template.MatchesComposedPkScript(
+			targetPkScript, *job.TaprootAssetRoot,
+		) {
+			return nil, fmt.Errorf("recovery asset vhtlc policy " +
+				"does not match target output script")
+		}
+	} else if !policy.Template.MatchesPkScript(targetPkScript) {
 		return nil, fmt.Errorf("recovery vhtlc policy does not match " +
 			"target output script")
 	}
