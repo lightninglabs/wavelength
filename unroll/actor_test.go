@@ -2859,6 +2859,100 @@ func TestLegacyProofSpendObservationAdvancesKnownSpender(t *testing.T) {
 	)
 }
 
+// TestChildConfirmationBeforeParentConfirmsAncestry verifies that a shared Ark
+// tx observed through one checkpoint's spend watch, before the other
+// checkpoint's confirmation from the same block arrives, advances the exit.
+// The Ark tx could only confirm after both checkpoints, and the job must keep
+// handling later events.
+func TestChildConfirmationBeforeParentConfirmsAncestry(t *testing.T) {
+	proof := buildSharedArkOORProof(t)
+	desc := testDescriptor(t, proof.TargetOutpoint(), proof.CSVDelay())
+	unrollActor, beh, txconfirmRef, store := newActorHarness(t, proof, desc)
+
+	chainSource, ok := beh.cfg.ChainSource.(*fakeChainSourceRef)
+	require.True(t, ok)
+
+	mustAsk(t, unrollActor.Ref(), &StartUnrollRequest{
+		Height:  100,
+		Trigger: TriggerManual,
+	})
+	require.Equal(t, 2, txconfirmRef.requestCount())
+
+	rootTxids := proof.RootTxids()
+	arkTxid := proof.TargetOutpoint().Hash
+	leftOutpoint := wire.OutPoint{Hash: rootTxids[0]}
+	require.Eventually(t, func() bool {
+		return slices.Contains(
+			chainSource.spendRegistrations(), leftOutpoint,
+		)
+	}, testTimeout, 10*time.Millisecond)
+
+	// Both checkpoints and the Ark tx confirm at height 150, but only the
+	// spend of the first checkpoint has been delivered so far.
+	chainSource.emitSpendForOutpoint(t, leftOutpoint, arkTxid, 150)
+
+	require.Eventually(t, func() bool {
+		stateResp, ok := mustAsk(
+			t, unrollActor.Ref(), &GetStateRequest{},
+		).(*GetStateResp)
+		require.True(t, ok)
+
+		return stateResp.Phase == PhaseCSVPending
+	}, testTimeout, 10*time.Millisecond)
+
+	checkpoint := mustDecodeCheckpoint(t, store, "unroll-test")
+	require.ElementsMatch(
+		t, []chainhash.Hash{rootTxids[0], rootTxids[1], arkTxid},
+		checkpoint.State.ConfirmedTxids,
+	)
+	require.Empty(t, checkpoint.State.InFlightTxids)
+	targetHeight := checkpoint.State.TargetConfirmHeight
+	require.Equal(t, fn.Some(int32(150)), targetHeight)
+
+	// The late confirmation of the second checkpoint and the next block
+	// are still processed by a live state machine.
+	txconfirmRef.emitConfirmedByTxid(t, rootTxids[1], 150)
+	mustAsk(t, unrollActor.Ref(), &HeightObservedMsg{Height: 151})
+
+	stateResp, ok := mustAsk(
+		t, unrollActor.Ref(), &GetStateRequest{},
+	).(*GetStateResp)
+	require.True(t, ok)
+	require.Equal(t, PhaseCSVPending, stateResp.Phase)
+	require.Equal(t, 0, txconfirmRef.requestCountForTxid(arkTxid))
+}
+
+// TestTargetConfirmationClearsDeferredAncestors verifies that a confirmed
+// target records its whole ancestry, including a checkpoint still deferred
+// under a fraud trigger.
+func TestTargetConfirmationClearsDeferredAncestors(t *testing.T) {
+	proof := buildMultihopOORProof(t)
+	desc := testDescriptor(t, proof.TargetOutpoint(), proof.CSVDelay())
+	unrollActor, _, _, store := newActorHarness(t, proof, desc)
+
+	mustAsk(t, unrollActor.Ref(), &StartUnrollRequest{
+		Height:  100,
+		Trigger: TriggerFraudSpend,
+	})
+	checkpoint := mustDecodeCheckpoint(t, store, "unroll-test")
+	require.Len(t, checkpoint.DeferredCheckpoints, 1)
+
+	mustAsk(t, unrollActor.Ref(), &SpendObservedMsg{
+		SpendingTxid:   proof.TargetOutpoint().Hash,
+		SpendingHeight: 150,
+	})
+
+	stateResp, ok := mustAsk(
+		t, unrollActor.Ref(), &GetStateRequest{},
+	).(*GetStateResp)
+	require.True(t, ok)
+	require.Equal(t, PhaseCSVPending, stateResp.Phase)
+
+	checkpoint = mustDecodeCheckpoint(t, store, "unroll-test")
+	require.Len(t, checkpoint.State.ConfirmedTxids, 4)
+	require.Empty(t, checkpoint.DeferredCheckpoints)
+}
+
 // TestProofSpendWatchesSkipTargetSiblings verifies the proof-spend fallback
 // only watches outputs that are consumed by in-proof child nodes. An OOR tx can
 // create a sibling output next to the target, and that sibling may be spent by
