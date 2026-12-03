@@ -190,6 +190,7 @@ func TestBoardingFailedRollsBackForfeitReservations(t *testing.T) {
 					ForfeitSpend: &arkscript.SpendPath{
 						RequiredSequence: 2,
 					},
+					IsCustom: true,
 				},
 			},
 		},
@@ -242,6 +243,7 @@ func TestQuoteRejectedRollsBackForfeitReservations(t *testing.T) {
 					ForfeitSpend: &arkscript.SpendPath{
 						RequiredSequence: 2,
 					},
+					IsCustom: true,
 				},
 			},
 		},
@@ -302,6 +304,7 @@ func TestCommitmentValidationFailureRollsBackCustomForfeits(t *testing.T) {
 					ForfeitSpend: &arkscript.SpendPath{
 						RequiredSequence: 2,
 					},
+					IsCustom: true,
 				},
 			},
 		},

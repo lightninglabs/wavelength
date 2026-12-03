@@ -192,6 +192,7 @@ func durableStateFixtures(t *testing.T) []ClientState {
 			Amount:       53,
 			AuthSpend:    auth,
 			ForfeitSpend: forfeit,
+			IsCustom:     true,
 		},
 	}
 	var nonce tree.Musig2PubNonce

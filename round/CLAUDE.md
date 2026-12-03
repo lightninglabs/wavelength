@@ -41,7 +41,14 @@ state transitions and validation rules live under [Invariants](#invariants).
   `RoundFailedNotification`, `ForfeitRequestToVTXO`,
   `ForfeitConfirmedToVTXO`, `ReleaseForfeitReservation`,
   `DropCustomForfeitReservation`. Round-owned releases carry the failed
-  round's ID to the VTXO state machine.
+  round's ID to the VTXO state machine. Pre-signing rollback splits strictly
+  on `ForfeitRequest.IsCustom` (persisted via durable TLV record 13, with a
+  legacy fallback for pre-TLV-13 plain-BTC custom checkpoints), so
+  wallet-owned asset forfeits carrying a composed `AuthSpend` always roll
+  back via `ReleaseForfeitReservation` and never `DropCustomForfeitReservation`.
+  `PendingRoundAssembly` keeps asset `VTXORequest`s out of uncomposed
+  `pkScript` deduplication so same-owner asset and Bitcoin replacements
+  deduplicate only by `RefreshSourceOutpoint`.
 
 ### Quote & Intent (`interfaces.go`, `events.go`)
 

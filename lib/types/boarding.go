@@ -214,21 +214,28 @@ type ForfeitRequest struct {
 	Amount btcutil.Amount
 
 	// AuthSpend is the unilateral proof/auth spend path used for join-auth
-	// when settling a custom-script output into a round. Standard wallet
-	// VTXOs leave this nil and let the operator load the canonical
-	// path from the VTXO registry. Custom VTXOs serialize it onto the
-	// join-round wire so the operator can validate the caller-provided
-	// path.
+	// when a forfeited VTXO's output script is not the default uncomposed
+	// standard VTXO script (both custom-policy VTXOs such as vHTLCs and
+	// composed Taproot Asset wallet VTXOs). Plain Bitcoin wallet VTXOs
+	// leave this nil and let the operator load the canonical path from the
+	// VTXO registry.
 	AuthSpend *arkscript.SpendPath
 
 	// ForfeitSpend is the operator-backed spend path used locally
 	// to build the actual round forfeit transaction for a
 	// custom-script output. Standard wallet VTXOs leave this nil and
 	// let the operator derive the path from the registered VTXO
-	// descriptor. Custom
-	// VTXOs serialize it onto the join-round wire so the operator can build
-	// the exact connector-bound forfeit request later.
+	// descriptor. Custom VTXOs serialize it onto the join-round wire so
+	// the operator can build the exact connector-bound forfeit request
+	// later.
 	ForfeitSpend *arkscript.SpendPath
+
+	// IsCustom marks a temporary custom-forfeit signer input outside the
+	// wallet's live coin set (created via RefreshCustomVTXOs). Pre-signing
+	// rollback drops custom inputs via DropCustomForfeitReservation rather
+	// than releasing a standard live reservation. This field is local-only
+	// and is not serialized on the join-round wire.
+	IsCustom bool
 
 	// AssetRef identifies the Taproot Asset carried by the forfeited VTXO
 	// (group key reference for grouped assets). Empty for Bitcoin-only

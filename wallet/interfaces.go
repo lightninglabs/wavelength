@@ -60,6 +60,22 @@ type VTXODescriptor struct {
 
 	// OperatorKey is the operator's public key for collaborative spends.
 	OperatorKey *btcec.PublicKey
+
+	// TaprootAssetRoot is the Taproot Asset commitment leaf hash composed
+	// beside this VTXO's policy tree. Nil for Bitcoin-only VTXOs.
+	TaprootAssetRoot *chainhash.Hash
+
+	// TaprootAssetRef identifies the Taproot Asset carried by this VTXO.
+	TaprootAssetRef string
+
+	// TaprootAssetAmount is the number of Taproot Asset units carried by
+	// this VTXO.
+	TaprootAssetAmount uint64
+}
+
+// IsAsset reports whether this VTXO carries a Taproot Asset commitment.
+func (d *VTXODescriptor) IsAsset() bool {
+	return d != nil && d.TaprootAssetRoot != nil
 }
 
 // VTXOReader provides read-only access to VTXO descriptors. The wallet uses

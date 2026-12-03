@@ -16,6 +16,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/build"
 	"github.com/lightninglabs/wavelength/chainsource"
@@ -1722,6 +1723,161 @@ func (a *Ark) maybeRebuildBoardingProof(ctx context.Context,
 	}
 }
 
+// composeAssetForfeitAuthSpend derives the composed unilateral exit spend path
+// needed to prove ownership of an asset-bearing VTXO during BIP-322 join-round
+// authorization, canonicalizes its asset reference, and verifies that the
+// spend path binds to the VTXO's composed output script.
+func composeAssetForfeitAuthSpend(vtxo *VTXODescriptor) (*arkscript.SpendPath,
+	string, error) {
+
+	if vtxo == nil || vtxo.TaprootAssetRoot == nil {
+		return nil, "", fmt.Errorf("asset VTXO missing " +
+			"TaprootAssetRoot")
+	}
+	if vtxo.TaprootAssetRef == "" || vtxo.TaprootAssetAmount == 0 {
+		return nil, "", fmt.Errorf("asset VTXO %s missing asset ref "+
+			"or amount", vtxo.Outpoint)
+	}
+	parsedRef, err := tapsdk.ParseAssetRef(vtxo.TaprootAssetRef)
+	if err != nil {
+		return nil, "", fmt.Errorf("asset VTXO %s has invalid asset "+
+			"ref %q: %w", vtxo.Outpoint, vtxo.TaprootAssetRef, err)
+	}
+	if vtxo.ClientKey.PubKey == nil || vtxo.OperatorKey == nil {
+		return nil, "", fmt.Errorf("asset VTXO %s missing owner or "+
+			"operator key", vtxo.Outpoint)
+	}
+
+	authSpend, err := arkscript.ComposedBoardingExitSpend(
+		vtxo.ClientKey.PubKey, vtxo.OperatorKey, vtxo.Expiry,
+		*vtxo.TaprootAssetRoot,
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("build composed asset auth spend "+
+			"for %s: %w", vtxo.Outpoint, err)
+	}
+	if err := authSpend.VerifyBindsToPkScript(vtxo.PkScript); err != nil {
+		return nil, "", fmt.Errorf("composed asset auth spend does "+
+			"not bind to VTXO %s pkScript: %w", vtxo.Outpoint, err)
+	}
+
+	return authSpend, parsedRef.String(), nil
+}
+
+// populateAssetRefreshRequest attaches composed BIP-322 join-round auth and
+// fixed-carrier asset metadata onto a refresh forfeit/VTXO request pair.
+func populateAssetRefreshRequest(vtxo *VTXODescriptor,
+	forfeitReq *types.ForfeitRequest, vtxoReq *types.VTXORequest) error {
+
+	authSpend, canonicalRef, err := composeAssetForfeitAuthSpend(vtxo)
+	if err != nil {
+		return err
+	}
+
+	forfeitReq.AuthSpend = authSpend
+	forfeitReq.AssetRef = canonicalRef
+	forfeitReq.AssetAmount = vtxo.TaprootAssetAmount
+
+	vtxoReq.FixedAmount = true
+	vtxoReq.AssetRef = canonicalRef
+	vtxoReq.AssetAmount = vtxo.TaprootAssetAmount
+
+	return nil
+}
+
+// hasAssetRefreshOnly reports whether forfeits contains at least one asset
+// VTXO forfeit and no plain Bitcoin VTXO forfeit to fund round fees.
+func hasAssetRefreshOnly(forfeits []types.ForfeitRequest) bool {
+	var hasAsset, hasBTC bool
+	for _, f := range forfeits {
+		if f.AssetRef != "" {
+			hasAsset = true
+		} else {
+			hasBTC = true
+		}
+	}
+
+	return hasAsset && !hasBTC
+}
+
+// reserveRefreshForfeits reserves plain Bitcoin and asset-bearing refresh
+// inputs through the VTXO manager in separate requests so AllowAssetTransition
+// is set strictly for asset VTXOs and never broadened onto plain Bitcoin
+// inputs. On partial failure any earlier reservation is rolled back.
+func (a *Ark) reserveRefreshForfeits(ctx context.Context,
+	forfeits []types.ForfeitRequest) ([]wire.OutPoint, error) {
+
+	var (
+		btcOutpoints   []wire.OutPoint
+		assetOutpoints []wire.OutPoint
+	)
+	for _, f := range forfeits {
+		if f.VTXOOutpoint == nil {
+			continue
+		}
+		if f.AssetRef != "" {
+			assetOutpoints = append(assetOutpoints, *f.VTXOOutpoint)
+		} else {
+			btcOutpoints = append(btcOutpoints, *f.VTXOOutpoint)
+		}
+	}
+
+	if len(btcOutpoints) > 0 {
+		_, err := a.askManager(
+			ctx, &actormsg.ReserveForfeitRequest{
+				Outpoints: btcOutpoints,
+			},
+		)
+		if err != nil {
+			a.logger(ctx).InfoS(
+				ctx,
+				"Manager rejected refresh reservation",
+				slog.String("error", err.Error()),
+			)
+
+			return nil, fmt.Errorf("reserve refresh inputs: %w",
+				err)
+		}
+	}
+
+	if len(assetOutpoints) > 0 {
+		_, err := a.askManager(
+			ctx, &actormsg.ReserveForfeitRequest{
+				Outpoints:            assetOutpoints,
+				AllowAssetTransition: true,
+			},
+		)
+		if err != nil {
+			a.logger(ctx).InfoS(
+				ctx, "Manager rejected asset refresh "+
+					"reservation",
+				slog.String("error", err.Error()),
+			)
+			if len(btcOutpoints) > 0 {
+				releaseCtx, cancel := context.WithTimeout(
+					context.WithoutCancel(ctx),
+					10*time.Second,
+				)
+				a.releaseManagerForfeit(
+					releaseCtx, btcOutpoints,
+				)
+				cancel()
+			}
+
+			return nil, fmt.Errorf("reserve asset refresh "+
+				"inputs: %w", err)
+		}
+	}
+
+	allReserved := make(
+		[]wire.OutPoint, 0, len(btcOutpoints)+len(assetOutpoints),
+	)
+	allReserved = append(allReserved, btcOutpoints...)
+	allReserved = append(allReserved, assetOutpoints...)
+
+	return allReserved, nil
+}
+
 // handleRefreshVTXOs processes a request to refresh VTXOs. The wallet loads
 // each VTXO descriptor, builds a forfeit + VTXO request pair, and sends the
 // composed intent package to the round actor via RegisterIntentMsg. The round
@@ -1868,14 +2024,19 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 		// two RefreshVTXOs RPCs land back-to-back during the
 		// same PendingRoundAssembly window.
 		op := vtxo.Outpoint
-		forfeits = append(forfeits, types.ForfeitRequest{
+		forfeitReq := types.ForfeitRequest{
 			VTXOOutpoint: &op,
 			Amount:       vtxo.Amount,
-		})
-		vtxos = append(vtxos, types.VTXORequest{
+		}
+		vtxoReq := types.VTXORequest{
 			PolicyTemplate: policyTemplate,
 			Amount:         vtxo.Amount,
 			OwnerKey:       vtxo.ClientKey,
+			// Tag each replacement with its forfeited source so
+			// multiple same-owner inputs (e.g. asset + BTC or two
+			// asset VTXOs sharing an owner key) never collapse
+			// under PendingRoundAssembly's script deduplication.
+			RefreshSourceOutpoint: &op,
 			// Leave SigningKey empty. Round registration derives a
 			// fresh locator-backed key for the MuSig2 tree. Reusing
 			// an old owner descriptor breaks when legacy VTXOs
@@ -1888,7 +2049,40 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 			// the paired VTXOSent debit on transfers_out, leaving
 			// only the operator fee as the net vtxo_balance change.
 			Origin: types.VTXOOriginRoundRefresh,
-		})
+		}
+
+		if vtxo.IsAsset() {
+			err := populateAssetRefreshRequest(
+				vtxo, &forfeitReq, &vtxoReq,
+			)
+			if err != nil {
+				a.logger(ctx).InfoS(
+					ctx, "Rejected asset refresh input",
+					slog.String(
+						"outpoint", outpoint.String(),
+					),
+					slog.String("error", err.Error()),
+				)
+
+				errors[outpoint] = err
+
+				continue
+			}
+		}
+
+		forfeits = append(forfeits, forfeitReq)
+		vtxos = append(vtxos, vtxoReq)
+	}
+
+	// An asset replacement output is fixed at its carrier value and cannot
+	// be marked IsChange to absorb seal-time round fees. Reject asset-only
+	// selections before reserving any inputs so the client never submits an
+	// unfundable intent.
+	if hasAssetRefreshOnly(forfeits) {
+		return fn.Err[WalletResp](
+			fmt.Errorf("asset VTXO refresh requires at least " +
+				"one plain Bitcoin VTXO to fund round fees"),
+		)
 	}
 
 	// Reserve the forfeit inputs through the VTXO manager before
@@ -1897,45 +2091,27 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 	// preventing split-brain where the round has an intent for a
 	// VTXO that is still Live or claimed for OOR spend.
 	if len(forfeits) > 0 {
-		reserveOutpoints := make(
-			[]wire.OutPoint, 0, len(forfeits),
-		)
-		for _, f := range forfeits {
-			if f.VTXOOutpoint != nil {
-				reserveOutpoints = append(
-					reserveOutpoints, *f.VTXOOutpoint,
-				)
-			}
-		}
-
-		_, err := a.askManager(
-			ctx, &actormsg.ReserveForfeitRequest{
-				Outpoints: reserveOutpoints,
-			},
-		)
+		allReserved, err := a.reserveRefreshForfeits(ctx, forfeits)
 		if err != nil {
-			a.logger(ctx).WarnS(
-				ctx,
-				"Manager rejected refresh reservation",
-				err,
-			)
-
-			return fn.Err[WalletResp](
-				fmt.Errorf("reserve refresh inputs: %w", err),
-			)
+			return fn.Err[WalletResp](err)
 		}
 
-		// Send the intent to the round actor. If registration
-		// fails, release the forfeit reservation so VTXOs
-		// return to LiveState.
+		// Send and await RegisterIntentMsg on a detached bounded
+		// context once forfeits are reserved so caller cancellation
+		// cannot misclassify an accepted registration as failed and
+		// release VTXOs that PendingRoundAssembly now holds.
 		serviceKey := actormsg.RoundActorServiceKey()
 		roundRef := serviceKey.Ref(a.actorSystem)
 
-		future := roundRef.Ask(ctx, &actormsg.RegisterIntentMsg{
+		registerCtx, cancelRegister := context.WithTimeout(
+			context.WithoutCancel(ctx), 30*time.Second,
+		)
+		future := roundRef.Ask(registerCtx, &actormsg.RegisterIntentMsg{
 			Forfeits: forfeits,
 			VTXOs:    vtxos,
 		})
-		result := future.Await(ctx)
+		result := future.Await(registerCtx)
+		cancelRegister()
 		if result.IsErr() {
 			a.logger(ctx).WarnS(
 				ctx,
@@ -1943,9 +2119,13 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 				result.Err(),
 			)
 
-			a.releaseManagerForfeit(
-				ctx, reserveOutpoints,
+			releaseCtx, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx), 10*time.Second,
 			)
+			a.releaseManagerForfeit(
+				releaseCtx, allReserved,
+			)
+			cancel()
 
 			return fn.Err[WalletResp](
 				fmt.Errorf(
@@ -2044,6 +2224,7 @@ func (a *Ark) handleRefreshCustomVTXOs(ctx context.Context,
 			Amount:       input.Amount,
 			AuthSpend:    input.AuthSpend,
 			ForfeitSpend: input.ForfeitSpend,
+			IsCustom:     true,
 		})
 		vtxos = append(vtxos, types.VTXORequest{
 			PolicyTemplate: append(

@@ -60,6 +60,9 @@ when the local wallet owns the receive script.
   `wallet` before round-intent registration) spins up temporary
   `PendingForfeit` actors for these inputs; `DropCustomForfeitInputsRequest`
   (sent by `wallet` and `round` on rejection/rollback) tears them down.
+  When an outpoint is untracked in `customForfeitSynthetic` (for example after
+  a restart), teardown preserves temporary swap-row deletion while refusing to
+  delete any stored VTXO row carrying a `TaprootAssetRoot`.
 - `ForfeitParticipantSignRequest` / `ForfeitParticipantSigner` — Request
   describing the exact forfeit tx (connector prevout already assigned) that a
   non-local participant must sign, and the hook that supplies those

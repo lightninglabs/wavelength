@@ -7,7 +7,9 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/arkrpc"
+	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
@@ -94,6 +96,73 @@ func (r *RPCServer) refreshDryRunPreview(ctx context.Context,
 	return resp, nil
 }
 
+// assetsEnabled reports whether Taproot Asset support is enabled in the daemon
+// configuration.
+func (r *RPCServer) assetsEnabled() bool {
+	return r != nil && r.server != nil && r.server.cfg != nil &&
+		r.server.cfg.Assets != nil && r.server.cfg.Assets.Enabled
+}
+
+// validateAssetRefreshTarget checks that an explicitly requested asset VTXO can
+// be refreshed under the current daemon configuration and operator terms.
+func validateAssetRefreshTarget(desc *vtxo.Descriptor, op wire.OutPoint,
+	assetsOn bool, terms *types.OperatorTerms) error {
+
+	if desc.TaprootAssetRoot == nil {
+		return nil
+	}
+	if !assetsOn {
+		return status.Errorf(codes.InvalidArgument, "asset VTXO %s:%d "+
+			"refresh requires assets to be enabled", op.Hash,
+			op.Index)
+	}
+	if desc.Status != vtxo.VTXOStatusLive {
+		return status.Errorf(codes.FailedPrecondition, "expired asset "+
+			"VTXO %s:%d cannot be refreshed", op.Hash, op.Index)
+	}
+	if desc.TaprootAssetRef == "" || desc.TaprootAssetAmount == 0 {
+		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
+			"%s:%d is missing asset metadata", op.Hash, op.Index)
+	}
+	if _, err := tapsdk.ParseAssetRef(desc.TaprootAssetRef); err != nil {
+		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
+			"%s:%d has invalid asset ref: %v", op.Hash, op.Index,
+			err)
+	}
+	if terms == nil || !operatorAdmitsAsset(terms, desc.TaprootAssetRef) {
+		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
+			"%s:%d asset %s is not admitted by the operator",
+			op.Hash, op.Index, desc.TaprootAssetRef)
+	}
+
+	return nil
+}
+
+// isRefreshableAssetTarget reports whether an asset VTXO is eligible for
+// inclusion in a --all refresh selection.
+func isRefreshableAssetTarget(desc *vtxo.Descriptor, assetsOn bool,
+	terms *types.OperatorTerms) bool {
+
+	return assetsOn &&
+		desc.Status == vtxo.VTXOStatusLive &&
+		desc.TaprootAssetRef != "" &&
+		desc.TaprootAssetAmount > 0 &&
+		terms != nil &&
+		operatorAdmitsAsset(terms, desc.TaprootAssetRef)
+}
+
+// hasPlainBTCDescriptor reports whether descs includes at least one non-asset
+// VTXO capable of absorbing seal-time round fees.
+func hasPlainBTCDescriptor(descs []*vtxo.Descriptor) bool {
+	for _, desc := range descs {
+		if desc.TaprootAssetRoot == nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 // resolveRefreshPreviewTargets maps the request selection onto full VTXO
 // descriptors so the preview can price each target without the caller
 // supplying amounts or lifetimes. Explicit outpoints are validated
@@ -104,6 +173,9 @@ func (r *RPCServer) refreshDryRunPreview(ctx context.Context,
 // prompt. The caller guarantees a non-nil vtxoStore.
 func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 	explicit []wire.OutPoint, all bool) ([]*vtxo.Descriptor, error) {
+
+	assetsOn := r.assetsEnabled()
+	terms := r.server.loadOperatorTerms()
 
 	if all {
 		// Read the recoverable set rather than the live one so
@@ -129,7 +201,29 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 				continue
 			}
 
+			// Skip asset VTXOs during --all refresh when assets
+			// are disabled, the VTXO is expired, metadata is
+			// incomplete, or the operator does not admit the asset,
+			// so a plain Bitcoin --all never fails on an
+			// unrefreshable asset carrier.
+			if desc.TaprootAssetRoot != nil &&
+				!isRefreshableAssetTarget(
+					desc, assetsOn, terms,
+				) {
+
+				continue
+			}
+
 			descs = append(descs, desc)
+		}
+
+		// Asset refresh outputs are fixed at their carrier amount and
+		// require a plain Bitcoin VTXO in the same selection to absorb
+		// seal-time round fees. Drop asset VTXOs from --all when no
+		// plain Bitcoin VTXO is present so --all degrades to an empty
+		// selection instead of failing.
+		if !hasPlainBTCDescriptor(descs) {
+			return []*vtxo.Descriptor{}, nil
 		}
 
 		return descs, nil
@@ -169,7 +263,19 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 				op.Hash, op.Index, desc.Status)
 		}
 
+		if err := validateAssetRefreshTarget(
+			desc, op, assetsOn, terms,
+		); err != nil {
+			return nil, err
+		}
+
 		descs = append(descs, desc)
+	}
+
+	if len(descs) > 0 && !hasPlainBTCDescriptor(descs) {
+		return nil, status.Errorf(codes.InvalidArgument, "asset VTXO "+
+			"refresh requires at least one plain Bitcoin VTXO in "+
+			"the selection to fund round fees")
 	}
 
 	return descs, nil

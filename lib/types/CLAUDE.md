@@ -20,10 +20,13 @@ server during round participation. These types are used across `round`, `vtxo`,
   output that absorbs the server-computed fee residual under the #270
   seal-time handshake; serialized into `JoinRoundAuth`.
 - `ForfeitRequest` — Describes a VTXO being forfeited: `VTXOOutpoint`,
-  local-only `Amount`, plus optional `AuthSpend *arkscript.SpendPath`
-  (proof-of-control path for custom-script join-auth construction) and
-  `ForfeitSpend *arkscript.SpendPath` (spend path for forfeit tx building
-  when the VTXO uses a non-standard policy).
+  local-only `Amount`, local-only `IsCustom bool` (marks caller-supplied
+  custom forfeits that roll back via `DropCustomForfeitReservation` rather
+  than wallet-owned `ReleaseForfeitReservation`), optional `AssetRef` /
+  `AssetAmount`, plus optional `AuthSpend *arkscript.SpendPath`
+  (proof-of-control path for custom-script or composed-asset join-auth
+  construction) and `ForfeitSpend *arkscript.SpendPath` (spend path for
+  forfeit tx building when the VTXO uses a non-standard policy).
 - `LeaveRequest` — Describes a cooperative exit (VTXO outpoint, destination
   address). `IsChange bool` (TLV record 3) marks the leave output that
   absorbs the server fee residual; serialized into `JoinRoundAuth`.
