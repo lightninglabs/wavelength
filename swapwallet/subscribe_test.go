@@ -72,6 +72,20 @@ func (f *fakeSubscribeStream) responses() []*wavewalletrpc.SubscribeWalletRespon
 	)
 }
 
+// waitForSubscriber waits until SubscribeWallet has registered its live
+// listener. Starting its goroutine does not guarantee that an emitted update
+// will reach it yet.
+func waitForSubscriber(t *testing.T, runtime *Runtime) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		runtime.subsMu.Lock()
+		defer runtime.subsMu.Unlock()
+
+		return len(runtime.subscribers) == 1
+	}, 5*time.Second, time.Millisecond)
+}
+
 // newSubscribeFixture builds a Service backed by a real activity store so the
 // resumable event-log replay can be exercised end to end. buffer overrides the
 // per-subscriber channel size (0 uses the default).
@@ -250,6 +264,7 @@ func TestSubscribeStreamsLiveUpdate(t *testing.T) {
 	}()
 
 	// A live transition after subscribe must reach the stream.
+	waitForSubscriber(t, runtime)
 	runtime.projectAndEmit(context.Background(), &wavewalletrpc.WalletEntry{
 		Id:            "live",
 		Kind:          wavewalletrpc.EntryKind_ENTRY_KIND_EXIT,
@@ -297,6 +312,7 @@ func TestSubscribeSignalsGapOnOverflow(t *testing.T) {
 			&wavewalletrpc.SubscribeWalletRequest{}, stream,
 		)
 	}()
+	waitForSubscriber(t, runtime)
 
 	emit := func(id string) {
 		runtime.projectAndEmit(context.Background(),
