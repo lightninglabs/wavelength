@@ -692,9 +692,19 @@ func (c *Client) NewAddress(ctx context.Context) (*waverpc.NewAddressResponse,
 func (c *Client) NewReceiveScript(ctx context.Context, label string) (
 	*waverpc.NewReceiveScriptResponse, error) {
 
+	return c.NewReceiveScriptWithKey(ctx, label, "")
+}
+
+// NewReceiveScriptWithKey allocates and registers a receive script with an
+// optional caller-supplied idempotency key so retries return the exact same
+// allocation instead of deriving a new script.
+func (c *Client) NewReceiveScriptWithKey(ctx context.Context, label,
+	idempotencyKey string) (*waverpc.NewReceiveScriptResponse, error) {
+
 	resp, err := c.daemon.NewReceiveScript(ctx,
 		&waverpc.NewReceiveScriptRequest{
-			Label: label,
+			Label:          label,
+			IdempotencyKey: idempotencyKey,
 		},
 	)
 	if err != nil {
@@ -709,7 +719,15 @@ func (c *Client) NewReceiveScript(ctx context.Context, label string) (
 func (c *Client) AllocateReceiveScript(ctx context.Context, label string) (
 	*ReceiveInfo, error) {
 
-	resp, err := c.NewReceiveScript(ctx, label)
+	return c.AllocateReceiveScriptWithKey(ctx, label, "")
+}
+
+// AllocateReceiveScriptWithKey allocates and decodes a wallet-owned receive
+// destination with a caller-supplied idempotency key.
+func (c *Client) AllocateReceiveScriptWithKey(ctx context.Context, label,
+	idempotencyKey string) (*ReceiveInfo, error) {
+
+	resp, err := c.NewReceiveScriptWithKey(ctx, label, idempotencyKey)
 	if err != nil {
 		return nil, err
 	}

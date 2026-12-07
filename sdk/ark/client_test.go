@@ -54,6 +54,7 @@ type fakeDaemonService struct {
 	lastSendOORReq     *waverpc.SendOORRequest
 	lastOutSwapAckReq  *waverpc.SignOutSwapHtlcAckRequest
 	lastCreditAuthReq  *waverpc.SignCreditAccountAuthorizationRequest
+	lastNewReceiveReq  *waverpc.NewReceiveScriptRequest
 }
 
 const (
@@ -427,8 +428,12 @@ func (f *fakeDaemonService) NewAddress(context.Context,
 // NewReceiveScript returns one deterministic receive script so the SDK
 // can verify its typed receive-script helper.
 func (f *fakeDaemonService) NewReceiveScript(_ context.Context,
-	_ *waverpc.NewReceiveScriptRequest) (*waverpc.NewReceiveScriptResponse,
-	error) {
+	req *waverpc.NewReceiveScriptRequest) (
+	*waverpc.NewReceiveScriptResponse, error) {
+
+	f.mu.Lock()
+	f.lastNewReceiveReq = req
+	f.mu.Unlock()
 
 	return f.newReceiveResp, nil
 }
@@ -992,6 +997,33 @@ func TestDialRemotePolicyHelpers(t *testing.T) {
 		t, []byte{0x51, 0x20, 0xc0, 0xff, 0xee}, receiveInfo.PkScript,
 	)
 	require.Equal(t, uint32(23), receiveInfo.KeyFamily)
+
+	service.mu.Lock()
+	newReceiveReq := service.lastNewReceiveReq
+	service.mu.Unlock()
+	require.NotNil(t, newReceiveReq)
+	require.Equal(t, "receive-label", newReceiveReq.GetLabel())
+	require.Empty(t, newReceiveReq.GetIdempotencyKey())
+
+	receiveInfoWithKey, err := client.AllocateReceiveScriptWithKey(
+		context.Background(),
+		"swap-receive-claim", "swap-receive-claim:deadbeef",
+	)
+	require.NoError(t, err)
+	require.Equal(
+		t, []byte{0x51, 0x20, 0xc0, 0xff, 0xee},
+		receiveInfoWithKey.PkScript,
+	)
+
+	service.mu.Lock()
+	keyedReceiveReq := service.lastNewReceiveReq
+	service.mu.Unlock()
+	require.NotNil(t, keyedReceiveReq)
+	require.Equal(t, "swap-receive-claim", keyedReceiveReq.GetLabel())
+	require.Equal(
+		t, "swap-receive-claim:deadbeef",
+		keyedReceiveReq.GetIdempotencyKey(),
+	)
 
 	authPubKey, err := client.ReceiveAuthKey(
 		context.Background(), lntypes.Hash{1, 2, 3},
