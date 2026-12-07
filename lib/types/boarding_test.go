@@ -80,6 +80,14 @@ func TestVTXORequestValidateAssetFields(t *testing.T) {
 			},
 		},
 		{
+			name: "asset change request",
+			request: &VTXORequest{
+				AssetRef:    "asset",
+				AssetAmount: 1,
+				IsChange:    true,
+			},
+		},
+		{
 			name: "missing reference",
 			request: &VTXORequest{
 				AssetAmount: 1,
@@ -94,22 +102,22 @@ func TestVTXORequestValidateAssetFields(t *testing.T) {
 			errText: "asset amount is required",
 		},
 		{
-			name: "variable amount",
+			name: "variable amount without change",
 			request: &VTXORequest{
 				AssetRef:    "asset",
 				AssetAmount: 1,
 			},
-			errText: "asset VTXO amount must be fixed",
+			errText: "asset VTXO must be fixed or designated change",
 		},
 		{
-			name: "change output",
+			name: "fixed and change output",
 			request: &VTXORequest{
 				AssetRef:    "asset",
 				AssetAmount: 1,
 				FixedAmount: true,
 				IsChange:    true,
 			},
-			errText: "asset VTXO cannot be change",
+			errText: "asset VTXO cannot be both fixed and change",
 		},
 		{
 			name:    "nil request",

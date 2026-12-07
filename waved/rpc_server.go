@@ -111,14 +111,6 @@ type RPCServer struct {
 	// currently reserved by an in-flight SendOOR call.
 	customInputLocks map[wire.OutPoint]struct{}
 
-	// assetAddressMu serializes NewAssetAddress, so two calls for one
-	// asset create one address.
-	assetAddressMu sync.Mutex
-
-	// assetSendMu serializes SendAsset, so a retry of a request ID finds
-	// the send of the first call instead of paying again.
-	assetSendMu sync.Mutex
-
 	// receiveScriptLocksMu guards receiveScriptLocks. The keyed locks keep
 	// two exact NewReceiveScript retries from using the same mailbox
 	// correlation id concurrently.
@@ -5268,6 +5260,13 @@ func (r *RPCServer) resolveOutputPkScript(ctx context.Context,
 // chain resolver seam.
 func (r *RPCServer) Unroll(ctx context.Context, req *waverpc.UnrollRequest) (
 	*waverpc.UnrollResponse, error) {
+
+	destAddr := req.GetAssetDestinationAddress()
+	if err := r.prepareAssetVTXOUnrollDestination(
+		ctx, req.GetOutpoint(), destAddr,
+	); err != nil {
+		return nil, err
+	}
 
 	return r.UnrollWithOptions(ctx, req.GetOutpoint(), ManualExitTerms{})
 }

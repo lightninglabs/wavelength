@@ -91,6 +91,11 @@ func operatorTermsFromResponse(resp *arkrpc.GetInfoResponse) (
 		}
 	}
 
+	var assetCarrierFloor btcutil.Amount
+	if resp.AssetCarrierFloorSat > 0 {
+		assetCarrierFloor = btcutil.Amount(resp.AssetCarrierFloorSat)
+	}
+
 	// The forfeit penalty key, sweep key and sweep delay are no longer
 	// global operator terms; they are delivered per round in the batch
 	// info, so GetInfo no longer carries them.
@@ -112,6 +117,7 @@ func operatorTermsFromResponse(resp *arkrpc.GetInfoResponse) (
 		MaxUserBalance:          btcutil.Amount(resp.MaxUserBalance),
 		AssetRefs:               assetRefs,
 		OORCarrierPubKey:        oorCarrierPubKey,
+		AssetCarrierFloor:       assetCarrierFloor,
 	}, nil
 }
 

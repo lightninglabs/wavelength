@@ -397,3 +397,44 @@ func TestClaimRequestBindsExitSpend(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, driver.commits)
 }
+
+// TestClaimerExternalV2AddressAndBackendSigner checks that a claim targeting
+// an external Taproot Assets V2 address skips local key derivation, uses
+// AssetScriptV2Address, supports backend-signed direct boarding inputs, and
+// binds DestinationAddress into the journal digest.
+func TestClaimerExternalV2AddressAndBackendSigner(t *testing.T) {
+	t.Parallel()
+
+	claimer, driver, keys, request := newClaimTest(t)
+	request.DestinationAddress = "taprt1qexternaldestinationv2"
+	request.Inputs[0].OPTrueWitness = nil
+	request.Inputs[0].UseBackendSigner = true
+
+	_, err := claimer.Claim(t.Context(), request)
+	require.NoError(t, err)
+
+	require.Zero(t, keys.derived)
+	require.NotNil(t, driver.request)
+	require.Len(t, driver.request.Inputs, 1)
+	require.Equal(
+		t, customanchor.AssetWitnessBackendSigner,
+		driver.request.Inputs[0].Witness.Mode,
+	)
+	require.Len(t, driver.request.Outputs, 1)
+	require.Equal(
+		t, customanchor.AssetScriptV2Address,
+		driver.request.Outputs[0].Script.Mode,
+	)
+	require.NotNil(t, driver.request.Outputs[0].Script.V2Address)
+	require.Equal(
+		t, request.DestinationAddress,
+		driver.request.Outputs[0].Script.V2Address.Address,
+	)
+
+	// Reusing the same request ID with a different destination address must
+	// fail the journal digest check.
+	different := *request
+	different.DestinationAddress = "taprt1qanotherdestinationv2"
+	_, err = claimer.Claim(t.Context(), &different)
+	require.ErrorContains(t, err, "different request")
+}

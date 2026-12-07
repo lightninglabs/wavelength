@@ -5,9 +5,7 @@ package systest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -69,39 +67,19 @@ func testAssetDeposit(t *testing.T, walletType string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
-	receiveEmbeddedAsset(t, h, issuer, client, ref, 1_000)
-	require.EqualValues(t, 1_000, embeddedAssetUnits(t, client, ref))
-
-	// Esplora has no fee estimates on regtest, so the deposit names its
-	// fee rate.
-	req, deposit := confirmAssetTestDeposit(t, h, client, ref, 2)
+	deposit := confirmDirectAssetTestDeposit(t, h, issuer, client, ref, 600)
 	outpoint, err := wire.NewOutPointFromString(deposit.Outpoint)
 	require.NoError(t, err)
 	output := h.Harness.GetRawTransaction(
 		outpoint.Hash.String(),
 	).TxOut[outpoint.Index]
 
-	// A retry under the request ID returns the confirmed deposit and
-	// publishes nothing.
-	retried, err := client.DepositAsset(ctx, req)
-	require.NoError(t, err)
-	require.Equal(t, deposit.Outpoint, retried.Outpoint)
-	require.Equal(t, deposit.Status, retried.Status)
-	require.Empty(t, h.Harness.MempoolTxIDs())
-
-	// The 400 surplus units return to the daemon's asset wallet once the
-	// deposit confirms.
-	require.Eventually(t, func() bool {
-		return embeddedAssetUnits(t, client, ref) == 400
-	}, time.Minute, time.Second, "the asset wallet holds no change")
-
-	// After a restart the daemon still holds the change and the deposit.
+	// After a restart the daemon still holds the confirmed direct deposit.
 	daemon.stop()
 	daemon = startEmbeddedAssetDaemon(
 		t, h, daemon.dataDir, walletLnd, ref,
 	)
 	client = daemon.client
-	require.EqualValues(t, 400, embeddedAssetUnits(t, client, ref))
 	deposits, err := client.ListAssetDeposits(
 		ctx, &waverpc.ListAssetDepositsRequest{},
 	)
@@ -114,7 +92,7 @@ func testAssetDeposit(t *testing.T, walletType string) {
 
 	_, err = client.BoardAssetDeposit(
 		ctx, &waverpc.BoardAssetDepositRequest{
-			RequestId: "alice-1",
+			RequestId: deposit.RequestId,
 		},
 	)
 	require.NoError(t, err)
@@ -130,7 +108,8 @@ func testAssetDeposit(t *testing.T, walletType string) {
 		return true
 	}, time.Minute, 100*time.Millisecond, "daemon never joined a round")
 
-	// The join discloses the deposit with the proof the engine wrote.
+	// The join discloses the direct deposit with its proof and pre-signed
+	// SIGHASH_NONE witness.
 	require.Len(t, join.BoardingRequests, 1)
 	boarding := join.BoardingRequests[0]
 	require.Equal(t, ref.String(), boarding.AssetRef)
@@ -149,16 +128,18 @@ func testAssetDeposit(t *testing.T, walletType string) {
 	require.True(t, verified.Valid)
 	require.EqualValues(t, 600, verified.DecodedProof.Amount)
 
-	require.Len(t, join.VtxoRequests, 2)
+	// Direct 1,000-sat V2 deposit boards into a single asset VTXO whose
+	// carrier absorbs the round fee down to the 330-sat floor.
+	require.Len(t, join.VtxoRequests, 1)
 	require.Equal(t, ref.String(), join.VtxoRequests[0].AssetRef)
 	require.EqualValues(t, 600, join.VtxoRequests[0].AssetAmount)
+	require.True(t, join.VtxoRequests[0].IsChange)
 }
 
-// TestClaimAssetDeposit claims a confirmed deposit that no round took
-// on the asset engine. The claim spends the deposit through its
-// owner's exit leaf once the exit delay passes, and returns the asset to the
-// daemon's asset wallet. The claim confirms while the daemon is down, and a
-// restart finishes it from the daemon's database.
+// TestClaimAssetDeposit claims a confirmed direct deposit that no round took
+// on the asset engine. The claim spends the deposit through its owner's exit
+// leaf once the exit delay passes, directly to an external Taproot Assets V2
+// destination address with automatic courier proof delivery.
 func TestClaimAssetDeposit(t *testing.T) {
 	ParallelN(t)
 
@@ -167,7 +148,8 @@ func TestClaimAssetDeposit(t *testing.T) {
 	})
 	h.Harness.FundOperatorLND(btcutil.SatoshiPerBitcoin)
 
-	// The harness tapd only issues the asset and sends it to the daemon.
+	// The harness tapd issues the asset, sends to the daemon's direct
+	// boarding address, and provides the external V2 exit destination.
 	issuer := newAssetTestTapd(t, h)
 	ref := mintAssetTestAsset(t, h, issuer, 1_000)
 
@@ -176,14 +158,19 @@ func TestClaimAssetDeposit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
-	receiveEmbeddedAsset(t, h, issuer, client, ref, 1_000)
-	confirmAssetTestDeposit(t, h, client, ref, 2)
-	require.Eventually(t, func() bool {
-		return embeddedAssetUnits(t, client, ref) == 400
-	}, time.Minute, time.Second, "the asset wallet holds no change")
+	deposit := confirmDirectAssetTestDeposit(t, h, issuer, client, ref, 600)
 
-	claimReq := &waverpc.ClaimAssetDepositRequest{RequestId: "alice-1"}
-	_, err := client.ClaimAssetDeposit(ctx, claimReq)
+	issuerWallet := tapsdk.NewWallet(issuer, tapsdk.Network("regtest"))
+	destAddr, err := issuerWallet.NewReceiveAddress(ctx, ref)
+	require.NoError(t, err)
+	balBefore, err := issuerWallet.GetBalance(ctx, ref)
+	require.NoError(t, err)
+
+	claimReq := &waverpc.ClaimAssetDepositRequest{
+		RequestId:          deposit.RequestId,
+		DestinationAddress: destAddr.Encoded,
+	}
+	_, err = client.ClaimAssetDeposit(ctx, claimReq)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), err)
 	require.ErrorContains(t, err, "can be claimed from height")
 
@@ -219,25 +206,18 @@ func TestClaimAssetDeposit(t *testing.T) {
 		return claimed.Claimed
 	}, time.Minute, time.Second, "claim never confirmed: %v", claimed)
 
-	// The asset wallet holds the claimed units, anchored in the claim's
-	// first output, beside the change.
-	owned, err := client.ListOwnedAssets(
-		ctx, &waverpc.ListOwnedAssetsRequest{},
-	)
-	require.NoError(t, err)
-	var claimedUnits uint64
-	for _, held := range owned.Assets {
-		if held.Outpoint == claimed.ClaimTxid+":0" {
-			claimedUnits += held.Amount
-		}
-	}
-	require.EqualValues(t, 600, claimedUnits)
-	require.EqualValues(t, 1_000, embeddedAssetUnits(t, client, ref))
+	// The external V2 recipient receives all 600 claimed units via courier.
+	require.Eventually(t, func() bool {
+		bal, err := issuerWallet.GetBalance(ctx, ref)
+
+		return err == nil && bal == balBefore+600
+	}, time.Minute, time.Second, "external V2 destination never received "+
+		"claim")
 
 	// A claimed deposit cannot board, and claiming again changes nothing.
 	_, err = client.BoardAssetDeposit(
 		ctx, &waverpc.BoardAssetDepositRequest{
-			RequestId: "alice-1",
+			RequestId: deposit.RequestId,
 		},
 	)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err), err)
@@ -422,11 +402,9 @@ func startEmbeddedAssetDaemon(t *testing.T, h *SysTestHarness, dataDir string,
 	waitForDaemonReady(t, client)
 
 	if fresh {
-		funding, err := client.NewAssetFundingAddress(
-			rpcCtx, &waverpc.NewAssetFundingAddressRequest{},
-		)
+		fundingAddr, err := server.NewWalletAddress(rpcCtx)
 		require.NoError(t, err)
-		h.Harness.Faucet(funding.Address, assetTestWalletFunds)
+		h.Harness.Faucet(fundingAddr, assetTestWalletFunds)
 		h.Harness.GenerateAndWait(1)
 		require.Eventually(t, func() bool {
 			utxos, err := server.ListWalletUnspent(
@@ -438,35 +416,6 @@ func startEmbeddedAssetDaemon(t *testing.T, h *SysTestHarness, dataDir string,
 	}
 
 	return daemon
-}
-
-// receiveEmbeddedAsset pays units of ref from the issuer to the daemon's
-// Taproot Asset address for it, and waits until the daemon holds them. The
-// daemon learns of the payment from the mailbox of the issuer, which is the
-// proof courier of the address.
-func receiveEmbeddedAsset(t *testing.T, h *SysTestHarness,
-	issuer *tapgrpc.Client, client waverpc.DaemonServiceClient,
-	ref tapsdk.AssetRef, amount uint64) {
-
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-
-	addr, err := client.NewAssetAddress(
-		ctx, &waverpc.NewAssetAddressRequest{
-			AssetRef: ref.String(),
-		},
-	)
-	require.NoError(t, err)
-
-	txid := payAssetAddress(t, h, issuer, addr.Address, amount)
-	received := waitForAssetReceive(
-		t, client, txid,
-		waverpc.AssetReceiveStatus_ASSET_RECEIVE_STATUS_CONFIRMED, true,
-	)
-	require.Equal(t, addr.Address, received.Address)
-	require.Equal(t, amount, received.Amount)
 }
 
 // payAssetAddress sends amount units from the issuer to a Taproot Asset
@@ -489,92 +438,4 @@ func payAssetAddress(t *testing.T, h *SysTestHarness, issuer *tapgrpc.Client,
 	h.Harness.Generate(1)
 
 	return transfer.AnchorTxid
-}
-
-// assetReceiveWait is what a wait for a receive last saw of the daemon.
-type assetReceiveWait struct {
-	listed []*waverpc.AssetReceive
-	err    error
-}
-
-// String describes the last observation when the wait fails.
-func (w *assetReceiveWait) String() string {
-	return fmt.Sprintf("listed %v, last error %v", w.listed, w.err)
-}
-
-// waitForAssetReceive waits until the daemon lists exactly one receive of
-// the transaction with the given status, and returns it. With sync set it
-// asks the daemon to read its mailboxes while it waits, and otherwise relies
-// on the mailboxes the daemon holds open.
-func waitForAssetReceive(t *testing.T, client waverpc.DaemonServiceClient,
-	txid string, want waverpc.AssetReceiveStatus,
-	sync bool) *waverpc.AssetReceive {
-
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-
-	var (
-		found *waverpc.AssetReceive
-		seen  assetReceiveWait
-	)
-	require.Eventually(t, func() bool {
-		if sync {
-			_, seen.err = client.SyncAssetReceives(
-				ctx, &waverpc.SyncAssetReceivesRequest{},
-			)
-		}
-
-		resp, err := client.ListAssetReceives(
-			ctx, &waverpc.ListAssetReceivesRequest{},
-		)
-		if err != nil {
-			seen.err = err
-
-			return false
-		}
-		seen.listed = resp.Receives
-
-		// An output lists once per asset ID, and these transfers
-		// carry one.
-		var matches []*waverpc.AssetReceive
-		for _, receive := range resp.Receives {
-			if strings.HasPrefix(receive.Outpoint, txid+":") {
-				matches = append(matches, receive)
-			}
-		}
-		if len(matches) != 1 || matches[0].Status != want {
-			return false
-		}
-		found = matches[0]
-
-		return true
-	}, 3*time.Minute, time.Second, "receive of %s never reached %v: %v",
-		txid, want, &seen)
-
-	return found
-}
-
-// embeddedAssetUnits sums the units of ref in the daemon's asset wallet.
-func embeddedAssetUnits(t *testing.T, client waverpc.DaemonServiceClient,
-	ref tapsdk.AssetRef) uint64 {
-
-	t.Helper()
-
-	owned, err := client.ListOwnedAssets(
-		t.Context(), &waverpc.ListOwnedAssetsRequest{},
-	)
-	require.NoError(t, err)
-
-	var units uint64
-	for _, held := range owned.Assets {
-		heldRef, err := tapsdk.ParseAssetRef(held.AssetRef)
-		require.NoError(t, err)
-		if heldRef.Equivalent(ref) {
-			units += held.Amount
-		}
-	}
-
-	return units
 }

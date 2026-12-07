@@ -143,15 +143,13 @@ func newWavedRPCPermissions() map[string][]bakery.Op {
 	)
 	grant(
 		daemon, entityOnChain, "read", "ListBoardingSweeps",
-		"GetUnrollStatus", "ListAssetDeposits", "ListOwnedAssets",
-		"ListAssetAddresses", "ListAssetReceives", "ListAssetSends",
+		"GetUnrollStatus", "ListAssetDeposits",
+		"ListAssetBoardingAddresses",
 	)
 	grant(
 		daemon, entityOnChain, "write", "SendOnChain", "Board",
-		"SweepBoardingUTXOs", "Unroll", "DepositAsset",
-		"BoardAssetDeposit", "ClaimAssetDeposit",
-		"NewAssetFundingAddress", "NewAssetAddress",
-		"SyncAssetReceives", "EstimateAssetSend", "SendAsset",
+		"SweepBoardingUTXOs", "Unroll", "NewAssetBoardingAddress",
+		"SyncAssetDeposits", "BoardAssetDeposit", "ClaimAssetDeposit",
 	)
 	grant(
 		daemon, entityRound, "read", "ListRounds", "GetRound",

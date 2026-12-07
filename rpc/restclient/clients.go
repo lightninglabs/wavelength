@@ -719,13 +719,42 @@ func (c *DaemonServiceClient) Board(ctx context.Context,
 	return out, err
 }
 
-// DepositAsset funds or resumes an asset deposit.
-func (c *DaemonServiceClient) DepositAsset(ctx context.Context,
-	in *waverpc.DepositAssetRequest, _ ...grpc.CallOption) (
-	*waverpc.AssetDeposit, error) {
+// NewAssetBoardingAddress creates or returns the daemon's direct Taproot
+// Assets V2 boarding address for an asset.
+func (c *DaemonServiceClient) NewAssetBoardingAddress(ctx context.Context,
+	in *waverpc.NewAssetBoardingAddressRequest, _ ...grpc.CallOption) (
+	*waverpc.AssetBoardingAddress, error) {
 
-	out := new(waverpc.AssetDeposit)
-	err := c.client.Post(ctx, "/v1/daemon/deposit-asset", in, out)
+	out := new(waverpc.AssetBoardingAddress)
+	err := c.client.Post(
+		ctx, "/v1/daemon/new-asset-boarding-address", in, out,
+	)
+
+	return out, err
+}
+
+// ListAssetBoardingAddresses returns all direct Taproot Assets V2 boarding
+// addresses created by the daemon.
+func (c *DaemonServiceClient) ListAssetBoardingAddresses(ctx context.Context,
+	in *waverpc.ListAssetBoardingAddressesRequest, _ ...grpc.CallOption) (
+	*waverpc.ListAssetBoardingAddressesResponse, error) {
+
+	out := new(waverpc.ListAssetBoardingAddressesResponse)
+	err := c.client.Post(
+		ctx, "/v1/daemon/list-asset-boarding-addresses", in, out,
+	)
+
+	return out, err
+}
+
+// SyncAssetDeposits polls proof courier mailboxes and ingests newly confirmed
+// direct asset deposits.
+func (c *DaemonServiceClient) SyncAssetDeposits(ctx context.Context,
+	in *waverpc.SyncAssetDepositsRequest, _ ...grpc.CallOption) (
+	*waverpc.SyncAssetDepositsResponse, error) {
+
+	out := new(waverpc.SyncAssetDepositsResponse)
+	err := c.client.Post(ctx, "/v1/daemon/sync-asset-deposits", in, out)
 
 	return out, err
 }
@@ -752,121 +781,14 @@ func (c *DaemonServiceClient) BoardAssetDeposit(ctx context.Context,
 	return out, err
 }
 
-// ClaimAssetDeposit claims a confirmed asset deposit back to the asset wallet.
+// ClaimAssetDeposit claims a confirmed asset deposit directly to an external
+// Taproot Assets V2 destination address.
 func (c *DaemonServiceClient) ClaimAssetDeposit(ctx context.Context,
 	in *waverpc.ClaimAssetDepositRequest, _ ...grpc.CallOption) (
 	*waverpc.AssetDeposit, error) {
 
 	out := new(waverpc.AssetDeposit)
 	err := c.client.Post(ctx, "/v1/daemon/claim-asset-deposit", in, out)
-
-	return out, err
-}
-
-// ListOwnedAssets returns the assets the daemon's asset wallet holds on
-// chain.
-func (c *DaemonServiceClient) ListOwnedAssets(ctx context.Context,
-	in *waverpc.ListOwnedAssetsRequest, _ ...grpc.CallOption) (
-	*waverpc.ListOwnedAssetsResponse, error) {
-
-	out := new(waverpc.ListOwnedAssetsResponse)
-	err := c.client.Post(ctx, "/v1/daemon/list-owned-assets", in, out)
-
-	return out, err
-}
-
-// NewAssetFundingAddress returns a backing-wallet address whose coins pay
-// for asset deposits.
-func (c *DaemonServiceClient) NewAssetFundingAddress(ctx context.Context,
-	in *waverpc.NewAssetFundingAddressRequest, _ ...grpc.CallOption) (
-	*waverpc.AssetFundingAddress, error) {
-
-	out := new(waverpc.AssetFundingAddress)
-	err := c.client.Post(
-		ctx, "/v1/daemon/new-asset-funding-address", in, out,
-	)
-
-	return out, err
-}
-
-// NewAssetAddress returns the Taproot Asset address at which the daemon's
-// asset wallet receives an asset.
-func (c *DaemonServiceClient) NewAssetAddress(ctx context.Context,
-	in *waverpc.NewAssetAddressRequest, _ ...grpc.CallOption) (
-	*waverpc.AssetAddress, error) {
-
-	out := new(waverpc.AssetAddress)
-	err := c.client.Post(ctx, "/v1/daemon/new-asset-address", in, out)
-
-	return out, err
-}
-
-// ListAssetAddresses returns the Taproot Asset addresses of the daemon's
-// asset wallet.
-func (c *DaemonServiceClient) ListAssetAddresses(ctx context.Context,
-	in *waverpc.ListAssetAddressesRequest, _ ...grpc.CallOption) (
-	*waverpc.ListAssetAddressesResponse, error) {
-
-	out := new(waverpc.ListAssetAddressesResponse)
-	err := c.client.Post(ctx, "/v1/daemon/list-asset-addresses", in, out)
-
-	return out, err
-}
-
-// ListAssetReceives returns the transfers sent to the daemon's Taproot
-// Asset addresses.
-func (c *DaemonServiceClient) ListAssetReceives(ctx context.Context,
-	in *waverpc.ListAssetReceivesRequest, _ ...grpc.CallOption) (
-	*waverpc.ListAssetReceivesResponse, error) {
-
-	out := new(waverpc.ListAssetReceivesResponse)
-	err := c.client.Post(ctx, "/v1/daemon/list-asset-receives", in, out)
-
-	return out, err
-}
-
-// SyncAssetReceives reads the proof courier mailboxes of the daemon's
-// Taproot Asset addresses once.
-func (c *DaemonServiceClient) SyncAssetReceives(ctx context.Context,
-	in *waverpc.SyncAssetReceivesRequest, _ ...grpc.CallOption) (
-	*waverpc.SyncAssetReceivesResponse, error) {
-
-	out := new(waverpc.SyncAssetReceivesResponse)
-	err := c.client.Post(ctx, "/v1/daemon/sync-asset-receives", in, out)
-
-	return out, err
-}
-
-// EstimateAssetSend reports what paying a Taproot Asset address costs the
-// daemon wallet.
-func (c *DaemonServiceClient) EstimateAssetSend(ctx context.Context,
-	in *waverpc.EstimateAssetSendRequest, _ ...grpc.CallOption) (
-	*waverpc.AssetSendEstimate, error) {
-
-	out := new(waverpc.AssetSendEstimate)
-	err := c.client.Post(ctx, "/v1/daemon/estimate-asset-send", in, out)
-
-	return out, err
-}
-
-// SendAsset pays a Taproot Asset address from the daemon's asset wallet.
-func (c *DaemonServiceClient) SendAsset(ctx context.Context,
-	in *waverpc.SendAssetRequest, _ ...grpc.CallOption) (*waverpc.AssetSend,
-	error) {
-
-	out := new(waverpc.AssetSend)
-	err := c.client.Post(ctx, "/v1/daemon/send-asset", in, out)
-
-	return out, err
-}
-
-// ListAssetSends returns the sends of the daemon's asset wallet.
-func (c *DaemonServiceClient) ListAssetSends(ctx context.Context,
-	in *waverpc.ListAssetSendsRequest, _ ...grpc.CallOption) (
-	*waverpc.ListAssetSendsResponse, error) {
-
-	out := new(waverpc.ListAssetSendsResponse)
-	err := c.client.Post(ctx, "/v1/daemon/list-asset-sends", in, out)
 
 	return out, err
 }

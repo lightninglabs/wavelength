@@ -3,55 +3,51 @@ package waved
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"sync"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcd/psbt/v2"
-	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
-	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/wallet"
-	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/lightningnetwork/lnd/keychain"
-	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 const (
-	// defaultAssetDepositTargetConf is the funding confirmation target used
-	// when a deposit sets neither a fee rate nor a target.
-	defaultAssetDepositTargetConf = 6
-
-	// maxAssetDepositRequestID bounds a deposit's request ID.
-	maxAssetDepositRequestID = 128
-
-	// assetDepositPollInterval is how often published deposits are checked
-	// for a confirmed proof.
+	// assetDepositPollInterval is how often direct deposits, published
+	// deposits, and claims are polled for confirmation.
 	assetDepositPollInterval = 10 * time.Second
 
-	// assetDepositPollTimeout bounds one pass over published deposits.
+	// assetDepositPollTimeout bounds one pass over deposits and claims.
 	assetDepositPollTimeout = time.Minute
 )
 
-// assetDepositBackend is the slice of the asset backend client that selects
-// and exports deposit proofs.
+// assetDepositBackend is the slice of the asset backend client used by direct
+// boarding address creation, deposit ingest, proof export, and claim tracking.
 type assetDepositBackend interface {
 	GetInfo(context.Context) (*tapsdk.Info, error)
+
+	NewAddr(context.Context,
+		*tapsdk.NewAddressRequest) (*tapsdk.Address, error)
+
+	DecodeAddr(context.Context, string) (*tapsdk.Address, error)
+
+	AddrReceives(context.Context,
+		*tapsdk.AddressReceivesQuery) ([]*tapsdk.AddressEvent, error)
 
 	ListUtxos(context.Context,
 		*tapsdk.ListUtxosRequest) (
@@ -64,15 +60,6 @@ type assetDepositBackend interface {
 
 	ExportProof(context.Context, tapsdk.AssetRef, tapsdk.PubKey,
 		*tapsdk.Outpoint) (*tapsdk.ProofFile, error)
-}
-
-// assetOnboarder funds and publishes one deposit output.
-type assetOnboarder interface {
-	Onboard(context.Context,
-		*tapassets.OnboardingRequest) (
-		*tapassets.OnboardingResult,
-		error,
-	)
 }
 
 // boardingFeeQuoter returns the operator's boarding fee quote for an input of
@@ -107,13 +94,20 @@ type assetDepositStore interface {
 	AssetDepositRound(context.Context, string) (string, error)
 }
 
-// assetDepositService funds asset deposits from the asset wallet and tracks
-// them until their proofs confirm.
+// assetDepositService creates direct Taproot Assets V2 boarding addresses,
+// ingests and pre-signs confirmed deposits, boards them into rounds, and
+// claims unboarded deposits to external V2 addresses.
 type assetDepositService struct {
-	log       btclog.Logger
-	store     assetDepositStore
-	backend   assetDepositBackend
-	onboarder assetOnboarder
+	log              btclog.Logger
+	store            assetDepositStore
+	backend          assetDepositBackend
+	journal          tapassets.Store
+	deriveOwnerKey   tapassets.OnboardingKeyDeriver
+	courierAddr      func() (*url.URL, error)
+	addressesEnabled bool
+	syncReceives     func(context.Context) error
+	signSigHashNone  func(context.Context, []byte) ([][]byte, error)
+	trustGroup       func(string) error
 
 	// terms returns the operator terms the deposit policy commits to.
 	terms func() *types.OperatorTerms
@@ -127,9 +121,9 @@ type assetDepositService struct {
 	// registerBoarding hands a confirmed deposit to the round actor.
 	registerBoarding assetBoardingRegistrar
 
-	// claims, claimer, broadcastClaim and reserveClaim return a deposit
-	// no round holds to the asset wallet. Claims are unavailable while any
-	// of them is nil.
+	// claims, claimer, broadcastClaim and reserveClaim exit an unboarded
+	// deposit to an external Taproot Assets V2 address. Claims are
+	// unavailable while any of them is nil.
 	claims         assetDepositClaimStore
 	claimer        assetClaimer
 	broadcastClaim claimBroadcaster
@@ -144,11 +138,10 @@ type assetDepositService struct {
 	claimsMu      sync.Mutex
 	trackedClaims map[chainhash.Hash]struct{}
 
-	// mu serializes funding, because asset wallet input selection must
-	// not interleave between deposits.
+	// mu serializes boarding address creation and direct deposit ingest.
 	mu sync.Mutex
 
-	// poll asks the watcher to check published deposits now.
+	// poll asks the watcher to check deposits and claims now.
 	poll chan struct{}
 }
 
@@ -157,7 +150,13 @@ type assetDepositConfig struct {
 	log              btclog.Logger
 	store            assetDepositStore
 	backend          assetDepositBackend
-	onboarder        assetOnboarder
+	journal          tapassets.Store
+	deriveOwnerKey   tapassets.OnboardingKeyDeriver
+	courierAddr      func() (*url.URL, error)
+	addressesEnabled bool
+	syncReceives     func(context.Context) error
+	signSigHashNone  func(context.Context, []byte) ([][]byte, error)
+	trustGroup       func(string) error
 	terms            func() *types.OperatorTerms
 	quoteBoardingFee boardingFeeQuoter
 	chainParams      *chaincfg.Params
@@ -175,7 +174,13 @@ func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 		log:              cfg.log,
 		store:            cfg.store,
 		backend:          cfg.backend,
-		onboarder:        cfg.onboarder,
+		journal:          cfg.journal,
+		deriveOwnerKey:   cfg.deriveOwnerKey,
+		courierAddr:      cfg.courierAddr,
+		addressesEnabled: cfg.addressesEnabled,
+		syncReceives:     cfg.syncReceives,
+		signSigHashNone:  cfg.signSigHashNone,
+		trustGroup:       cfg.trustGroup,
 		terms:            cfg.terms,
 		quoteBoardingFee: cfg.quoteBoardingFee,
 		chainParams:      cfg.chainParams,
@@ -188,96 +193,6 @@ func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 		trackedClaims:    make(map[chainhash.Hash]struct{}),
 		poll:             make(chan struct{}, 1),
 	}
-}
-
-// Deposit funds the requested deposit, or resumes the stored deposit with
-// the same request ID. A deposit that published returns without funding
-// again.
-func (d *assetDepositService) Deposit(ctx context.Context,
-	req *waverpc.DepositAssetRequest) (*db.AssetDeposit, error) {
-
-	if err := validateDepositAssetRequest(req); err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	deposit, err := d.store.GetAssetDeposit(ctx, req.RequestId)
-	switch {
-	case errors.Is(err, db.ErrAssetDepositNotFound):
-		deposit, err = d.create(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-
-	case err != nil:
-		return nil, status.Errorf(codes.Internal, "load asset "+
-			"deposit: %v", err)
-
-	case !depositMatchesRequest(deposit, req):
-		return nil, status.Errorf(codes.AlreadyExists, "request_id %s "+
-			"belongs to a different deposit", req.RequestId)
-	}
-	if deposit.Status != db.AssetDepositFunding {
-		return deposit, nil
-	}
-
-	return d.fund(ctx, deposit)
-}
-
-// create sizes the deposit, selects its funding proofs and records the
-// request.
-func (d *assetDepositService) create(ctx context.Context,
-	req *waverpc.DepositAssetRequest) (*db.AssetDeposit, error) {
-
-	terms := d.terms()
-	if terms == nil || terms.PubKey == nil || terms.BoardingExitDelay == 0 {
-		return nil, status.Error(
-			codes.Unavailable, "operator terms are not loaded",
-		)
-	}
-	if !operatorAdmitsAsset(terms, req.AssetRef) {
-		return nil, status.Errorf(codes.FailedPrecondition, "operator "+
-			"does not admit asset %s into rounds", req.AssetRef)
-	}
-
-	roundFee, err := d.quoteBoardingFee(ctx, 2*terms.MinVTXOAmountFloor())
-	if err != nil {
-		return nil, status.Errorf(codes.Unavailable, "quote "+
-			"boarding fee: %v", err)
-	}
-	value := depositValue(terms, roundFee)
-
-	proofs, err := tapassets.SelectOnboardingProofs(
-		ctx, d.backend, req.AssetRef, req.AssetAmount,
-	)
-	if err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "select "+
-			"asset to deposit: %v", err)
-	}
-
-	deposit, err := d.store.CreateAssetDeposit(ctx, &db.AssetDepositRequest{
-		RequestID:          req.RequestId,
-		AssetRef:           req.AssetRef,
-		AssetAmount:        req.AssetAmount,
-		CarrierValueSat:    uint64(value),
-		FeeRateSatPerVByte: req.SatPerVbyte,
-		TargetConf:         depositTargetConf(req),
-		MaxFeeSat:          req.MaxFeeSat,
-		OperatorKey:        terms.PubKey,
-		ExitDelay:          terms.BoardingExitDelay,
-		FundingProofs:      proofs,
-	})
-	if errors.Is(err, db.ErrAssetDepositMismatch) {
-		return nil, status.Errorf(codes.AlreadyExists, "request_id %s "+
-			"belongs to a different deposit", req.RequestId)
-	}
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "record asset "+
-			"deposit: %v", err)
-	}
-
-	return deposit, nil
 }
 
 // operatorAdmitsAsset reports whether the operator lists assetRef among the
@@ -297,84 +212,13 @@ func operatorAdmitsAsset(terms *types.OperatorTerms, assetRef string) bool {
 	return false
 }
 
-// fund runs the onboarding of a funding deposit and records its output. The
-// onboarding journal makes a retry of an interrupted attempt replay it rather
-// than fund twice.
-func (d *assetDepositService) fund(ctx context.Context,
-	deposit *db.AssetDeposit) (*db.AssetDeposit, error) {
-
-	req := &deposit.Request
-	result, err := d.onboarder.Onboard(ctx, &tapassets.OnboardingRequest{
-		RequestID:          req.RequestID,
-		AssetRef:           req.AssetRef,
-		AssetAmount:        req.AssetAmount,
-		ProofFiles:         req.FundingProofs,
-		CarrierValueSat:    req.CarrierValueSat,
-		FeeRateSatPerVByte: req.FeeRateSatPerVByte,
-		TargetConf:         req.TargetConf,
-		MaxFeeSat:          req.MaxFeeSat,
-		OperatorKey:        req.OperatorKey,
-		ExitDelay:          req.ExitDelay,
-	})
-	if err != nil {
-		d.recordError(ctx, req.RequestID, err)
-
-		code := codes.Internal
-		switch {
-		case errors.Is(err, tapassets.ErrReconciliationRequired):
-			code = codes.Unavailable
-
-		case errors.Is(err, customanchor.ErrUnsupportedCapability):
-			code = codes.FailedPrecondition
-		}
-
-		return nil, status.Errorf(code, "fund asset deposit %s: %v",
-			req.RequestID, err)
-	}
-
-	leaves := make([]db.AssetDepositLeaf, len(result.Leaves))
-	for idx, leaf := range result.Leaves {
-		leaves[idx] = db.AssetDepositLeaf{
-			IssuanceID:    leaf.IssuanceID,
-			Amount:        leaf.Amount,
-			ScriptKey:     bytes.Clone(leaf.ScriptKey[:]),
-			OPTrueWitness: cloneWitnessStack(leaf.OPTrueWitness),
-		}
-	}
-	output := &db.AssetDepositOutput{
-		Outpoint:         result.Outpoint,
-		ValueSat:         result.ValueSat,
-		FeeSat:           result.ActualFeeSat,
-		PkScript:         result.PkScript,
-		PolicyTemplate:   result.PolicyTemplate,
-		OwnerKey:         result.OwnerKey,
-		Digest:           result.Digest,
-		ScriptKey:        bytes.Clone(result.ScriptKey[:]),
-		TaprootAssetRoot: result.TaprootAssetRoot,
-		OPTrueWitness:    result.OPTrueWitness,
-		Leaves:           leaves,
-	}
-	err = d.store.MarkAssetDepositPublished(ctx, req.RequestID, output)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "record published "+
-			"asset deposit %s: %v", req.RequestID, err)
-	}
-	d.requestPoll()
-
-	published, err := d.store.GetAssetDeposit(ctx, req.RequestID)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "load asset "+
-			"deposit: %v", err)
-	}
-
-	return published, nil
-}
-
-// Board joins the next round with a confirmed deposit. The asset VTXO gets the
-// operator's minimum VTXO amount, and the BTC VTXO targets the rest of the
-// deposit's value after the quoted round fee; the operator's quote sets its
-// final value. Board takes no lock, because the round actor refuses a deposit
-// that a tracked round holds in the turn that registers it.
+// Board joins the next round with a confirmed deposit. When the deposit's
+// Bitcoin value after the round fee leaves at least MinVTXOAmountFloor() above
+// the asset carrier floor, it requests a fixed asset VTXO at the carrier floor
+// plus a BTC change VTXO for the surplus. Otherwise (such as a standard
+// 1,000-sat direct V2 deposit), it requests a single asset VTXO marked as the
+// change/residual output whose carrier absorbs the round fee down to the asset
+// carrier floor.
 func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 	*db.AssetDeposit, error) {
 
@@ -430,11 +274,11 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 		return nil, status.Errorf(codes.Unavailable, "quote "+
 			"boarding fee: %v", err)
 	}
-	assetSat, changeSat := boardingAmounts(terms, value, roundFee)
-	if changeSat < terms.MinVTXOAmountFloor() {
+	assetSat, changeSat, ok := boardingAmounts(terms, value, roundFee)
+	if !ok {
 		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
-			"deposit of %v cannot fund a %v asset VTXO, the round "+
-			"fee and a BTC VTXO", value, assetSat)
+			"deposit of %v cannot fund a %v asset VTXO and the "+
+			"round fee", value, terms.EffectiveAssetCarrierFloor())
 	}
 
 	boarding, err := deposit.RoundBoarding()
@@ -487,14 +331,14 @@ func (d *assetDepositService) List(ctx context.Context) ([]*db.AssetDeposit,
 	return d.store.ListAssetDeposits(ctx)
 }
 
-// run checks published deposits for a confirmed proof until ctx ends.
+// run polls direct boarding receives, published deposits, and pending claims
+// until ctx ends.
 func (d *assetDepositService) run(ctx context.Context) {
 	ticker := time.NewTicker(assetDepositPollInterval)
 	defer ticker.Stop()
 
 	for {
-		d.confirmPublished(ctx)
-		d.confirmClaims(ctx)
+		d.pollOnce(ctx)
 
 		select {
 		case <-ctx.Done():
@@ -506,6 +350,19 @@ func (d *assetDepositService) run(ctx context.Context) {
 	}
 }
 
+func (d *assetDepositService) pollOnce(ctx context.Context) {
+	pollCtx, cancel := context.WithTimeout(ctx, assetDepositPollTimeout)
+	defer cancel()
+
+	if err := d.ingestDirectDeposits(pollCtx); err != nil {
+		d.log.DebugS(pollCtx, "Unable to ingest direct asset deposits",
+			slog.String("error", err.Error()),
+		)
+	}
+	d.confirmPublished(pollCtx)
+	d.confirmClaims(pollCtx)
+}
+
 // requestPoll wakes the watcher without blocking.
 func (d *assetDepositService) requestPoll() {
 	select {
@@ -514,14 +371,10 @@ func (d *assetDepositService) requestPoll() {
 	}
 }
 
-// confirmPublished stores the proof of every published deposit whose funding
-// transfer has reached the operator's boarding depth. The operator rejects a
-// shallower boarding input, and a reorg within that depth would change the
-// block the proof commits to.
+// confirmPublished stores the proof of every legacy published deposit whose
+// funding transfer has reached the operator's boarding depth. Direct deposits
+// are promoted in ingestDirectDeposits.
 func (d *assetDepositService) confirmPublished(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, assetDepositPollTimeout)
-	defer cancel()
-
 	deposits, err := d.store.ListAssetDepositsByStatus(
 		ctx, db.AssetDepositPublished,
 	)
@@ -547,7 +400,7 @@ func (d *assetDepositService) confirmPublished(ctx context.Context) {
 	}
 
 	for _, deposit := range deposits {
-		if deposit.Output == nil {
+		if deposit.Output == nil || isDirectAssetDeposit(deposit) {
 			continue
 		}
 		proofs, height, err := tapassets.ExportOnboardedProofs(
@@ -689,20 +542,6 @@ func attachConfirmedLeafProofs(deposit *db.AssetDeposit,
 	return confirmed, nil
 }
 
-// cloneWitnessStack deep-copies a witness stack.
-func cloneWitnessStack(stack [][]byte) [][]byte {
-	if len(stack) == 0 {
-		return nil
-	}
-
-	cloned := make([][]byte, len(stack))
-	for idx := range stack {
-		cloned[idx] = bytes.Clone(stack[idx])
-	}
-
-	return cloned
-}
-
 // recordError stores the latest failure of a deposit.
 func (d *assetDepositService) recordError(ctx context.Context, requestID string,
 	cause error) {
@@ -720,82 +559,28 @@ func (d *assetDepositService) recordError(ctx context.Context, requestID string,
 	}
 }
 
-// validateDepositAssetRequest checks the caller's deposit parameters.
-func validateDepositAssetRequest(req *waverpc.DepositAssetRequest) error {
-	switch {
-	case req == nil:
-		return fmt.Errorf("request is required")
-
-	case req.RequestId == "" ||
-		len(req.RequestId) > maxAssetDepositRequestID:
-		return fmt.Errorf("request_id must be 1 to %d bytes",
-			maxAssetDepositRequestID)
-
-	case req.AssetRef == "":
-		return fmt.Errorf("asset_ref is required")
-
-	case req.AssetAmount == 0:
-		return fmt.Errorf("asset_amount is required")
-
-	case req.MaxFeeSat == 0:
-		return fmt.Errorf("max_fee_sat is required")
-	}
-
-	return validateAssetRefFilter(req.AssetRef)
-}
-
-// depositMatchesRequest reports whether a stored deposit was created from
-// the same caller parameters.
-func depositMatchesRequest(deposit *db.AssetDeposit,
-	req *waverpc.DepositAssetRequest) bool {
-
-	stored := &deposit.Request
-
-	return stored.AssetRef == req.AssetRef &&
-		stored.AssetAmount == req.AssetAmount &&
-		stored.FeeRateSatPerVByte == req.SatPerVbyte &&
-		stored.TargetConf == depositTargetConf(req) &&
-		stored.MaxFeeSat == req.MaxFeeSat
-}
-
-// depositTargetConf returns the confirmation target a deposit funds with.
-// An explicit fee rate leaves none, because the funding takes exactly one fee
-// policy.
-func depositTargetConf(req *waverpc.DepositAssetRequest) uint32 {
-	switch {
-	case req.SatPerVbyte != 0:
-		return 0
-
-	case req.TargetConf != 0:
-		return req.TargetConf
-
-	default:
-		return defaultAssetDepositTargetConf
-	}
-}
-
-// depositValue sizes a deposit output to board: the asset VTXO and the BTC
-// VTXO that takes the rest each need the minimum VTXO amount, and the round
-// fee comes out of the same value. Doubling the fee quote lets the deposit
-// board after fees rise; the unused part stays in the BTC VTXO.
-func depositValue(terms *types.OperatorTerms,
-	roundFee btcutil.Amount) btcutil.Amount {
-
-	fee := max(roundFee, terms.MinOperatorFee)
-	value := 2*terms.MinVTXOAmountFloor() + 2*fee
-
-	return max(value, terms.MinBoardingAmount)
-}
-
 // boardingAmounts splits a deposit's value into the asset VTXO's satoshis and
-// the BTC VTXO's target after the round fee.
+// optional BTC change VTXO target after the round fee. If the value after fee
+// leaves at least MinVTXOAmountFloor() above the asset carrier floor, it
+// returns (assetFloor, surplus, true). If it covers at least the asset carrier
+// floor after fee but not an additional BTC VTXO (the standard 1,000-sat V2
+// direct deposit case), it returns (value - fee, 0, true) for single-output
+// boarding. Returns (0, 0, false) if value cannot cover the carrier floor and
+// round fee.
 func boardingAmounts(terms *types.OperatorTerms,
-	value, roundFee btcutil.Amount) (btcutil.Amount, btcutil.Amount) {
+	value, roundFee btcutil.Amount) (btcutil.Amount, btcutil.Amount, bool) {
 
-	assetSat := terms.MinVTXOAmountFloor()
+	assetFloor := terms.EffectiveAssetCarrierFloor()
 	fee := max(roundFee, terms.MinOperatorFee)
+	if value < assetFloor+fee {
+		return 0, 0, false
+	}
+	remainder := value - fee
+	if remainder >= assetFloor+terms.MinVTXOAmountFloor() {
+		return assetFloor, remainder - assetFloor, true
+	}
 
-	return assetSat, value - assetSat - fee
+	return remainder, 0, true
 }
 
 // assetDepositToRPC projects a stored deposit and the round that spends it.
@@ -830,172 +615,6 @@ func assetDepositToRPC(deposit *db.AssetDeposit,
 	}
 
 	return resp
-}
-
-// depositWallet is the part of a daemon wallet adapter that pays and signs
-// for deposit transactions.
-type depositWallet interface {
-	walletcore.OutputLeaser
-
-	ListUnspent(ctx context.Context, minConfs,
-		maxConfs int32) ([]*wallet.Utxo, error)
-
-	FundTemplate(ctx context.Context, packet *psbt.Packet,
-		feeRate chainfee.SatPerKWeight, lockID wallet.LockID,
-		lockExpiry time.Duration) (int32, error)
-
-	SignInputs(ctx context.Context, packet *psbt.Packet) error
-}
-
-// depositExclusionLockID leases the coins a deposit must not spend while the
-// wallet selects its inputs.
-var depositExclusionLockID = walletcore.LockID(
-	sha256.Sum256(
-		[]byte("wavelength/asset-deposit/excluded-input"),
-	),
-)
-
-// depositExclusionExpiry bounds how long a deposit holds the coins it
-// excludes, should their release fail.
-const depositExclusionExpiry = time.Minute
-
-// depositFunder pays deposit transactions from the daemon wallet. The wallet
-// is resolved per call, because it unlocks after startup.
-type depositFunder struct {
-	wallet      func() (depositWallet, error)
-	estimateFee func(context.Context, uint32) (chainfee.SatPerKWeight,
-		error)
-}
-
-var _ tapassets.OnboardingFunder = (*depositFunder)(nil)
-
-// FeeRate returns the chain backend's fee estimate.
-func (f *depositFunder) FeeRate(ctx context.Context, targetConf uint32) (
-	chainfee.SatPerKWeight, error) {
-
-	return f.estimateFee(ctx, targetConf)
-}
-
-// FundTemplate funds an outputs-only template from the daemon wallet. A
-// nested SegWit coin gains a scriptSig when signed, which would change the
-// txid the asset backend seals, so such coins are leased away from coin
-// selection while the wallet funds.
-func (f *depositFunder) FundTemplate(ctx context.Context, packet *psbt.Packet,
-	feeRate chainfee.SatPerKWeight, lockID walletcore.LockID,
-	lockExpiry time.Duration) (int32, error) {
-
-	w, err := f.wallet()
-	if err != nil {
-		return 0, err
-	}
-	utxos, err := w.ListUnspent(ctx, 1, math.MaxInt32)
-	if err != nil {
-		return 0, fmt.Errorf("list wallet coins: %w", err)
-	}
-
-	var excluded []wire.OutPoint
-	defer func() {
-		releaseCtx := context.WithoutCancel(ctx)
-		for _, op := range excluded {
-			_ = w.ReleaseOutput(
-				releaseCtx, depositExclusionLockID, op,
-			)
-		}
-	}()
-	for _, utxo := range utxos {
-		if tapassets.NativeSegWitScript(utxo.PkScript) {
-			continue
-		}
-
-		// A coin another lease holds is out of selection already.
-		_, err := w.LeaseOutput(
-			ctx, depositExclusionLockID, utxo.Outpoint,
-			depositExclusionExpiry,
-		)
-		if err == nil {
-			excluded = append(excluded, utxo.Outpoint)
-		}
-	}
-
-	return w.FundTemplate(ctx, packet, feeRate, lockID, lockExpiry)
-}
-
-// SignInputs signs and finalizes the daemon wallet's inputs.
-func (f *depositFunder) SignInputs(ctx context.Context,
-	packet *psbt.Packet) error {
-
-	w, err := f.wallet()
-	if err != nil {
-		return err
-	}
-
-	return w.SignInputs(ctx, packet)
-}
-
-// LeaseOutput leases a daemon wallet output.
-func (f *depositFunder) LeaseOutput(ctx context.Context, id walletcore.LockID,
-	op wire.OutPoint, expiry time.Duration) (time.Time, error) {
-
-	w, err := f.wallet()
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	return w.LeaseOutput(ctx, id, op, expiry)
-}
-
-// ReleaseOutput releases a daemon wallet output.
-func (f *depositFunder) ReleaseOutput(ctx context.Context, id walletcore.LockID,
-	op wire.OutPoint) error {
-
-	w, err := f.wallet()
-	if err != nil {
-		return err
-	}
-
-	return w.ReleaseOutput(ctx, id, op)
-}
-
-// depositWallet returns the daemon wallet adapter that pays for deposits.
-func (s *Server) depositWallet() (depositWallet, error) {
-	sweepWallet, err := s.newSweepWallet()
-	if err != nil {
-		return nil, err
-	}
-	w, ok := sweepWallet.(depositWallet)
-	if !ok {
-		return nil, fmt.Errorf("wallet %T cannot fund deposits",
-			sweepWallet)
-	}
-
-	return w, nil
-}
-
-// feePerKWEstimator is a chain backend that estimates fee rates in sat/kWU.
-type feePerKWEstimator interface {
-	EstimateFeePerKW(ctx context.Context,
-		targetConf uint32) (chainfee.SatPerKWeight, error)
-}
-
-// estimateDepositFee returns the chain backend's fee estimate, at full
-// precision where the backend offers it.
-func (s *Server) estimateDepositFee(ctx context.Context, targetConf uint32) (
-	chainfee.SatPerKWeight, error) {
-
-	backend := s.chainBackend
-	if backend == nil {
-		return 0, fmt.Errorf("chain backend is not ready")
-	}
-	if estimator, ok := backend.(feePerKWEstimator); ok {
-		return estimator.EstimateFeePerKW(ctx, targetConf)
-	}
-
-	satPerVByte, err := backend.EstimateFee(ctx, targetConf)
-	if err != nil {
-		return 0, err
-	}
-
-	return chainfee.SatPerKVByte(satPerVByte * 1000).FeePerKWeight(), nil
 }
 
 // depositOwnerKeyDeriver derives deposit owner keys from the daemon wallet.

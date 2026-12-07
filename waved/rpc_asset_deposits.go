@@ -3,15 +3,63 @@ package waved
 import (
 	"context"
 
+	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// DepositAsset funds a boarding output holding a Taproot Asset from the asset
-// wallet, or resumes the deposit with the same request ID.
-func (r *RPCServer) DepositAsset(ctx context.Context,
-	req *waverpc.DepositAssetRequest) (*waverpc.AssetDeposit, error) {
+// NewAssetBoardingAddress returns a composed Taproot Assets V2 boarding
+// address whose anchor output embeds the Ark boarding policy beside the asset
+// commitment.
+func (r *RPCServer) NewAssetBoardingAddress(ctx context.Context,
+	req *waverpc.NewAssetBoardingAddressRequest) (
+	*waverpc.AssetBoardingAddress, error) {
+
+	deposits := r.server.assetDeposits
+	if deposits == nil {
+		return nil, status.Error(
+			codes.FailedPrecondition,
+			"asset boarding addresses require an asset backend",
+		)
+	}
+	if err := r.requireWalletReady(); err != nil {
+		return nil, err
+	}
+
+	return deposits.NewBoardingAddress(ctx, req.GetAssetRef())
+}
+
+// ListAssetBoardingAddresses returns all direct Taproot Assets V2 boarding
+// addresses created by this daemon, oldest first.
+func (r *RPCServer) ListAssetBoardingAddresses(ctx context.Context,
+	_ *waverpc.ListAssetBoardingAddressesRequest) (
+	*waverpc.ListAssetBoardingAddressesResponse, error) {
+
+	resp := &waverpc.ListAssetBoardingAddressesResponse{}
+	deposits := r.server.assetDeposits
+	if deposits == nil {
+		return resp, nil
+	}
+	if err := r.requireWalletReady(); err != nil {
+		return nil, err
+	}
+
+	addrs, err := deposits.ListBoardingAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp.Addresses = addrs
+
+	return resp, nil
+}
+
+// SyncAssetDeposits polls proof courier mailboxes for direct boarding
+// addresses, verifies and pre-signs newly confirmed deposits, and returns all
+// tracked deposits.
+func (r *RPCServer) SyncAssetDeposits(ctx context.Context,
+	_ *waverpc.SyncAssetDepositsRequest) (
+	*waverpc.SyncAssetDepositsResponse, error) {
 
 	deposits := r.server.assetDeposits
 	if deposits == nil {
@@ -24,12 +72,14 @@ func (r *RPCServer) DepositAsset(ctx context.Context,
 		return nil, err
 	}
 
-	deposit, err := deposits.Deposit(ctx, req)
+	stored, err := deposits.SyncDirectDeposits(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	return assetDepositToRPC(deposit, ""), nil
+	return &waverpc.SyncAssetDepositsResponse{
+		Deposits: projectAssetDeposits(ctx, deposits, stored),
+	}, nil
 }
 
 // BoardAssetDeposit joins the next round with a confirmed asset deposit.
@@ -55,8 +105,9 @@ func (r *RPCServer) BoardAssetDeposit(ctx context.Context,
 	return assetDepositToRPC(deposit, ""), nil
 }
 
-// ClaimAssetDeposit claims a confirmed asset deposit that no round holds back
-// to the asset wallet through the owner's exit path.
+// ClaimAssetDeposit claims a confirmed asset deposit that no round holds
+// directly to an external Taproot Assets V2 destination address through the
+// owner's exit path.
 func (r *RPCServer) ClaimAssetDeposit(ctx context.Context,
 	req *waverpc.ClaimAssetDepositRequest) (*waverpc.AssetDeposit, error) {
 
@@ -71,7 +122,9 @@ func (r *RPCServer) ClaimAssetDeposit(ctx context.Context,
 		return nil, err
 	}
 
-	deposit, err := deposits.Claim(ctx, req.GetRequestId())
+	deposit, err := deposits.Claim(
+		ctx, req.GetRequestId(), req.GetDestinationAddress(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -121,4 +174,22 @@ func (r *RPCServer) ListAssetDeposits(ctx context.Context,
 	}
 
 	return resp, nil
+}
+
+func projectAssetDeposits(ctx context.Context, deposits *assetDepositService,
+	stored []*db.AssetDeposit) []*waverpc.AssetDeposit {
+
+	out := make([]*waverpc.AssetDeposit, 0, len(stored))
+	for _, deposit := range stored {
+		roundID, _ := deposits.Round(ctx, deposit.Request.RequestID)
+		claim, _ := deposits.ClaimOf(ctx, deposit.Request.RequestID)
+		out = append(
+			out,
+			applyAssetDepositClaim(
+				assetDepositToRPC(deposit, roundID), claim,
+			),
+		)
+	}
+
+	return out
 }

@@ -218,29 +218,21 @@ func (s *Server) startAssetDeposits(ctx context.Context, store *db.Store) (
 		return func() {}, nil
 	}
 
-	// The deposit journal lives in the database beside the claim journal,
-	// since a browser has no files.
-	onboarder, err := tapassets.NewOnboarder(tapassets.OnboarderConfig{
-		Wallet: tapsdk.NewWallet(
-			s.assetClient, tapsdk.Network(s.cfg.Network),
-		),
-		Store: &assetJournal{store: db.NewAssetEngineStore(store)},
-		Funder: &depositFunder{
-			wallet:      s.depositWallet,
-			estimateFee: s.estimateDepositFee,
-		},
-		DeriveOwnerKey: s.depositOwnerKeyDeriver(),
-	})
-	if err != nil {
-		return nil, err
+	journal := s.assetJournal
+	if journal == nil {
+		journal = &assetJournal{store: db.NewAssetEngineStore(store)}
+		s.assetJournal = journal
 	}
 
 	depositStore := db.NewAssetDepositStore(store)
-	s.assetDeposits = newAssetDepositService(&assetDepositConfig{
+	cfg := &assetDepositConfig{
 		log:              s.log,
 		store:            depositStore,
 		backend:          s.assetClient,
-		onboarder:        onboarder,
+		journal:          journal,
+		deriveOwnerKey:   s.depositOwnerKeyDeriver(),
+		courierAddr:      s.cfg.Assets.Courier.addr,
+		addressesEnabled: s.assetAddresses,
 		terms:            s.loadOperatorTerms,
 		quoteBoardingFee: s.quoteBoardingFee,
 		chainParams:      s.chainParams,
@@ -253,8 +245,20 @@ func (s *Server) startAssetDeposits(ctx context.Context, store *db.Store) (
 		// The engine's record of a claim's block is checked against
 		// the daemon's chain backend, which serves the engine its
 		// headers.
-		bestBlockHash: (&assetChain{server: s}).BlockHash,
-	})
+		bestBlockHash: (&assetChain{
+			server: s,
+		}).BlockHash,
+	}
+	if s.embeddedAssets != nil {
+		engine := s.embeddedAssets
+		cfg.syncReceives = engine.SyncReceives
+		cfg.signSigHashNone = engine.SignSingleInputSigHashNone
+		cfg.trustGroup = func(assetRef string) error {
+			return trustAssetGroup(engine, assetRef)
+		}
+	}
+
+	s.assetDeposits = newAssetDepositService(cfg)
 
 	// The subscriber lives as long as the actor system, not this call.
 	//nolint:contextcheck
