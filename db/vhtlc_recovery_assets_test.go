@@ -15,7 +15,7 @@ import (
 )
 
 // TestVHTLCRecoveryStoreAssetMetadata verifies that Taproot Asset metadata on
-// vHTLC recovery jobs persists cleanly through migration 35 (including full
+// vHTLC recovery jobs persists cleanly through migration 36 (including full
 // uint64 amounts and canonical asset refs), participates in idempotency
 // comparison, rejects partial/malformed metadata, and enforces DB CHECK
 // constraints.
@@ -107,7 +107,7 @@ func TestVHTLCRecoveryStoreAssetMetadata(t *testing.T) {
 	_, _, err = store.ArmRecovery(ctx, badRef)
 	require.ErrorContains(t, err, "invalid vhtlc recovery asset ref")
 
-	// Direct SQL UPDATE violating the migration 35 CHECK constraints must
+	// Direct SQL UPDATE violating the migration 36 CHECK constraints must
 	// be rejected by both SQLite and PostgreSQL backends.
 	var (
 		placeholder = "?"

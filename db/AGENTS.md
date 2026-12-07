@@ -165,7 +165,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/db.<Symb
   have several rows. `UpdateReceive` writes the proofs in the transaction
   that moves the receive, so the wallet holds a receive's assets exactly
   when the receive reads confirmed.
-- `LatestMigrationVersion = 35` — current schema version.
+- `LatestMigrationVersion = 36` — current schema version.
 - `PendingIntentPersistenceStore` — implements `wallet.PendingIntentStore`,
   the persistence half of the generic restart-safe intent outbox (header
   `pending_intents` + per-kind detail tables + `pending_intent_anchors`).
@@ -591,7 +591,7 @@ It performs no startup repair and produces no payment proof. See
 
 ## Asset vHTLC recovery persistence
 
-Migration `000035_vhtlc_recovery_assets` adds nullable `taproot_asset_root`
+Migration `000036_vhtlc_recovery_assets` adds nullable `taproot_asset_root`
 (32-byte `BLOB`), `taproot_asset_ref` (1..512-byte `TEXT`), and
 `taproot_asset_amount` (8-byte big-endian `BLOB` for full `uint64` range)
 columns to `vhtlc_recovery_jobs` with `CHECK` constraints enforcing the
