@@ -8,6 +8,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
@@ -76,15 +77,24 @@ func (d *fakeClaimDriver) ReconcileOnboarding(context.Context, []byte) error {
 	return d.reconcileErr
 }
 
-// fakeClaimSigner returns a fixed Schnorr signature.
+// fakeClaimSigner signs the real tapscript sighash with priv.
 type fakeClaimSigner struct {
-	sig *schnorr.Signature
+	priv *btcec.PrivateKey
 }
 
-func (s fakeClaimSigner) SignOutputRaw(*wire.MsgTx, *input.SignDescriptor) (
-	input.Signature, error) {
+func (s fakeClaimSigner) SignOutputRaw(tx *wire.MsgTx,
+	signDesc *input.SignDescriptor) (input.Signature, error) {
 
-	return s.sig, nil
+	tapLeaf := txscript.NewBaseTapLeaf(signDesc.WitnessScript)
+	sigHash, err := txscript.CalcTapscriptSignaturehash(
+		signDesc.SigHashes, signDesc.HashType, tx, signDesc.InputIndex,
+		signDesc.PrevOutputFetcher, tapLeaf,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return schnorr.Sign(s.priv, sigHash)
 }
 
 // newClaimTest returns a claimer over fakes and a claim of a composed deposit
@@ -113,10 +123,6 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 	)
 	require.NoError(t, err)
 
-	digest := chainhash.HashH([]byte("sighash"))
-	sig, err := schnorr.Sign(owner, digest[:])
-	require.NoError(t, err)
-
 	driver := &fakeClaimDriver{}
 	keys := &fakeInventory{}
 	claimer := &Claimer{
@@ -124,7 +130,7 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 		keys:   keys,
 		store:  newMemoryStore(),
 		signer: fakeClaimSigner{
-			sig: sig,
+			priv: owner,
 		},
 	}
 	request := &ClaimRequest{

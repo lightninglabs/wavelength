@@ -33,6 +33,18 @@ const (
 	claimAttemptPublish = "publish"
 )
 
+var (
+	// ErrClaimWitnessInvalid indicates that the finalized Taproot witness
+	// for a claim transaction failed Bitcoin script-engine verification.
+	ErrClaimWitnessInvalid = errors.New("claim witness failed script " +
+		"verification")
+
+	// ErrClaimJournalConflict indicates that a claim journal key already
+	// holds state sealed for a different request digest.
+	ErrClaimJournalConflict = errors.New("claim journaled for a " +
+		"different request")
+)
+
 // ClaimRequest describes an asset claim: the owner of a confirmed composed
 // output spends it through the exit leaf of its Ark policy, which moves the
 // asset into the asset wallet as an ordinary holding.
@@ -380,9 +392,14 @@ func (c *Claimer) commit(ctx context.Context, request *ClaimRequest,
 // anchor. It pays no fee, so it relays only with a CPFP child.
 func claimTemplate(request *ClaimRequest) (*psbt.Packet, error) {
 	tx := wire.NewMsgTx(arktx.TxVersion)
+	tx.LockTime = request.ExitSpend.RequiredLockTime
+	seq := request.ExitSpend.RequiredSequence
+	if seq == 0 && request.ExitSpend.RequiredLockTime != 0 {
+		seq = wire.MaxTxInSequenceNum - 1
+	}
 	tx.AddTxIn(&wire.TxIn{
 		PreviousOutPoint: request.Outpoint,
-		Sequence:         request.ExitSpend.RequiredSequence,
+		Sequence:         seq,
 	})
 	tx.AddTxOut(wire.NewTxOut(request.Output.Value, nil))
 	tx.AddTxOut(arkscript.AnchorOutput())
@@ -478,8 +495,23 @@ func (c *Claimer) sign(request *ClaimRequest, anchorPSBT []byte) ([]byte,
 		return nil, err
 	}
 	packet.Inputs[0].FinalScriptWitness = encoded.Bytes()
-	if _, err := psbt.Extract(packet); err != nil {
+	finalTx, err := psbt.Extract(packet)
+	if err != nil {
 		return nil, fmt.Errorf("finalize claim: %w", err)
+	}
+	vm, err := txscript.NewEngine(
+		request.Output.PkScript, finalTx, 0,
+		txscript.StandardVerifyFlags, nil,
+		txscript.NewTxSigHashes(finalTx, prevFetcher),
+		request.Output.Value, prevFetcher,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: init claim script engine: %w",
+			ErrClaimWitnessInvalid, err)
+	}
+	if err := vm.Execute(); err != nil {
+		return nil, fmt.Errorf("%w: verify claim witness: %w",
+			ErrClaimWitnessInvalid, err)
 	}
 
 	return psbtutil.Serialize(packet)
@@ -560,8 +592,8 @@ func (c *Claimer) loadState(ctx context.Context, request *ClaimRequest) (
 				"claim state version %d", state.Version)
 		}
 		if state.RequestDigest != digest {
-			return nil, fmt.Errorf("claim %q was journaled for a "+
-				"different request", request.RequestID)
+			return nil, fmt.Errorf("%w: claim %q",
+				ErrClaimJournalConflict, request.RequestID)
 		}
 
 		return &state, nil
@@ -702,6 +734,19 @@ func claimRequestDigest(request *ClaimRequest) tapsdk.Hash {
 	writeBytes(request.ExitSpend.WitnessScript)
 	writeBytes(request.ExitSpend.ControlBlock)
 	writeUint(uint64(request.ExitSpend.RequiredSequence))
+	// Only fold non-zero locktime / witness conditions into the v1 digest
+	// so existing standard deposit and VTXO claim journals (which have
+	// RequiredLockTime == 0 and no Conditions) keep byte-identical digests
+	// across upgrades.
+	if request.ExitSpend.RequiredLockTime != 0 ||
+		len(request.ExitSpend.Conditions) > 0 {
+
+		writeUint(uint64(request.ExitSpend.RequiredLockTime))
+		writeUint(uint64(len(request.ExitSpend.Conditions)))
+		for _, cond := range request.ExitSpend.Conditions {
+			writeBytes(cond)
+		}
+	}
 	writeBytes(request.OwnerKey.PubKey.SerializeCompressed())
 	writeBytes([]byte(request.AssetRef))
 	writeUint(uint64(len(request.Inputs)))
