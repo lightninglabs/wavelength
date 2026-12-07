@@ -66,6 +66,10 @@ const (
 	// negotiated refund locktime so the client does not start or continue a
 	// swap when the refund path is already imminent.
 	defaultRefundLocktimeBuffer = uint32(1)
+
+	// swapReceiveClaimScriptLabel identifies single-use receive scripts
+	// allocated for claiming funded receive-swap vHTLCs.
+	swapReceiveClaimScriptLabel = "swap-receive-claim"
 )
 
 type outSwapOnionDecoder func(ReceiveAuthKey, lntypes.Hash,
@@ -682,20 +686,6 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		return fmt.Errorf("get receive auth key: %w", err)
 	}
 
-	claimReceiveInfo, err := s.client.daemon.AllocateReceiveScript(ctx, "")
-	if err != nil {
-		return fmt.Errorf("allocate claim receive script: %w", err)
-	}
-	if claimReceiveInfo == nil {
-		return fmt.Errorf("claim receive script is required")
-	}
-	if len(claimReceiveInfo.PubKeyXOnly) == 0 {
-		return fmt.Errorf("claim receive pubkey is required")
-	}
-	if len(claimReceiveInfo.PkScript) == 0 {
-		return fmt.Errorf("claim receive script is required")
-	}
-
 	// Receive setup is the one session edge that prepares external
 	// metadata before the first durable row exists. The server's route hint
 	// allocation is lease-like, and the SDK invoice generator only encodes
@@ -836,12 +826,6 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		s.clientPubKey = clientKey
 		s.operatorPubKey = operatorKey
 		s.paymentAddr = inv.Terms.PaymentAddr
-		s.claimReceivePubKey = append(
-			[]byte(nil), claimReceiveInfo.PubKeyXOnly...,
-		)
-		s.claimReceiveScript = append(
-			[]byte(nil), claimReceiveInfo.PkScript...,
-		)
 
 		return s.transition(receiveEventInvoiceCreated)
 	})
@@ -2057,14 +2041,21 @@ func (s *ReceiveSession) handleFailedClaimSession(ctx context.Context,
 	return waitForFixedPoll(ctx, s.client.waitPollInterval)
 }
 
-// ensureClaimReceiveInfo recovers a missing claim destination for legacy or
-// manually constructed sessions before submitting the claim spend.
+// ensureClaimReceiveInfo lazily allocates and persists the single-use claim
+// destination once a receive swap has a funded vHTLC to arm recovery for or
+// claim. Deferring allocation until funding prevents unpaid invoices from
+// deriving wallet keys and consuming operator receive-script registrations.
 func (s *ReceiveSession) ensureClaimReceiveInfo(ctx context.Context) error {
 	if len(s.claimReceivePubKey) != 0 && len(s.claimReceiveScript) != 0 {
 		return nil
 	}
 
-	receiveInfo, err := s.client.daemon.AllocateReceiveScript(ctx, "")
+	idempotencyKey := fmt.Sprintf("%s:%x", swapReceiveClaimScriptLabel,
+		s.PaymentHash[:])
+	receiveInfo, err := allocateReceiveScript(
+		ctx, s.client.daemon, swapReceiveClaimScriptLabel,
+		idempotencyKey,
+	)
 	if err != nil {
 
 		// The destination is derived by the daemon, so an allocation

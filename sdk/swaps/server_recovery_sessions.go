@@ -70,7 +70,10 @@ func (c *SwapClient) restoreFundedSwapSession(ctx context.Context,
 	// Existing daemon jobs retain their own on-chain destination;
 	// allocating a cooperative destination must not re-arm or mutate that
 	// obligation.
-	destination, err := c.daemon.AllocateReceiveScript(ctx, "swap-restore")
+	destination, err := allocateReceiveScript(
+		ctx, c.daemon, "swap-restore",
+		fmt.Sprintf("swap-restore:%x", hash[:]),
+	)
 	if err != nil {
 		return fmt.Errorf("allocate recovered swap destination: %w",
 			err)

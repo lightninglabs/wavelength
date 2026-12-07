@@ -269,6 +269,21 @@ func (d *liveOperatorDaemonConn) WaitIndexedVTXO(ctx context.Context, script,
 	return info, false, err
 }
 
+// AllocateReceiveScriptWithKey preserves optional idempotent receive-script
+// allocation through this adapter.
+func (d *liveOperatorDaemonConn) AllocateReceiveScriptWithKey(
+	ctx context.Context, label, idempotencyKey string) (*swaps.ReceiveInfo,
+	error) {
+
+	if allocator, ok := d.DaemonConn.(swaps.IdempotentReceiveScriptAllocator); ok {
+		return allocator.AllocateReceiveScriptWithKey(
+			ctx, label, idempotencyKey,
+		)
+	}
+
+	return d.AllocateReceiveScript(ctx, label)
+}
+
 // daemonWithLiveOperatorKey wraps daemon so swap policy construction does not
 // consume a stale operator key from GetInfo's cached server-info snapshot.
 func daemonWithLiveOperatorKey(daemon swaps.DaemonConn,

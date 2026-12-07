@@ -482,6 +482,9 @@ func (s *ReceiveSession) ensureReceiveClaimRecoveryArmed(
 	if s.vhtlcOutpoint == "" || s.vhtlcAmount <= 0 {
 		return fmt.Errorf("funded receive vHTLC is required")
 	}
+	if err := s.ensureClaimReceiveInfo(ctx); err != nil {
+		return err
+	}
 	if len(s.claimReceiveScript) == 0 {
 		return fmt.Errorf("claim destination script is required")
 	}

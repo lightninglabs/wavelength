@@ -895,6 +895,33 @@ type DaemonConn interface {
 		tag []byte) ([]byte, error)
 }
 
+// IdempotentReceiveScriptAllocator is an optional DaemonConn capability that
+// allocates a receive destination with a caller-supplied idempotency key so
+// crashes between remote registration and local persistence reuse the exact
+// same script on retry.
+type IdempotentReceiveScriptAllocator interface {
+	AllocateReceiveScriptWithKey(ctx context.Context, label,
+		idempotencyKey string) (*ReceiveInfo, error)
+}
+
+// allocateReceiveScript allocates a wallet-owned receive script using the
+// idempotent RPC path when the daemon connection supports it, falling back to
+// plain AllocateReceiveScript otherwise.
+func allocateReceiveScript(ctx context.Context, daemon DaemonConn, label,
+	idempotencyKey string) (*ReceiveInfo, error) {
+
+	if idempotencyKey != "" {
+		allocator, ok := daemon.(IdempotentReceiveScriptAllocator)
+		if ok {
+			return allocator.AllocateReceiveScriptWithKey(
+				ctx, label, idempotencyKey,
+			)
+		}
+	}
+
+	return daemon.AllocateReceiveScript(ctx, label)
+}
+
 // CustomInput aliases the Ark SDK's typed custom OOR input.
 type CustomInput = sdkark.CustomOORInput
 
