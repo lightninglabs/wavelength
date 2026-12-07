@@ -153,25 +153,41 @@ INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, NULL, NULL
+    $1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, NULL, $10, NULL
 )
 ON CONFLICT (pk_script) DO UPDATE SET
     client_key_id = EXCLUDED.client_key_id,
     operator_pubkey = EXCLUDED.operator_pubkey,
     exit_delay = EXCLUDED.exit_delay,
     source = EXCLUDED.source,
-    last_used_at = EXCLUDED.last_used_at;
+    last_used_at = EXCLUDED.last_used_at,
+    registration_label = COALESCE(
+        EXCLUDED.registration_label,
+        owned_receive_scripts.registration_label
+    ),
+    registration_expires_at = COALESCE(
+        EXCLUDED.registration_expires_at,
+        owned_receive_scripts.registration_expires_at
+    ),
+    registration_completed_at = COALESCE(
+        EXCLUDED.registration_completed_at,
+        owned_receive_scripts.registration_completed_at
+    ),
+    unregistered_at = CASE
+        WHEN EXCLUDED.registration_completed_at IS NOT NULL THEN NULL
+        ELSE owned_receive_scripts.unregistered_at
+    END;
 
 -- name: InsertIdempotentOwnedReceiveScript :execrows
 INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL
 )
 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;
 
@@ -179,7 +195,8 @@ ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;
 UPDATE owned_receive_scripts
 SET registration_expires_at = sqlc.arg(next_expires_at),
     registration_rpc_key = sqlc.arg(next_rpc_key),
-    registration_completed_at = NULL
+    registration_completed_at = NULL,
+    unregistered_at = NULL
 WHERE idempotency_key = sqlc.arg(idempotency_key)
   AND registration_rpc_key = sqlc.arg(expected_rpc_key)
   AND registration_expires_at = sqlc.arg(expected_expires_at)
@@ -192,6 +209,12 @@ WHERE idempotency_key = $1
   AND registration_rpc_key = $2
   AND registration_completed_at IS NULL;
 
+-- name: MarkOwnedReceiveScriptUnregistered :execrows
+UPDATE owned_receive_scripts
+SET unregistered_at = $2
+WHERE pk_script = $1
+  AND unregistered_at IS NULL;
+
 -- name: GetOwnedReceiveScript :one
 SELECT * FROM owned_receive_scripts
 WHERE pk_script = $1;
@@ -203,3 +226,17 @@ WHERE idempotency_key = $1;
 -- name: ListOwnedReceiveScripts :many
 SELECT * FROM owned_receive_scripts
 ORDER BY created_at DESC;
+
+-- name: ListMaterializedOwnedReceiveScriptsPendingUnregister :many
+SELECT ors.*
+FROM owned_receive_scripts ors
+WHERE ors.unregistered_at IS NULL
+  AND ors.registration_label IS NOT NULL
+  AND EXISTS (
+      SELECT 1
+      FROM vtxos v
+      WHERE v.pk_script = ors.pk_script
+         OR (ors.client_key_id IS NOT NULL
+             AND v.client_key_id = ors.client_key_id)
+  )
+ORDER BY ors.created_at ASC;

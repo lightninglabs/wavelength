@@ -113,6 +113,17 @@ SELECT * FROM receive_swaps
 WHERE state NOT IN ('Completed', 'Expired', 'NeedsIntervention', 'Failed')
 ORDER BY created_at_unix ASC;
 
+-- name: ListExpiredUnfundedReceiveClaimScripts :many
+SELECT claim_receive_pkscript
+FROM receive_swaps
+WHERE state IN ('Expired', 'Failed')
+  AND vhtlc_outpoint = ''
+  AND claim_receive_pkscript IS NOT NULL
+  AND length(claim_receive_pkscript) > 0
+  AND deadline_unix > 0
+  AND deadline_unix <= $1
+ORDER BY updated_at_unix ASC;
+
 -- Admission never replaces a session already owned by another caller.
 -- name: InsertPaySwap :execrows
 INSERT INTO pay_swaps (
