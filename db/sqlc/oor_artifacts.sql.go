@@ -244,7 +244,7 @@ func (q *Queries) GetOORVTXOBindingByOutpointAndKind(ctx context.Context, arg Ge
 }
 
 const GetOwnedReceiveScript = `-- name: GetOwnedReceiveScript :one
-SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at FROM owned_receive_scripts
+SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at, unregistered_at FROM owned_receive_scripts
 WHERE pk_script = $1
 `
 
@@ -264,12 +264,13 @@ func (q *Queries) GetOwnedReceiveScript(ctx context.Context, pkScript []byte) (O
 		&i.RegistrationExpiresAt,
 		&i.RegistrationRpcKey,
 		&i.RegistrationCompletedAt,
+		&i.UnregisteredAt,
 	)
 	return i, err
 }
 
 const GetOwnedReceiveScriptByIdempotencyKey = `-- name: GetOwnedReceiveScriptByIdempotencyKey :one
-SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at FROM owned_receive_scripts
+SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at, unregistered_at FROM owned_receive_scripts
 WHERE idempotency_key = $1
 `
 
@@ -289,6 +290,7 @@ func (q *Queries) GetOwnedReceiveScriptByIdempotencyKey(ctx context.Context, ide
 		&i.RegistrationExpiresAt,
 		&i.RegistrationRpcKey,
 		&i.RegistrationCompletedAt,
+		&i.UnregisteredAt,
 	)
 	return i, err
 }
@@ -298,9 +300,9 @@ INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL
 )
 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 `
@@ -364,6 +366,58 @@ func (q *Queries) InsertOORPackageCheckpoint(ctx context.Context, arg InsertOORP
 		arg.CreatedAt,
 	)
 	return err
+}
+
+const ListMaterializedOwnedReceiveScriptsPendingUnregister = `-- name: ListMaterializedOwnedReceiveScriptsPendingUnregister :many
+SELECT ors.pk_script, ors.client_key_id, ors.operator_pubkey, ors.exit_delay, ors.source, ors.created_at, ors.last_used_at, ors.idempotency_key, ors.registration_label, ors.registration_expires_at, ors.registration_rpc_key, ors.registration_completed_at, ors.unregistered_at
+FROM owned_receive_scripts ors
+WHERE ors.unregistered_at IS NULL
+  AND ors.registration_label IS NOT NULL
+  AND EXISTS (
+      SELECT 1
+      FROM vtxos v
+      WHERE v.pk_script = ors.pk_script
+         OR (ors.client_key_id IS NOT NULL
+             AND v.client_key_id = ors.client_key_id)
+  )
+ORDER BY ors.created_at ASC
+`
+
+func (q *Queries) ListMaterializedOwnedReceiveScriptsPendingUnregister(ctx context.Context) ([]OwnedReceiveScript, error) {
+	rows, err := q.db.QueryContext(ctx, ListMaterializedOwnedReceiveScriptsPendingUnregister)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnedReceiveScript
+	for rows.Next() {
+		var i OwnedReceiveScript
+		if err := rows.Scan(
+			&i.PkScript,
+			&i.ClientKeyID,
+			&i.OperatorPubkey,
+			&i.ExitDelay,
+			&i.Source,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.IdempotencyKey,
+			&i.RegistrationLabel,
+			&i.RegistrationExpiresAt,
+			&i.RegistrationRpcKey,
+			&i.RegistrationCompletedAt,
+			&i.UnregisteredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ListOORPackageCheckpoints = `-- name: ListOORPackageCheckpoints :many
@@ -566,7 +620,7 @@ func (q *Queries) ListOORVTXOBindingsBySession(ctx context.Context, sessionID []
 }
 
 const ListOwnedReceiveScripts = `-- name: ListOwnedReceiveScripts :many
-SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at FROM owned_receive_scripts
+SELECT pk_script, client_key_id, operator_pubkey, exit_delay, source, created_at, last_used_at, idempotency_key, registration_label, registration_expires_at, registration_rpc_key, registration_completed_at, unregistered_at FROM owned_receive_scripts
 ORDER BY created_at DESC
 `
 
@@ -592,6 +646,7 @@ func (q *Queries) ListOwnedReceiveScripts(ctx context.Context) ([]OwnedReceiveSc
 			&i.RegistrationExpiresAt,
 			&i.RegistrationRpcKey,
 			&i.RegistrationCompletedAt,
+			&i.UnregisteredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -628,11 +683,32 @@ func (q *Queries) MarkOwnedReceiveScriptRegistered(ctx context.Context, arg Mark
 	return result.RowsAffected()
 }
 
+const MarkOwnedReceiveScriptUnregistered = `-- name: MarkOwnedReceiveScriptUnregistered :execrows
+UPDATE owned_receive_scripts
+SET unregistered_at = $2
+WHERE pk_script = $1
+  AND unregistered_at IS NULL
+`
+
+type MarkOwnedReceiveScriptUnregisteredParams struct {
+	PkScript       []byte
+	UnregisteredAt sql.NullInt64
+}
+
+func (q *Queries) MarkOwnedReceiveScriptUnregistered(ctx context.Context, arg MarkOwnedReceiveScriptUnregisteredParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, MarkOwnedReceiveScriptUnregistered, arg.PkScript, arg.UnregisteredAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const RenewOwnedReceiveScriptRegistration = `-- name: RenewOwnedReceiveScriptRegistration :execrows
 UPDATE owned_receive_scripts
 SET registration_expires_at = $1,
     registration_rpc_key = $2,
-    registration_completed_at = NULL
+    registration_completed_at = NULL,
+    unregistered_at = NULL
 WHERE idempotency_key = $3
   AND registration_rpc_key = $4
   AND registration_expires_at = $5
@@ -772,26 +848,45 @@ INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, NULL, NULL
+    $1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, NULL, $10, NULL
 )
 ON CONFLICT (pk_script) DO UPDATE SET
     client_key_id = EXCLUDED.client_key_id,
     operator_pubkey = EXCLUDED.operator_pubkey,
     exit_delay = EXCLUDED.exit_delay,
     source = EXCLUDED.source,
-    last_used_at = EXCLUDED.last_used_at
+    last_used_at = EXCLUDED.last_used_at,
+    registration_label = COALESCE(
+        EXCLUDED.registration_label,
+        owned_receive_scripts.registration_label
+    ),
+    registration_expires_at = COALESCE(
+        EXCLUDED.registration_expires_at,
+        owned_receive_scripts.registration_expires_at
+    ),
+    registration_completed_at = COALESCE(
+        EXCLUDED.registration_completed_at,
+        owned_receive_scripts.registration_completed_at
+    ),
+    unregistered_at = CASE
+        WHEN EXCLUDED.registration_completed_at IS NOT NULL THEN NULL
+        ELSE owned_receive_scripts.unregistered_at
+    END
 `
 
 type UpsertOwnedReceiveScriptParams struct {
-	PkScript       []byte
-	ClientKeyID    sql.NullInt64
-	OperatorPubkey []byte
-	ExitDelay      int64
-	Source         int32
-	CreatedAt      int64
-	LastUsedAt     sql.NullInt64
+	PkScript                []byte
+	ClientKeyID             sql.NullInt64
+	OperatorPubkey          []byte
+	ExitDelay               int64
+	Source                  int32
+	CreatedAt               int64
+	LastUsedAt              sql.NullInt64
+	RegistrationLabel       sql.NullString
+	RegistrationExpiresAt   sql.NullInt64
+	RegistrationCompletedAt sql.NullInt64
 }
 
 func (q *Queries) UpsertOwnedReceiveScript(ctx context.Context, arg UpsertOwnedReceiveScriptParams) error {
@@ -803,6 +898,9 @@ func (q *Queries) UpsertOwnedReceiveScript(ctx context.Context, arg UpsertOwnedR
 		arg.Source,
 		arg.CreatedAt,
 		arg.LastUsedAt,
+		arg.RegistrationLabel,
+		arg.RegistrationExpiresAt,
+		arg.RegistrationCompletedAt,
 	)
 	return err
 }

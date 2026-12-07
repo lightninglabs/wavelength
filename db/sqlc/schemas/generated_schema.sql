@@ -1330,7 +1330,7 @@ CREATE TABLE owned_receive_scripts (
     created_at BIGINT NOT NULL,
 
     -- last_used_at is an optional unix timestamp of latest usage.
-    last_used_at BIGINT, idempotency_key TEXT, registration_label TEXT, registration_expires_at BIGINT, registration_rpc_key TEXT, registration_completed_at BIGINT,
+    last_used_at BIGINT, idempotency_key TEXT, registration_label TEXT, registration_expires_at BIGINT, registration_rpc_key TEXT, registration_completed_at BIGINT, unregistered_at BIGINT,
 
     -- Source enum foreign key.
     FOREIGN KEY (source) REFERENCES owned_receive_script_sources(source)

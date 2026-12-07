@@ -387,6 +387,41 @@ func (q *Queries) InsertReceiveSwap(ctx context.Context, arg InsertReceiveSwapPa
 	return result.RowsAffected()
 }
 
+const ListExpiredUnfundedReceiveClaimScripts = `-- name: ListExpiredUnfundedReceiveClaimScripts :many
+SELECT claim_receive_pkscript
+FROM receive_swaps
+WHERE state IN ('Expired', 'Failed')
+  AND vhtlc_outpoint = ''
+  AND claim_receive_pkscript IS NOT NULL
+  AND length(claim_receive_pkscript) > 0
+  AND deadline_unix > 0
+  AND deadline_unix <= $1
+ORDER BY updated_at_unix ASC
+`
+
+func (q *Queries) ListExpiredUnfundedReceiveClaimScripts(ctx context.Context, deadlineUnix int64) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, ListExpiredUnfundedReceiveClaimScripts, deadlineUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var claim_receive_pkscript []byte
+		if err := rows.Scan(&claim_receive_pkscript); err != nil {
+			return nil, err
+		}
+		items = append(items, claim_receive_pkscript)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListPaySwaps = `-- name: ListPaySwaps :many
 SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote FROM pay_swaps
 ORDER BY created_at_unix ASC
