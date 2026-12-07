@@ -1864,7 +1864,17 @@ CREATE TABLE vhtlc_recovery_jobs (
     target_detected_at BIGINT,
     exit_tx_built_at BIGINT,
     exit_tx_broadcast_at BIGINT,
-    terminal_at BIGINT,
+    terminal_at BIGINT, taproot_asset_root BLOB
+    CHECK (taproot_asset_root IS NULL OR length(taproot_asset_root) = 32), taproot_asset_ref TEXT
+    CHECK (taproot_asset_ref IS NULL OR length(taproot_asset_ref) BETWEEN 1 AND 512), taproot_asset_amount BLOB
+    CHECK (
+        (taproot_asset_root IS NULL AND taproot_asset_ref IS NULL
+         AND taproot_asset_amount IS NULL)
+        OR
+        (taproot_asset_root IS NOT NULL AND taproot_asset_ref IS NOT NULL
+         AND taproot_asset_amount IS NOT NULL
+         AND length(taproot_asset_amount) = 8)
+    ),
 
     -- At most one claim and one refund-without-receiver recovery can
     -- exist per swap per target VTXO outpoint. A refreshed vHTLC

@@ -67,14 +67,33 @@ func fakeRoots(output customanchor.AssetOutput, assetRoot tapsdk.Hash) (
 	if err != nil {
 		return nil, tapsdk.Hash{}, err
 	}
-	leaves := make(
-		[]txscript.TapLeaf, len(output.Anchor.Tapscript.TapLeaves),
-	)
-	for idx, leaf := range output.Anchor.Tapscript.TapLeaves {
-		leaves[idx] = txscript.NewBaseTapLeaf(leaf.Script)
+	var policyRoot chainhash.Hash
+	if raw := output.Anchor.Tapscript.SerializedSibling; len(raw) > 0 {
+		if len(raw) != 1+2*chainhash.HashSize ||
+			raw[0] != tapBranchPreimageType {
+			return nil, tapsdk.Hash{}, fmt.Errorf("unexpected " +
+				"serialized sibling format")
+		}
+		var leftBranch, rightBranch chainhash.Hash
+		copy(leftBranch[:], raw[1:1+chainhash.HashSize])
+		copy(rightBranch[:], raw[1+chainhash.HashSize:])
+		if bytes.Compare(leftBranch[:], rightBranch[:]) > 0 {
+			leftBranch, rightBranch = rightBranch, leftBranch
+		}
+		policyRoot = *chainhash.TaggedHash(
+			chainhash.TagTapBranch, leftBranch[:], rightBranch[:],
+		)
+	} else {
+		leaves := make(
+			[]txscript.TapLeaf,
+			len(output.Anchor.Tapscript.TapLeaves),
+		)
+		for idx, leaf := range output.Anchor.Tapscript.TapLeaves {
+			leaves[idx] = txscript.NewBaseTapLeaf(leaf.Script)
+		}
+		policyRoot = txscript.AssembleTaprootScriptTree(leaves...).
+			RootNode.TapHash()
 	}
-	policyRoot := txscript.AssembleTaprootScriptTree(leaves...).
-		RootNode.TapHash()
 	left, right := policyRoot, chainhash.Hash(assetRoot)
 	if bytes.Compare(left[:], right[:]) > 0 {
 		left, right = right, left

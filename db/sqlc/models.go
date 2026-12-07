@@ -602,6 +602,9 @@ type VhtlcRecoveryJob struct {
 	ExitTxBuiltAt                        sql.NullInt64
 	ExitTxBroadcastAt                    sql.NullInt64
 	TerminalAt                           sql.NullInt64
+	TaprootAssetRoot                     []byte
+	TaprootAssetRef                      sql.NullString
+	TaprootAssetAmount                   []byte
 }
 
 type Vtxo struct {

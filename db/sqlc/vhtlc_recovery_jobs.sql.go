@@ -118,7 +118,7 @@ func (q *Queries) FailVHTLCRecoveryJob(ctx context.Context, arg FailVHTLCRecover
 }
 
 const GetVHTLCRecoveryJob = `-- name: GetVHTLCRecoveryJob :one
-SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at FROM vhtlc_recovery_jobs
+SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at, taproot_asset_root, taproot_asset_ref, taproot_asset_amount FROM vhtlc_recovery_jobs
 WHERE id = $1
 `
 
@@ -164,12 +164,15 @@ func (q *Queries) GetVHTLCRecoveryJob(ctx context.Context, id string) (VhtlcReco
 		&i.ExitTxBuiltAt,
 		&i.ExitTxBroadcastAt,
 		&i.TerminalAt,
+		&i.TaprootAssetRoot,
+		&i.TaprootAssetRef,
+		&i.TaprootAssetAmount,
 	)
 	return i, err
 }
 
 const GetVHTLCRecoveryJobByRequestID = `-- name: GetVHTLCRecoveryJobByRequestID :one
-SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at FROM vhtlc_recovery_jobs
+SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at, taproot_asset_root, taproot_asset_ref, taproot_asset_amount FROM vhtlc_recovery_jobs
 WHERE request_id = $1
 `
 
@@ -215,6 +218,9 @@ func (q *Queries) GetVHTLCRecoveryJobByRequestID(ctx context.Context, requestID 
 		&i.ExitTxBuiltAt,
 		&i.ExitTxBroadcastAt,
 		&i.TerminalAt,
+		&i.TaprootAssetRoot,
+		&i.TaprootAssetRef,
+		&i.TaprootAssetAmount,
 	)
 	return i, err
 }
@@ -228,11 +234,13 @@ INSERT INTO vhtlc_recovery_jobs (
     unilateral_refund_delay, unilateral_refund_without_receiver_delay,
     preimage_hash, signer_key_family, signer_key_index, destination_script,
     max_fee_rate_sat_per_kw, unroll_target_outpoint_hash,
-    unroll_target_outpoint_index, exit_policy_kind, created_at, updated_at,
+    unroll_target_outpoint_index, exit_policy_kind, taproot_asset_root,
+    taproot_asset_ref, taproot_asset_amount, created_at, updated_at,
     armed_at
 ) VALUES (
     $1, $2, $3, $4, $5, 'armed', $6, $7, $8, $9, $10, $11, $12, $13,
-    $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24, $24
+    $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+    $27, $27, $27
 )
 `
 
@@ -260,6 +268,9 @@ type InsertVHTLCRecoveryJobParams struct {
 	UnrollTargetOutpointHash             []byte
 	UnrollTargetOutpointIndex            sql.NullInt32
 	ExitPolicyKind                       string
+	TaprootAssetRoot                     []byte
+	TaprootAssetRef                      sql.NullString
+	TaprootAssetAmount                   []byte
 	CreatedAt                            int64
 }
 
@@ -289,13 +300,16 @@ func (q *Queries) InsertVHTLCRecoveryJob(ctx context.Context, arg InsertVHTLCRec
 		arg.UnrollTargetOutpointHash,
 		arg.UnrollTargetOutpointIndex,
 		arg.ExitPolicyKind,
+		arg.TaprootAssetRoot,
+		arg.TaprootAssetRef,
+		arg.TaprootAssetAmount,
 		arg.CreatedAt,
 	)
 	return err
 }
 
 const ListNonTerminalVHTLCRecoveryJobs = `-- name: ListNonTerminalVHTLCRecoveryJobs :many
-SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at FROM vhtlc_recovery_jobs
+SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at, taproot_asset_root, taproot_asset_ref, taproot_asset_amount FROM vhtlc_recovery_jobs
 WHERE state NOT IN ('completed', 'cancelled', 'failed')
 ORDER BY updated_at ASC, created_at ASC
 `
@@ -348,6 +362,9 @@ func (q *Queries) ListNonTerminalVHTLCRecoveryJobs(ctx context.Context) ([]Vhtlc
 			&i.ExitTxBuiltAt,
 			&i.ExitTxBroadcastAt,
 			&i.TerminalAt,
+			&i.TaprootAssetRoot,
+			&i.TaprootAssetRef,
+			&i.TaprootAssetAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -363,7 +380,7 @@ func (q *Queries) ListNonTerminalVHTLCRecoveryJobs(ctx context.Context) ([]Vhtlc
 }
 
 const ListVHTLCRecoveryJobs = `-- name: ListVHTLCRecoveryJobs :many
-SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at FROM vhtlc_recovery_jobs
+SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at, taproot_asset_root, taproot_asset_ref, taproot_asset_amount FROM vhtlc_recovery_jobs
 ORDER BY updated_at DESC, created_at DESC
 `
 
@@ -415,6 +432,9 @@ func (q *Queries) ListVHTLCRecoveryJobs(ctx context.Context) ([]VhtlcRecoveryJob
 			&i.ExitTxBuiltAt,
 			&i.ExitTxBroadcastAt,
 			&i.TerminalAt,
+			&i.TaprootAssetRoot,
+			&i.TaprootAssetRef,
+			&i.TaprootAssetAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -430,7 +450,7 @@ func (q *Queries) ListVHTLCRecoveryJobs(ctx context.Context) ([]VhtlcRecoveryJob
 }
 
 const ListVHTLCRecoveryJobsBySwapAction = `-- name: ListVHTLCRecoveryJobsBySwapAction :many
-SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at FROM vhtlc_recovery_jobs
+SELECT id, request_id, swap_id, direction, action, state, vtxo_txid, vtxo_vout, vtxo_amount_sat, sender_pubkey, receiver_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, preimage_hash, claim_preimage, signer_key_family, signer_key_index, destination_script, max_fee_rate_sat_per_kw, unroll_target_outpoint_hash, unroll_target_outpoint_index, exit_policy_kind, exit_tx, exit_txid, cooperative_txid, last_error, cancel_reason, created_at, updated_at, armed_at, escalated_at, target_detected_at, exit_tx_built_at, exit_tx_broadcast_at, terminal_at, taproot_asset_root, taproot_asset_ref, taproot_asset_amount FROM vhtlc_recovery_jobs
 WHERE swap_id = $1
   AND action = $2
 ORDER BY updated_at DESC, created_at DESC
@@ -489,6 +509,9 @@ func (q *Queries) ListVHTLCRecoveryJobsBySwapAction(ctx context.Context, arg Lis
 			&i.ExitTxBuiltAt,
 			&i.ExitTxBroadcastAt,
 			&i.TerminalAt,
+			&i.TaprootAssetRoot,
+			&i.TaprootAssetRef,
+			&i.TaprootAssetAmount,
 		); err != nil {
 			return nil, err
 		}

@@ -18,7 +18,12 @@ parent package.
   exit_policy_ref)` pair into a vHTLC-specific exit policy. Registered into
   `unroll.RegistryConfig.ExitSpendPolicyResolver` at daemon startup.
 - `VHTLCExitSpendPolicy` — validates the materialized vHTLC target output and
-  builds the final claim or refund-without-receiver spend.
+  builds the final claim or refund-without-receiver spend. Also implements
+  `unroll.AssetExitSpendPolicy`: when `TaprootAssetRoot` is set on the recovery
+  job, it composes the vHTLC tree with that sibling root, exposes a cloned
+  composed `*arkscript.SpendPath` (`ExitSpendPath`) and signing key
+  (`SignerKeyDescriptor`) for asset claims, and refuses plain Bitcoin
+  `BuildSpendTx` sweeps with `vtxo.ErrAssetVTXORequiresTransition`.
 - `RecoveryJobLoader` — narrow store interface for loading a recovery job by
   id.
 - `PreimageResolver` — narrow interface for loading the swap-owned preimage
@@ -30,8 +35,9 @@ parent package.
 ## Relationships
 
 - **Depends on**: `vhtlcrecovery` (RecoveryJob types and state constants),
-  `unroll` (ExitSpendPolicy interface, `ErrExitSpendNotMatured`,
-  `ErrExitSpendDust`),
+  `unroll` (ExitSpendPolicy interface, `AssetExitSpendPolicy`,
+  `ErrExitSpendNotMatured`, `ErrExitSpendDust`),
+  `vtxo` (`ErrAssetVTXORequiresTransition`),
   `lib/arkscript` (vHTLC policy template construction), `lib/tx/arktx`
   (transaction version for sweep tx).
 - **Depended on by**: `waved` (constructs `ExitSpendPolicyResolver`,
@@ -48,8 +54,11 @@ parent package.
   vHTLC policy before any final spend is built.
 - `refund_without_receiver` spends must carry both Ark CSV (`nSequence`) and
   invoice/vHTLC CLTV (`nLockTime`).
-- `RequiredLockTime` reports the absolute nLockTime each policy demands.
-  `BuildSpendTx` refuses to construct a tx when the caller-supplied
+- `RequiredLockTime` reports the absolute nLockTime each policy demands
+  (block-height only for `refund_without_receiver`; timestamp
+  `RefundLocktime >= txscript.LockTimeThreshold` is rejected on refund
+  policies while plain claim policies remain unaffected). `BuildSpendTx` refuses
+  to construct a tx when the caller-supplied
   `ExitSpendRequest.CurrentHeight` has not reached `RequiredLockTime`; the
   failure is signaled with `unroll.ErrExitSpendNotMatured` so the unroll FSM
   can defer broadcast instead of looping on a non-final transaction.
