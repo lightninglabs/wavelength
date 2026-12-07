@@ -1298,6 +1298,27 @@ func decodePayCreditQuote(raw []byte) (*CreditQuote, error) {
 	return (*CreditQuote)(&quote), nil
 }
 
+// ListExpiredUnfundedReceiveScripts returns claim receive scripts from
+// terminal receive swaps that expired or failed without ever funding a vHTLC
+// and whose invoice deadline is at or before cutoff.
+func (s *Store) ListExpiredUnfundedReceiveScripts(ctx context.Context,
+	cutoff time.Time) ([][]byte, error) {
+
+	if s == nil || s.queries == nil {
+		return nil, fmt.Errorf("swap store is not initialized")
+	}
+
+	scripts, err := s.queries.ListExpiredUnfundedReceiveClaimScripts(
+		ctx, cutoff.Unix(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list expired unfunded receive "+
+			"scripts: %w", err)
+	}
+
+	return scripts, nil
+}
+
 // persistedPayCreditQuote defines the stable storage representation without
 // changing the public SDK type's JSON representation.
 type persistedPayCreditQuote struct {
