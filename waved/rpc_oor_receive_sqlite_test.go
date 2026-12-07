@@ -170,6 +170,22 @@ func TestNewReceiveScriptDefersRegistration(t *testing.T) {
 		fn.None[btclog.Logger](),
 	)
 	req.DeferRegistration = false
+	server.arkProtocolVersion.Store(1)
+	setOperator := func(key keychain.KeyDescriptor) {
+		server.serverConn = newBufconnClient(t, &fakeArkService{
+			getInfoResponse: &arkrpc.GetInfoResponse{
+				Pubkey:        key.PubKey.SerializeCompressed(),
+				VtxoExitDelay: 144,
+			},
+		})
+	}
+
+	setOperator(testKeyDescriptor(t, 113))
+	_, err = rpcServer.NewReceiveScript(t.Context(), req)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Empty(t, rpcClient.registerOpts)
+
+	setOperator(operator)
 	active, err := rpcServer.NewReceiveScript(t.Context(), req)
 	require.NoError(t, err)
 	require.False(t, active.GetRegistrationDeferred())
@@ -350,6 +366,17 @@ func TestNewReceiveScriptRenewsExpiredRegistration(t *testing.T) {
 		renewed.RegistrationRPCKey,
 	)
 	require.True(t, renewed.RegistrationCompletedAt.IsSome())
+
+	// A sweep that selected the old window before renewal must skip it.
+	remove := rpcServer.receiveScriptRemover(server.indexer, store, nil)
+	removed, err := remove(t.Context(), candidate, now)
+	require.NoError(t, err)
+	require.False(t, removed)
+	current, err := store.LookupOwnedReceiveScriptByIdempotencyKey(
+		t.Context(), candidate.IdempotencyKey,
+	)
+	require.NoError(t, err)
+	require.True(t, current.UnregisteredAt.IsNone())
 }
 
 // TestNewReceiveScriptBeforeNegotiationIsRetryable verifies the RPC returns a

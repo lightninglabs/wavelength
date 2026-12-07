@@ -216,9 +216,12 @@ WHERE idempotency_key = $1
 
 -- name: MarkOwnedReceiveScriptUnregistered :execrows
 UPDATE owned_receive_scripts
-SET unregistered_at = $2
-WHERE pk_script = $1
-  AND unregistered_at IS NULL;
+SET unregistered_at = sqlc.arg(unregistered_at)
+WHERE pk_script = sqlc.arg(pk_script)
+  AND unregistered_at IS NULL
+  AND registration_rpc_key IS NOT DISTINCT FROM sqlc.narg(expected_rpc_key)
+  AND registration_expires_at IS NOT DISTINCT FROM sqlc.narg(expected_expires_at)
+  AND registration_completed_at IS NOT DISTINCT FROM sqlc.narg(expected_completed_at);
 
 -- name: GetOwnedReceiveScript :one
 SELECT * FROM owned_receive_scripts

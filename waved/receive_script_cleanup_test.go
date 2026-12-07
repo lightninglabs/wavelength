@@ -93,6 +93,27 @@ type stubExpiredSwapProvider struct {
 	lastCutoff     time.Time
 }
 
+// blockingReceiveScriptProvider holds a sweep until the test releases it,
+// even after the worker's context is cancelled.
+type blockingReceiveScriptProvider struct {
+	stubExpiredSwapProvider
+	started  chan struct{}
+	canceled chan struct{}
+	release  chan struct{}
+}
+
+// ListExpiredUnfundedReceiveScripts signals entry and waits for shutdown.
+func (s *blockingReceiveScriptProvider) ListExpiredUnfundedReceiveScripts(
+	ctx context.Context, _ time.Time) ([][]byte, error) {
+
+	close(s.started)
+	<-ctx.Done()
+	close(s.canceled)
+	<-s.release
+
+	return nil, ctx.Err()
+}
+
 // ListExpiredUnfundedReceiveScripts returns the configured scripts.
 func (s *stubExpiredSwapProvider) ListExpiredUnfundedReceiveScripts(
 	_ context.Context, cutoff time.Time) ([][]byte, error) {
@@ -147,6 +168,87 @@ func newTestCleanupStores(t *testing.T, now time.Time) (
 
 	return db.NewOORArtifactPersistenceStore(artifactDB, clk),
 		db.NewVTXOPersistenceStore(vtxoDB, clk), testDB.Queries
+}
+
+// TestReceiveScriptJanitorQueuesAndJoins covers a full queue and an active
+// sweep during daemon shutdown.
+func TestReceiveScriptJanitorQueuesAndJoins(t *testing.T) {
+	t.Parallel()
+
+	provider := &blockingReceiveScriptProvider{
+		started: make(chan struct{}), canceled: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	server := &Server{
+		daemonReady:     make(chan struct{}),
+		db:              db.NewTestSqliteDB(t),
+		clk:             clock.NewTestClock(time.Now()),
+		proofKeyBackend: &stubProofKeyBackend{},
+		indexer: indexer.New(
+			&testUnregisterRPCClient{}, nil, "test-server",
+			"client:test", fn.None[btclog.Logger](),
+		),
+	}
+	server.rpcServer = NewRPCServer(server)
+	server.setRetiredSwapScriptProvider(provider)
+	stop := server.startReceiveScriptJanitor(t.Context())
+	t.Cleanup(stop)
+	t.Cleanup(func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
+	})
+	close(server.daemonReady)
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("janitor did not start")
+	}
+
+	queued := make(chan struct{})
+	go func() {
+		defer close(queued)
+
+		for i := 0; i <= receiveScriptCleanupBuffer; i++ {
+			server.queueReceiveScriptCleanup([]*vtxo.Descriptor{{}})
+		}
+	}()
+	select {
+	case <-queued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("receive-script notification blocked on a full queue")
+	}
+	require.Len(
+		t, server.receiveScriptCleanupRequests,
+		receiveScriptCleanupBuffer,
+	)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+
+		stop()
+	}()
+	select {
+	case <-provider.canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("janitor context was not canceled")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("janitor cleanup returned during an active sweep")
+
+	default:
+	}
+
+	close(provider.release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("janitor did not join")
+	}
 }
 
 // TestUnregisterOwnedOORReceiveScript covers happy-path unregistration,
@@ -411,7 +513,14 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 	}
 
 	removed := unregisterMaterializedReceiveScripts(
-		ctx, idx, store, signerFactory, descs, now, btclog.Disabled,
+		ctx, store, (&RPCServer{}).receiveScriptRemover(
+			idx,
+			store,
+			signerFactory,
+		),
+		descs,
+		now,
+		btclog.Disabled,
 	)
 	require.Equal(t, 3, removed)
 	require.ElementsMatch(
@@ -591,11 +700,12 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 			},
 		},
 	}
+	remove := (&RPCServer{}).receiveScriptRemover(idx, store, signerFactory)
 
 	// The first sweep frees quota from terminal swaps and materialized
 	// change, while continuing past a transient indexer error.
 	removed := sweepReceiveScriptRegistrations(
-		ctx, idx, store, signerFactory, expiredProvider, now,
+		ctx, store, remove, expiredProvider, now,
 		expiredReceiveSwapUnregisterGrace, btclog.Disabled,
 	)
 	require.Equal(t, 5, removed)
@@ -627,7 +737,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	rpcClient.unregisteredScripts = nil
 
 	removed = sweepReceiveScriptRegistrations(
-		ctx, idx, store, signerFactory, expiredProvider, now,
+		ctx, store, remove, expiredProvider, now,
 		expiredReceiveSwapUnregisterGrace, btclog.Disabled,
 	)
 	require.Equal(t, 1, removed)
@@ -638,7 +748,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	// Third sweep should perform zero RPCs.
 	rpcClient.unregisteredScripts = nil
 	removed = sweepReceiveScriptRegistrations(
-		ctx, idx, store, signerFactory, expiredProvider, now,
+		ctx, store, remove, expiredProvider, now,
 		expiredReceiveSwapUnregisterGrace, btclog.Disabled,
 	)
 	require.Equal(t, 0, removed)

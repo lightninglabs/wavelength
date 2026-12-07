@@ -31,6 +31,9 @@ const (
 	// unfunded receive swap's invoice deadline the janitor waits before
 	// unregistering its legacy claim receive script.
 	expiredReceiveSwapUnregisterGrace = time.Hour
+
+	// receiveScriptCleanupBuffer bounds queued post-commit cleanup work.
+	receiveScriptCleanupBuffer = 16
 )
 
 // RetiredSwapScriptProvider supplies destinations owned by terminal swaps.
@@ -136,40 +139,69 @@ func (s *Server) newOORReceiveScriptStore() *db.OORArtifactPersistenceStore {
 	return dbStore.NewOORArtifactStore(s.clk)
 }
 
-// unregisterMaterializedSingleUseScripts removes indexer registrations for any
-// single-use internal receive scripts whose VTXOs just materialized locally.
-// Errors are logged at Debug and ignored because the periodic janitor retries.
-func (s *Server) unregisterMaterializedSingleUseScripts(ctx context.Context,
-	descs []*vtxo.Descriptor) {
-
-	if s == nil || s.indexer == nil || len(descs) == 0 {
+// queueReceiveScriptCleanup hands off committed outputs without waiting for
+// the indexer. A full queue is safe because the periodic sweep reads the rows.
+func (s *Server) queueReceiveScriptCleanup(descs []*vtxo.Descriptor) {
+	if len(descs) == 0 {
 		return
 	}
 
-	store := s.newOORReceiveScriptStore()
-	if store == nil {
-		return
+	select {
+	case s.receiveScriptCleanupRequests <- descs:
+	default:
 	}
+}
 
-	_, signerFactory, err := s.indexerProofNextKeyOps()
-	if err != nil {
-		return
+// receiveScriptUnregister removes one observed registration generation.
+type receiveScriptUnregister func(context.Context, db.OwnedReceiveScriptRecord,
+	time.Time) (bool, error)
+
+// receiveScriptRemover shares the RPC's keyed lock so a renewal cannot cross
+// the check, remote unregister and conditional local write.
+func (r *RPCServer) receiveScriptRemover(idx *indexer.Client,
+	store receiveScriptCleanupStore,
+	signerFactory OORReceiveScriptSignerFactory) receiveScriptUnregister {
+
+	return func(ctx context.Context, rec db.OwnedReceiveScriptRecord,
+		now time.Time) (bool, error) {
+
+		if rec.IdempotencyKey != "" {
+			release, err := r.acquireReceiveScriptLock(
+				ctx, rec.IdempotencyKey,
+			)
+			if err != nil {
+				return false, err
+			}
+			defer release()
+
+			current, err := store.LookupOwnedReceiveScript(
+				ctx, rec.PkScript,
+			)
+			if err != nil {
+				return false, err
+			}
+			rpcKey := current.RegistrationRPCKey
+			if rpcKey != rec.RegistrationRPCKey {
+
+				// Let the next pass select the renewed row.
+				return false, nil
+			}
+			rec = *current
+		}
+
+		return UnregisterOwnedOORReceiveScript(
+			ctx, idx, store, signerFactory, rec, now,
+		)
 	}
-
-	unregisterMaterializedReceiveScripts(
-		ctx, s.indexer, store, signerFactory, descs, s.clk.Now(), s.log,
-	)
 }
 
 // unregisterMaterializedReceiveScripts unregisters single-use internal receive
 // scripts corresponding to newly materialized VTXOs.
 func unregisterMaterializedReceiveScripts(ctx context.Context,
-	idx *indexer.Client, store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory, descs []*vtxo.Descriptor,
-	now time.Time, log btclog.Logger) int {
+	store receiveScriptCleanupStore, remove receiveScriptUnregister,
+	descs []*vtxo.Descriptor, now time.Time, log btclog.Logger) int {
 
-	if idx == nil || store == nil || signerFactory == nil ||
-		len(descs) == 0 {
+	if len(descs) == 0 {
 		return 0
 	}
 	if log == nil {
@@ -212,9 +244,7 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 			continue
 		}
 
-		removed, err := UnregisterOwnedOORReceiveScript(
-			ctx, idx, store, signerFactory, *rec, now,
-		)
+		removed, err := remove(ctx, *rec, now)
 		if err != nil {
 			log.DebugS(ctx, "Deferred unregister for materialized "+
 				"single-use receive script",
@@ -246,15 +276,11 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 //     (recovering from crashes or transient errors in the immediate hook).
 //  2. Unregisters scripts that terminal swap rows establish are retired.
 //  3. Reclaims legacy change scripts proven by outgoing dispatch records.
-func sweepReceiveScriptRegistrations(ctx context.Context, idx *indexer.Client,
-	store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory,
+func sweepReceiveScriptRegistrations(ctx context.Context,
+	store receiveScriptCleanupStore, remove receiveScriptUnregister,
 	retiredSwaps RetiredSwapScriptProvider, now time.Time,
 	grace time.Duration, log btclog.Logger) int {
 
-	if idx == nil || store == nil || signerFactory == nil {
-		return 0
-	}
 	if log == nil {
 		log = btclog.Disabled
 	}
@@ -270,21 +296,19 @@ func sweepReceiveScriptRegistrations(ctx context.Context, idx *indexer.Client,
 		)
 	} else {
 		unregistered += unregisterPendingMaterializedScripts(
-			ctx, idx, store, signerFactory, materialized, seen, now,
-			log,
+			ctx, remove, materialized, seen, now, log,
 		)
 	}
 
 	if retiredSwaps != nil && ctx.Err() == nil {
 		unregistered += sweepRetiredSwapScripts(
-			ctx, idx, store, signerFactory, retiredSwaps, seen, now,
-			grace, log,
+			ctx, store, remove, retiredSwaps, seen, now, grace, log,
 		)
 	}
 
 	if ctx.Err() == nil {
 		unregistered += sweepLegacyChangeScripts(
-			ctx, idx, store, signerFactory, seen, now, log,
+			ctx, store, remove, seen, now, log,
 		)
 	}
 
@@ -300,8 +324,7 @@ func sweepReceiveScriptRegistrations(ctx context.Context, idx *indexer.Client,
 // unregisterPendingMaterializedScripts unregisters single-use internal scripts
 // that already have a materialized VTXO row and records them in seen.
 func unregisterPendingMaterializedScripts(ctx context.Context,
-	idx *indexer.Client, store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory,
+	remove receiveScriptUnregister,
 	records []db.OwnedReceiveScriptRecord, seen map[string]struct{},
 	now time.Time, log btclog.Logger) int {
 
@@ -317,9 +340,7 @@ func unregisterPendingMaterializedScripts(ctx context.Context,
 
 		seen[string(rec.PkScript)] = struct{}{}
 
-		removed, err := UnregisterOwnedOORReceiveScript(
-			ctx, idx, store, signerFactory, rec, now,
-		)
+		removed, err := remove(ctx, rec, now)
 		if err != nil {
 			log.DebugS(ctx, "Failed to unregister materialized "+
 				"receive script",
@@ -342,8 +363,7 @@ func unregisterPendingMaterializedScripts(ctx context.Context,
 // sweepRetiredSwapScripts checks each terminal payout source independently so
 // a failed query cannot prevent the others from returning quota.
 func sweepRetiredSwapScripts(ctx context.Context,
-	idx *indexer.Client, store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory,
+	store receiveScriptCleanupStore, remove receiveScriptUnregister,
 	swaps RetiredSwapScriptProvider, seen map[string]struct{},
 	now time.Time, grace time.Duration, log btclog.Logger) int {
 
@@ -377,8 +397,8 @@ func sweepRetiredSwapScripts(ctx context.Context,
 		}
 
 		unregistered += unregisterRetiredScripts(
-			ctx, idx, store, signerFactory, seen, scripts,
-			source.materialized, now, log,
+			ctx, store, remove, seen, scripts, source.materialized,
+			now, log,
 		)
 	}
 
@@ -387,9 +407,9 @@ func sweepRetiredSwapScripts(ctx context.Context,
 
 // unregisterRetiredScripts uses terminal swap state or durable OOR output
 // provenance as evidence that these exact destinations can be retired.
-func unregisterRetiredScripts(ctx context.Context, idx *indexer.Client,
-	store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory, seen map[string]struct{},
+func unregisterRetiredScripts(ctx context.Context,
+	store receiveScriptCleanupStore, remove receiveScriptUnregister,
+	seen map[string]struct{},
 	scripts [][]byte, requireMaterialized bool, now time.Time,
 	log btclog.Logger) int {
 
@@ -441,9 +461,7 @@ func unregisterRetiredScripts(ctx context.Context, idx *indexer.Client,
 			}
 		}
 
-		removed, err := UnregisterOwnedOORReceiveScript(
-			ctx, idx, store, signerFactory, *rec, now,
-		)
+		removed, err := remove(ctx, *rec, now)
 		if err != nil {
 			log.DebugS(ctx, "Failed to unregister retired "+
 				"receive script",
@@ -465,9 +483,9 @@ func unregisterRetiredScripts(ctx context.Context, idx *indexer.Client,
 // sweepLegacyChangeScripts retires materialized change destinations identified
 // by a durable dispatch proof. Unkeyed sends lack a caller-recipient proof, so
 // their old registrations must age out naturally.
-func sweepLegacyChangeScripts(ctx context.Context, idx *indexer.Client,
-	store receiveScriptCleanupStore,
-	signerFactory OORReceiveScriptSignerFactory, seen map[string]struct{},
+func sweepLegacyChangeScripts(ctx context.Context,
+	store receiveScriptCleanupStore, remove receiveScriptUnregister,
+	seen map[string]struct{},
 	now time.Time, log btclog.Logger) int {
 
 	candidates, err := store.ListLegacyReceiveScriptChangeCandidates(ctx)
@@ -487,7 +505,7 @@ func sweepLegacyChangeScripts(ctx context.Context, idx *indexer.Client,
 	}
 
 	return unregisterRetiredScripts(
-		ctx, idx, store, signerFactory, seen, scripts, false, now, log,
+		ctx, store, remove, seen, scripts, false, now, log,
 	)
 }
 
@@ -524,60 +542,85 @@ func isLegacyChangeOutput(
 	return true
 }
 
-// runReceiveScriptJanitorSweep executes one bounded janitor sweep against the
-// server's live indexer and stores.
-func (s *Server) runReceiveScriptJanitorSweep(parentCtx context.Context) {
-	if s == nil || s.indexer == nil {
+// runReceiveScriptJanitor services committed outputs and periodically scans
+// the durable inventory after wallet services publish readiness.
+func (s *Server) runReceiveScriptJanitor(ctx context.Context,
+	requests <-chan []*vtxo.Descriptor) {
+
+	select {
+	case <-s.DaemonReady():
+	case <-ctx.Done():
 		return
 	}
 
+	if ctx.Err() != nil || s.indexer == nil || s.rpcServer == nil {
+		return
+	}
 	store := s.newOORReceiveScriptStore()
 	if store == nil {
 		return
 	}
-
-	_, signerFactory, err := s.indexerProofNextKeyOps()
+	signerFactory, err := s.indexerProofSignerFactory()
 	if err != nil {
 		return
 	}
 
-	sweepCtx, cancel := context.WithTimeout(
-		parentCtx, receiveScriptJanitorSweepTimeout,
+	remove := s.rpcServer.receiveScriptRemover(
+		s.indexer, store, signerFactory,
 	)
-	defer cancel()
+	ticker := time.NewTicker(receiveScriptJanitorInterval)
+	defer ticker.Stop()
 
-	sweepReceiveScriptRegistrations(
-		sweepCtx, s.indexer, store, signerFactory,
-		s.retiredSwapScriptProvider(), s.clk.Now(),
-		expiredReceiveSwapUnregisterGrace, s.log,
-	)
+	sweep := func(ctx context.Context) {
+		passCtx, cancel := context.WithTimeout(
+			ctx, receiveScriptJanitorSweepTimeout,
+		)
+		defer cancel()
+
+		sweepReceiveScriptRegistrations(
+			passCtx, store, remove, s.retiredSwapScriptProvider(),
+			s.clk.Now(), expiredReceiveSwapUnregisterGrace, s.log,
+		)
+	}
+	sweep(ctx)
+
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+
+		case <-ticker.C:
+			sweep(ctx)
+
+		case descs := <-requests:
+			passCtx, cancel := context.WithTimeout(
+				ctx, receiveScriptJanitorSweepTimeout,
+			)
+			unregisterMaterializedReceiveScripts(
+				passCtx, store, remove, descs, s.clk.Now(),
+				s.log,
+			)
+			cancel()
+		}
+	}
 }
 
-// startReceiveScriptJanitor launches the daemon-owned background janitor loop
-// once wallet startup completes. It is tied to s.runCtx so it outlives startup
-// RPCs and stops cleanly on daemon shutdown.
-func (s *Server) startReceiveScriptJanitor() {
-	if s == nil || s.runCtx == nil {
-		return
+// startReceiveScriptJanitor starts one daemon-owned worker. Its cleanup
+// cancels and joins even if wallet startup fails before publishing readiness.
+func (s *Server) startReceiveScriptJanitor(runCtx context.Context) func() {
+	requests := make(chan []*vtxo.Descriptor, receiveScriptCleanupBuffer)
+	s.receiveScriptCleanupRequests = requests
+
+	ctx, cancel := context.WithCancel(runCtx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		s.runReceiveScriptJanitor(ctx, requests)
+	}()
+
+	return func() {
+		cancel()
+		<-done
 	}
-
-	s.receiveScriptJanitorOnce.Do(func() {
-		runCtx := s.runCtx
-		go func() {
-			s.runReceiveScriptJanitorSweep(runCtx)
-
-			ticker := time.NewTicker(receiveScriptJanitorInterval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-runCtx.Done():
-					return
-
-				case <-ticker.C:
-					s.runReceiveScriptJanitorSweep(runCtx)
-				}
-			}
-		}()
-	})
 }

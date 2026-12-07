@@ -1535,6 +1535,39 @@ func (c *Client) ListSpentVTXOs(ctx context.Context) ([]VTXOInfo, error) {
 	)
 }
 
+// FindLocalVTXOByPkScript finds a durable wallet output even after it was
+// spent, refreshed, or expired. Pending round projections are excluded.
+func (c *Client) FindLocalVTXOByPkScript(ctx context.Context, pkScript []byte) (
+	*VTXOInfo, error) {
+
+	resp, err := c.ListVTXOs(ctx, &waverpc.ListVTXOsRequest{
+		ExcludeCheckpointPsbts: true,
+		Statuses: []waverpc.VTXOStatus{
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+			waverpc.VTXOStatus_VTXO_STATUS_SPENDING,
+			waverpc.VTXOStatus_VTXO_STATUS_SPENT,
+			waverpc.VTXOStatus_VTXO_STATUS_PENDING_FORFEIT,
+			waverpc.VTXOStatus_VTXO_STATUS_FORFEITING,
+			waverpc.VTXOStatus_VTXO_STATUS_FORFEITED,
+			waverpc.VTXOStatus_VTXO_STATUS_UNILATERAL_EXIT,
+			waverpc.VTXOStatus_VTXO_STATUS_EXPIRED,
+			waverpc.VTXOStatus_VTXO_STATUS_FAILED,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	scriptHex := hex.EncodeToString(pkScript)
+	for _, vtxo := range resp.GetVtxos() {
+		if vtxo.GetPkScript() == scriptHex {
+			return newVTXOInfo(vtxo)
+		}
+	}
+
+	return nil, nil
+}
+
 // listVTXOsByStatus loads one daemon VTXO status bucket and converts it into
 // typed SDK-owned models.
 func (c *Client) listVTXOsByStatus(ctx context.Context,

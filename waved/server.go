@@ -328,9 +328,9 @@ type Server struct {
 	retiredSwapScriptsMu sync.Mutex
 	retiredSwapScripts   RetiredSwapScriptProvider
 
-	// receiveScriptJanitorOnce ensures the daemon-owned receive-script
-	// cleanup janitor starts at most once per server lifetime.
-	receiveScriptJanitorOnce sync.Once
+	// receiveScriptCleanupRequests hands committed payouts to the janitor.
+	// The channel is published before wallet actors can notify it.
+	receiveScriptCleanupRequests chan []*vtxo.Descriptor
 
 	// chainParams identifies the active Bitcoin network. In lnd
 	// mode this is populated from the lnd connection; in lwwallet
@@ -1819,6 +1819,8 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 		ctx, retryRecoveryIndexerRPC,
 	)
 	defer stopHeightRepair()
+	stopReceiveScriptJanitor := s.startReceiveScriptJanitor(ctx)
+	defer stopReceiveScriptJanitor()
 
 	if s.isWalletReady() {
 		err := s.startWalletReadyServices(
@@ -1957,8 +1959,6 @@ func (s *Server) finishWalletStartup(ctx context.Context) error {
 		return err
 	}
 	s.markDaemonReady()
-	//nolint:contextcheck // Daemon-owned janitor uses s.runCtx.
-	s.startReceiveScriptJanitor()
 
 	return nil
 }
@@ -5195,10 +5195,9 @@ func (s *Server) initOORActor(ctx context.Context,
 		IncomingVTXOObserver: func(ctx context.Context,
 			descs []*vtxo.Descriptor) error {
 
-			err := s.trackIncomingFraudVTXOs(ctx, descs)
-			s.unregisterMaterializedSingleUseScripts(ctx, descs)
+			s.queueReceiveScriptCleanup(descs)
 
-			return err
+			return s.trackIncomingFraudVTXOs(ctx, descs)
 		},
 		Limits:       s.cfg.OORReceiveLimits(),
 		TimeoutActor: oorTimeoutRef,

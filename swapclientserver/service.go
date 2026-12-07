@@ -299,6 +299,13 @@ func (d *liveOperatorDaemonConn) AllocateSingleUseReceiveScript(
 	return d.AllocateReceiveScriptWithKey(ctx, label, idempotencyKey)
 }
 
+// FindLocalVTXOByPkScript preserves the underlying wallet's payout lookup.
+func (d *liveOperatorDaemonConn) FindLocalVTXOByPkScript(ctx context.Context,
+	pkScript []byte) (*swaps.VTXOInfo, error) {
+
+	return swaps.FindLocalWalletPayout(ctx, d.DaemonConn, pkScript)
+}
+
 // daemonWithLiveOperatorKey wraps daemon so swap policy construction does not
 // consume a stale operator key from GetInfo's cached server-info snapshot.
 func daemonWithLiveOperatorKey(daemon swaps.DaemonConn,

@@ -1397,34 +1397,52 @@ func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptRegistered(
 	})
 }
 
-// MarkOwnedReceiveScriptUnregistered records that pkScript's remote indexer
-// registration has been removed or expired. Repeated calls are idempotent.
+// MarkOwnedReceiveScriptUnregistered records that the particular registration
+// was removed or expired. A renewed or already retired registration is ignored.
 func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptUnregistered(
-	ctx context.Context, pkScript []byte) error {
+	ctx context.Context, rec OwnedReceiveScriptRecord) (bool, error) {
 
 	if s == nil || s.db == nil {
-		return fmt.Errorf("store must be provided")
+		return false, fmt.Errorf("store must be provided")
 	}
 
-	if len(pkScript) == 0 {
-		return fmt.Errorf("pk script must be provided")
+	if len(rec.PkScript) == 0 {
+		return false, fmt.Errorf("pk script must be provided")
 	}
 
-	writeTx := WriteTxOption()
+	params := sqlc.MarkOwnedReceiveScriptUnregisteredParams{
+		PkScript: rec.PkScript,
+		ExpectedRpcKey: sql.NullString{
+			String: rec.RegistrationRPCKey,
+			Valid:  rec.RegistrationRPCKey != "",
+		},
+		ExpectedExpiresAt: sql.NullInt64{
+			Int64: rec.RegistrationExpiresAt.Unix(),
+			Valid: !rec.RegistrationExpiresAt.IsZero(),
+		},
+		ExpectedCompletedAt: nullUnixFromOptionTime(
+			rec.RegistrationCompletedAt,
+		),
+	}
 
-	return s.db.ExecTx(ctx, writeTx, func(q OORArtifactStore) error {
-		_, err := q.MarkOwnedReceiveScriptUnregistered(
-			ctx, sqlc.MarkOwnedReceiveScriptUnregisteredParams{
-				PkScript: pkScript,
-				UnregisteredAt: sql.NullInt64{
-					Int64: s.clock.Now().Unix(),
-					Valid: true,
-				},
-			},
-		)
+	var marked bool
+	err := s.db.ExecTx(
+		ctx, WriteTxOption(),
+		func(q OORArtifactStore) error {
+			params.UnregisteredAt = sql.NullInt64{
+				Int64: s.clock.Now().Unix(),
+				Valid: true,
+			}
+			rows, err := q.MarkOwnedReceiveScriptUnregistered(
+				ctx, params,
+			)
+			marked = rows == 1
 
-		return err
-	})
+			return err
+		},
+	)
+
+	return marked, err
 }
 
 // LookupOwnedReceiveScript loads one owned receive script metadata row by

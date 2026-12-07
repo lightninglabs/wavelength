@@ -2165,6 +2165,36 @@ func TestPaySessionObserveRefundOutputIgnoresWrongAmount(t *testing.T) {
 	require.Equal(t, 1, daemonConn.liveLookupCalls)
 }
 
+// TestPaySessionObservesRetiredRefundScript proves an already-spent local
+// payout can reconcile the swap after indexer access is removed.
+func TestPaySessionObservesRetiredRefundScript(t *testing.T) {
+	t.Parallel()
+
+	refundScript := []byte{0x51, 0x20, 0x99}
+	payout := VTXOInfo{
+		Outpoint: "refund:0", AmountSat: testInSwapAmountSat,
+		PkScript: refundScript,
+	}
+	daemon := &testDaemonConn{
+		spentVTXOs: []VTXOInfo{
+			payout,
+		},
+		liveLookupErr: status.Error(
+			codes.PermissionDenied, unregisteredScriptErrText,
+		),
+	}
+	session := &paySession{
+		client:              NewSwapClient(nil, daemon, nil, nil),
+		refundReceiveScript: refundScript,
+		vhtlcOutpoint:       "funding:0",
+		vhtlcAmount:         testInSwapAmountSat,
+	}
+
+	got, err := session.observeRefundOutput(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, &payout, got)
+}
+
 // TestPaySessionRefundLocktimePollInterval documents the timeout-refund polling
 // schedule used while a vHTLC is known but the refund branch is not yet
 // spendable. Far from the refund locktime, the client should reduce noisy

@@ -2103,7 +2103,7 @@ func (s *ReceiveSession) allocateClaimReceiveInfo(ctx context.Context,
 func (s *ReceiveSession) persistClaimReceiveInfo(ctx context.Context,
 	receiveInfo *ReceiveInfo) error {
 
-	return s.mutateAndPersist(ctx, func() error {
+	err := s.mutateAndPersist(ctx, func() error {
 		s.claimReceivePubKey = append(
 			[]byte(nil), receiveInfo.PubKeyXOnly...,
 		)
@@ -2113,6 +2113,14 @@ func (s *ReceiveSession) persistClaimReceiveInfo(ctx context.Context,
 
 		return nil
 	})
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("persist claim receive destination: %w",
+				err),
+		)
+	}
+
+	return nil
 }
 
 // ensureReceiveClaimStillPossible prevents a cooperative send from exposing the

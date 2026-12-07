@@ -1342,15 +1342,30 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 	require.Equal(t, scriptA, pending[0].PkScript)
 	require.Equal(t, scriptBBase, pending[1].PkScript)
 
-	// Mark script A unregistered twice to verify idempotency and exclusion.
-	require.NoError(
-		t,
-		artifactStore.MarkOwnedReceiveScriptUnregistered(ctx, scriptA),
+	// A sweep holding the old window must leave a renewed row untouched.
+	recA.RegistrationExpiresAt = expiresAt.Add(time.Hour)
+	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recA))
+	marked, err := artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
 	)
-	require.NoError(
-		t,
-		artifactStore.MarkOwnedReceiveScriptUnregistered(ctx, scriptA),
+	require.NoError(t, err)
+	require.False(t, marked)
+
+	gotA, err = artifactStore.LookupOwnedReceiveScript(ctx, scriptA)
+	require.NoError(t, err)
+	require.True(t, gotA.UnregisteredAt.IsNone())
+
+	// Mark the current window twice to verify idempotency and exclusion.
+	marked, err = artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
 	)
+	require.NoError(t, err)
+	require.True(t, marked)
+	marked, err = artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
+	)
+	require.NoError(t, err)
+	require.False(t, marked)
 
 	gotA, err = artifactStore.LookupOwnedReceiveScript(ctx, scriptA)
 	require.NoError(t, err)

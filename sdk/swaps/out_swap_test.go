@@ -5760,10 +5760,23 @@ func TestReceiveSessionClaimAllocatesReceiveScriptIdempotently(t *testing.T) {
 	require.NotEmpty(t, session.claimRecoveryID)
 	require.Equal(t, 0, daemonConn.sendCustomCalls)
 	daemonConn.receiveAllocErr = nil
+
+	// Simulate a transient write failure after the indexer succeeds.
+	tx, err := store.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	queries := store.queries
+	store.queries = queries.WithTx(tx)
+	err = session.ensureClaimReceiveInfo(t.Context())
+	store.queries = queries
+	var retryable *retryableActionError
+	require.ErrorAs(t, err, &retryable)
+	require.Empty(t, session.claimReceiveScript)
+
 	res, err := session.Wait(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "lazy-vhtlc:0", res.VTXOOutpoint)
-	require.Equal(t, 2, daemonConn.receiveAllocCalls)
+	require.Equal(t, 3, daemonConn.receiveAllocCalls)
 	require.Equal(t, 1, daemonConn.armRecoveryCalls)
 	require.Equal(
 		t, swapReceiveClaimScriptLabel,

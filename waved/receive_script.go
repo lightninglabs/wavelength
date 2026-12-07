@@ -69,7 +69,7 @@ type ownedReceiveScriptLister interface {
 // indexer registration has been removed or expired.
 type ownedReceiveScriptUnregisterMarker interface {
 	MarkOwnedReceiveScriptUnregistered(ctx context.Context,
-		pkScript []byte) error
+		rec db.OwnedReceiveScriptRecord) (bool, error)
 }
 
 // defaultOORReceiveScriptStateStore provides the persistent state needed to
@@ -636,12 +636,15 @@ func UnregisterOwnedOORReceiveScript(ctx context.Context, idx *indexer.Client,
 	}
 
 	if store != nil {
-		if err := store.MarkOwnedReceiveScriptUnregistered(
-			ctx, rec.PkScript,
-		); err != nil {
+		marked, err := store.MarkOwnedReceiveScriptUnregistered(
+			ctx, rec,
+		)
+		if err != nil {
 			return false, fmt.Errorf("mark receive script "+
 				"unregistered: %w", err)
 		}
+
+		return marked, nil
 	}
 
 	return true, nil

@@ -177,6 +177,7 @@ func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
 	rec, err := store.LookupOwnedReceiveScriptByIdempotencyKey(
 		ctx, idempotencyKey,
 	)
+	existing := err == nil
 	switch {
 	case err == nil:
 		if rec.RegistrationLabel != label {
@@ -207,12 +208,37 @@ func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
 		}
 	}
 
+	now := r.server.clk.Now()
+	expired := !rec.RegistrationExpiresAt.After(now)
 	if req.DeferRegistration {
-		return newReceiveScriptResponse(rec), nil
+		resp := newReceiveScriptResponse(rec)
+		resp.RegistrationDeferred = resp.RegistrationDeferred || expired
+
+		return resp, nil
 	}
 
-	now := r.server.clk.Now()
-	if !rec.RegistrationExpiresAt.After(now) {
+	// Local staging uses cached terms so it can arm recovery offline.
+	// Validate before activating or renewing any saved single-use script.
+	if existing && rec.SingleUse &&
+		(expired || rec.RegistrationCompletedAt.IsNone()) {
+
+		terms, err := r.server.fetchOperatorTerms(ctx)
+		if err != nil {
+			return nil, operatorTermsError(
+				"unable to fetch operator terms", err,
+			)
+		}
+		if !terms.PubKey.IsEqual(rec.OperatorPubKey) ||
+			int64(terms.VTXOExitDelay) != rec.ExitDelay {
+			return nil, status.Error(
+				codes.FailedPrecondition, "saved receive "+
+					"script no longer matches operator "+
+					"terms",
+			)
+		}
+	}
+
+	if expired {
 		oldExpiresAt := rec.RegistrationExpiresAt
 		nextRPCKey, err := mailboxrpc.NewIdempotencyKey()
 		if err != nil {

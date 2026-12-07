@@ -392,12 +392,12 @@ func (b *creditDaemonBridge) AllocateReceiveScript(ctx context.Context,
 		append([]byte(nil), info.PkScript...), nil
 }
 
-// FindLiveVTXOByPkScript reports whether a live VTXO matching pkScript is
-// indexed, and its amount.
+// FindLiveVTXOByPkScript returns the redemption payout even when it has
+// already materialized and its indexer registration was removed.
 func (b *creditDaemonBridge) FindLiveVTXOByPkScript(ctx context.Context,
 	pkScript []byte) (bool, int64, error) {
 
-	vtxo, err := b.daemon.FindLiveVTXOByPkScript(ctx, pkScript)
+	vtxo, err := swaps.FindWalletPayout(ctx, b.daemon, pkScript)
 	if err != nil {
 		return false, 0, err
 	}
