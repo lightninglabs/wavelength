@@ -270,6 +270,7 @@ type Querier interface {
 	// RestartMessage replay are silently ignored so the audit log stays
 	// at-most-once per outpoint+event.
 	InsertWalletUTXOLog(ctx context.Context, arg InsertWalletUTXOLogParams) error
+	IsOwnedReceiveScriptMaterialized(ctx context.Context, pkScript []byte) (bool, error)
 	ListActiveRounds(ctx context.Context) ([]Round, error)
 	// ListActivityEntries returns entries newest-first, paged by the immutable
 	// (created_at_unix, canonical_id) cursor so a row that transitions in place
@@ -399,6 +400,7 @@ type Querier interface {
 	// refresh sends and unilateral-exit legs. Other event types may also carry
 	// 36-byte natural keys, so the account/event shapes are part of the filter.
 	ListLegacyOutpointLedgerEntries(ctx context.Context) ([]LedgerEntry, error)
+	ListLegacyReceiveScriptChangeCandidates(ctx context.Context) ([]ListLegacyReceiveScriptChangeCandidatesRow, error)
 	// ListLiveVTXOAncestryPaths returns every ancestry row whose parent VTXO
 	// is non-terminal, mirroring the filter on ListLiveVTXOs. Used as a
 	// single batched companion query so descriptor materialization across

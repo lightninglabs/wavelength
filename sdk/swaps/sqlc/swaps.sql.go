@@ -387,6 +387,69 @@ func (q *Queries) InsertReceiveSwap(ctx context.Context, arg InsertReceiveSwapPa
 	return result.RowsAffected()
 }
 
+const ListCompletedPayRefundScripts = `-- name: ListCompletedPayRefundScripts :many
+SELECT refund_receive_pkscript
+FROM pay_swaps
+WHERE state = 'Completed'
+  AND vhtlc_outpoint <> ''
+  AND length(preimage) = 32
+  AND length(refund_receive_pkscript) > 0
+`
+
+func (q *Queries) ListCompletedPayRefundScripts(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, ListCompletedPayRefundScripts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var refund_receive_pkscript []byte
+		if err := rows.Scan(&refund_receive_pkscript); err != nil {
+			return nil, err
+		}
+		items = append(items, refund_receive_pkscript)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListCompletedReceiveClaimScripts = `-- name: ListCompletedReceiveClaimScripts :many
+SELECT claim_receive_pkscript
+FROM receive_swaps
+WHERE state = 'Completed'
+  AND vhtlc_outpoint <> ''
+  AND length(claim_receive_pkscript) > 0
+`
+
+func (q *Queries) ListCompletedReceiveClaimScripts(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, ListCompletedReceiveClaimScripts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var claim_receive_pkscript []byte
+		if err := rows.Scan(&claim_receive_pkscript); err != nil {
+			return nil, err
+		}
+		items = append(items, claim_receive_pkscript)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListExpiredUnfundedReceiveClaimScripts = `-- name: ListExpiredUnfundedReceiveClaimScripts :many
 SELECT claim_receive_pkscript
 FROM receive_swaps

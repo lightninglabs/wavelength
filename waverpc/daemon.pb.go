@@ -2643,8 +2643,16 @@ type NewReceiveScriptRequest struct {
 	// prefix keys with an application or tenant identity when they share one
 	// daemon.
 	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// single_use opts into automatic cleanup after the wallet receives the
+	// output. Labels are informational and do not affect cleanup.
+	SingleUse bool `protobuf:"varint,3,opt,name=single_use,json=singleUse,proto3" json:"single_use,omitempty"`
+	// defer_registration persists the destination without contacting the
+	// indexer. A subsequent call with the same key and defer_registration
+	// unset registers the same destination. Requires a single-use allocation
+	// and a non-empty idempotency key.
+	DeferRegistration bool `protobuf:"varint,4,opt,name=defer_registration,json=deferRegistration,proto3" json:"defer_registration,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *NewReceiveScriptRequest) Reset() {
@@ -2691,6 +2699,20 @@ func (x *NewReceiveScriptRequest) GetIdempotencyKey() string {
 	return ""
 }
 
+func (x *NewReceiveScriptRequest) GetSingleUse() bool {
+	if x != nil {
+		return x.SingleUse
+	}
+	return false
+}
+
+func (x *NewReceiveScriptRequest) GetDeferRegistration() bool {
+	if x != nil {
+		return x.DeferRegistration
+	}
+	return false
+}
+
 type NewReceiveScriptResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// pk_script_hex is the raw taproot output script encoded as hex.
@@ -2706,8 +2728,11 @@ type NewReceiveScriptResponse struct {
 	// expires_at_unix_s is the absolute indexer registration expiry used for
 	// this receive script.
 	ExpiresAtUnixS uint64 `protobuf:"varint,6,opt,name=expires_at_unix_s,json=expiresAtUnixS,proto3" json:"expires_at_unix_s,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// registration_deferred indicates the saved destination still needs
+	// to be registered before it can receive an off-chain output.
+	RegistrationDeferred bool `protobuf:"varint,7,opt,name=registration_deferred,json=registrationDeferred,proto3" json:"registration_deferred,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *NewReceiveScriptResponse) Reset() {
@@ -2780,6 +2805,13 @@ func (x *NewReceiveScriptResponse) GetExpiresAtUnixS() uint64 {
 		return x.ExpiresAtUnixS
 	}
 	return 0
+}
+
+func (x *NewReceiveScriptResponse) GetRegistrationDeferred() bool {
+	if x != nil {
+		return x.RegistrationDeferred
+	}
+	return false
 }
 
 type ReceiveAuthKeyRequest struct {
@@ -13623,10 +13655,13 @@ const file_daemon_proto_rawDesc = "" +
 	"\x05vtxos\x18\x01 \x03(\v2\r.waverpc.VTXOR\x05vtxos\"\x13\n" +
 	"\x11NewAddressRequest\".\n" +
 	"\x12NewAddressResponse\x12\x18\n" +
-	"\aaddress\x18\x01 \x01(\tR\aaddress\"X\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\"\xa6\x01\n" +
 	"\x17NewReceiveScriptRequest\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12'\n" +
-	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\"\xe5\x01\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12\x1d\n" +
+	"\n" +
+	"single_use\x18\x03 \x01(\bR\tsingleUse\x12-\n" +
+	"\x12defer_registration\x18\x04 \x01(\bR\x11deferRegistration\"\x9a\x02\n" +
 	"\x18NewReceiveScriptResponse\x12\"\n" +
 	"\rpk_script_hex\x18\x01 \x01(\tR\vpkScriptHex\x12(\n" +
 	"\x10pubkey_xonly_hex\x18\x02 \x01(\tR\x0epubkeyXonlyHex\x12\x1d\n" +
@@ -13634,7 +13669,8 @@ const file_daemon_proto_rawDesc = "" +
 	"key_family\x18\x03 \x01(\rR\tkeyFamily\x12\x1b\n" +
 	"\tkey_index\x18\x04 \x01(\rR\bkeyIndex\x12\x14\n" +
 	"\x05label\x18\x05 \x01(\tR\x05label\x12)\n" +
-	"\x11expires_at_unix_s\x18\x06 \x01(\x04R\x0eexpiresAtUnixS\":\n" +
+	"\x11expires_at_unix_s\x18\x06 \x01(\x04R\x0eexpiresAtUnixS\x123\n" +
+	"\x15registration_deferred\x18\a \x01(\bR\x14registrationDeferred\":\n" +
 	"\x15ReceiveAuthKeyRequest\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\"0\n" +
 	"\x16ReceiveAuthKeyResponse\x12\x16\n" +

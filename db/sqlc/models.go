@@ -419,6 +419,7 @@ type OwnedReceiveScript struct {
 	RegistrationRpcKey      sql.NullString
 	RegistrationCompletedAt sql.NullInt64
 	UnregisteredAt          sql.NullInt64
+	SingleUse               bool
 }
 
 type OwnedReceiveScriptSource struct {
