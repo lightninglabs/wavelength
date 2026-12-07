@@ -4570,9 +4570,10 @@ func (r *RPCServer) buildOORChangeRecipient(ctx context.Context,
 			"unable to initialize OOR receive key ops: %v", err)
 	}
 
-	keyDesc, pkScript, err := CreateOORReceiveScript(
+	keyDesc, pkScript, err := createOORReceiveScriptWithExpiry(
 		ctx, r.server.indexer, store, deriveNextKey, signerFactory,
 		operatorKey, exitDelay, defaultOORChangeScriptLabel,
+		r.server.clk.Now().Add(defaultOORRegistrationTTL), true,
 	)
 	if err != nil {
 		return oortx.RecipientOutput{}, status.Errorf(codes.Internal,

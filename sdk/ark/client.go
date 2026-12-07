@@ -295,6 +295,10 @@ type ReceiveInfo struct {
 	// Label is the human-readable registration label stored with the
 	// indexer.
 	Label string
+
+	// RegistrationDeferred reports a locally saved destination that still
+	// needs indexer registration.
+	RegistrationDeferred bool
 }
 
 // IndexedOORSessionInfo is the SDK-owned typed view of an indexed OOR session
@@ -730,6 +734,28 @@ func (c *Client) AllocateReceiveScriptWithKey(ctx context.Context, label,
 	resp, err := c.NewReceiveScriptWithKey(ctx, label, idempotencyKey)
 	if err != nil {
 		return nil, err
+	}
+
+	return newReceiveInfo(resp)
+}
+
+// AllocateSingleUseReceiveScript allocates a destination that can be retired
+// after its payout. When deferred, a later call with the same key registers
+// the same destination.
+func (c *Client) AllocateSingleUseReceiveScript(ctx context.Context, label,
+	idempotencyKey string, deferRegistration bool) (*ReceiveInfo, error) {
+
+	resp, err := c.daemon.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label:             label,
+			IdempotencyKey:    idempotencyKey,
+			SingleUse:         true,
+			DeferRegistration: deferRegistration,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create single-use receive script: %w",
+			err)
 	}
 
 	return newReceiveInfo(resp)
@@ -1763,11 +1789,12 @@ func newReceiveInfo(resp *waverpc.NewReceiveScriptResponse) (*ReceiveInfo,
 	}
 
 	return &ReceiveInfo{
-		PkScript:    pkScript,
-		PubKeyXOnly: pubKeyXOnly,
-		KeyFamily:   resp.GetKeyFamily(),
-		KeyIndex:    resp.GetKeyIndex(),
-		Label:       resp.GetLabel(),
+		PkScript:             pkScript,
+		PubKeyXOnly:          pubKeyXOnly,
+		KeyFamily:            resp.GetKeyFamily(),
+		KeyIndex:             resp.GetKeyIndex(),
+		Label:                resp.GetLabel(),
+		RegistrationDeferred: resp.GetRegistrationDeferred(),
 	}, nil
 }
 

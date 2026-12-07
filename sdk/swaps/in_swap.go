@@ -2259,8 +2259,8 @@ func (s *paySession) refundPubKey(ctx context.Context) ([]byte, error) {
 
 	idempotencyKey := fmt.Sprintf("swap-pay-refund:%x",
 		s.cfg.PaymentHash[:])
-	receiveInfo, err := allocateReceiveScript(
-		ctx, s.client.daemon, "swap-pay-refund", idempotencyKey,
+	receiveInfo, err := allocateSingleUseReceiveScript(
+		ctx, s.client.daemon, "swap-pay-refund", idempotencyKey, false,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("allocate refund receive script: %w",

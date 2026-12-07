@@ -9,7 +9,9 @@ import (
 
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/indexer"
+	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -17,8 +19,8 @@ import (
 
 const (
 	// receiveScriptJanitorInterval is how often the background janitor
-	// sweeps materialized single-use receive scripts and legacy expired
-	// receive-swap claim scripts that are still registered on the indexer.
+	// sweeps materialized and retired wallet destinations that are still
+	// registered on the indexer.
 	receiveScriptJanitorInterval = 10 * time.Minute
 
 	// receiveScriptJanitorSweepTimeout bounds one janitor sweep pass so a
@@ -29,22 +31,17 @@ const (
 	// unfunded receive swap's invoice deadline the janitor waits before
 	// unregistering its legacy claim receive script.
 	expiredReceiveSwapUnregisterGrace = time.Hour
-
-	// single-use internal receive-script labels that are never handed to
-	// external senders and can be unregistered once their VTXO lands.
-	swapReceiveClaimScriptLabel = "swap-receive-claim"
-	swapPayRefundScriptLabel    = "swap-pay-refund"
-	swapRestoreScriptLabel      = "swap-restore"
-	creditRedeemScriptLabel     = "credit-redeem"
 )
 
-// ExpiredReceiveSwapScriptProvider supplies claim receive scripts belonging to
-// terminal receive swaps that expired or failed without ever funding a vHTLC.
-// This lets the daemon unregister claim scripts leaked by older versions that
-// allocated them eagerly before invoice payment.
-type ExpiredReceiveSwapScriptProvider interface {
+// RetiredSwapScriptProvider supplies destinations owned by terminal swaps.
+// Legacy rows can be retired using swap state even without single-use tags.
+type RetiredSwapScriptProvider interface {
 	ListExpiredUnfundedReceiveScripts(ctx context.Context,
 		cutoff time.Time) ([][]byte, error)
+
+	ListCompletedReceiveClaimScripts(ctx context.Context) ([][]byte, error)
+
+	ListCompletedPayRefundScripts(ctx context.Context) ([][]byte, error)
 }
 
 // receiveScriptCleanupStore is the narrow store surface needed by post-
@@ -55,24 +52,12 @@ type receiveScriptCleanupStore interface {
 
 	ListMaterializedPendingUnregister(ctx context.Context) (
 		[]db.OwnedReceiveScriptRecord, error)
-}
 
-// isSingleUseInternalReceiveScriptLabel reports whether label identifies an
-// internal single-use receive script that only ever receives one self-transfer
-// or swap/credit payout. User-facing receive scripts ("oor receive", empty, or
-// custom labels) return false so they are never auto-unregistered.
-func isSingleUseInternalReceiveScriptLabel(label string) bool {
-	switch label {
-	case defaultOORChangeScriptLabel,
-		swapReceiveClaimScriptLabel,
-		swapPayRefundScriptLabel,
-		swapRestoreScriptLabel,
-		creditRedeemScriptLabel:
-		return true
+	HasMaterializedReceiveOutput(ctx context.Context,
+		pkScript []byte) (bool, error)
 
-	default:
-		return false
-	}
+	ListLegacyReceiveScriptChangeCandidates(ctx context.Context) (
+		[]sqlc.ListLegacyReceiveScriptChangeCandidatesRow, error)
 }
 
 // routingPkScriptForDescriptor returns the base receive pkScript registered in
@@ -102,39 +87,38 @@ func routingPkScriptForDescriptor(desc *vtxo.Descriptor) []byte {
 	return routingScript
 }
 
-// RegisterExpiredReceiveSwapScriptProvider wires the optional swap-store source
-// of legacy expired unfunded receive-swap claim scripts for background
-// unregistration.
-func (r *RPCServer) RegisterExpiredReceiveSwapScriptProvider(
-	provider ExpiredReceiveSwapScriptProvider) error {
+// RegisterRetiredSwapScriptProvider wires the optional swap-store source of
+// retired payout destinations for background unregistration.
+func (r *RPCServer) RegisterRetiredSwapScriptProvider(
+	provider RetiredSwapScriptProvider) error {
 
 	if r == nil || r.server == nil {
 		return status.Errorf(codes.Unavailable, "server not "+
 			"initialized")
 	}
 
-	r.server.setExpiredReceiveSwapScriptProvider(provider)
+	r.server.setRetiredSwapScriptProvider(provider)
 
 	return nil
 }
 
-// setExpiredReceiveSwapScriptProvider stores provider under a lock so startup
+// setRetiredSwapScriptProvider stores provider under a lock so startup
 // and background sweeps observe it safely.
-func (s *Server) setExpiredReceiveSwapScriptProvider(
-	provider ExpiredReceiveSwapScriptProvider) {
+func (s *Server) setRetiredSwapScriptProvider(
+	provider RetiredSwapScriptProvider) {
 
-	s.expiredSwapScriptsMu.Lock()
-	s.expiredSwapScripts = provider
-	s.expiredSwapScriptsMu.Unlock()
+	s.retiredSwapScriptsMu.Lock()
+	s.retiredSwapScripts = provider
+	s.retiredSwapScriptsMu.Unlock()
 }
 
-// expiredSwapScriptProvider returns the registered swap-store provider, or nil
+// retiredSwapScriptProvider returns the registered swap-store provider, or nil
 // when the swap runtime is not attached.
-func (s *Server) expiredSwapScriptProvider() ExpiredReceiveSwapScriptProvider {
-	s.expiredSwapScriptsMu.Lock()
-	defer s.expiredSwapScriptsMu.Unlock()
+func (s *Server) retiredSwapScriptProvider() RetiredSwapScriptProvider {
+	s.retiredSwapScriptsMu.Lock()
+	defer s.retiredSwapScriptsMu.Unlock()
 
-	return s.expiredSwapScripts
+	return s.retiredSwapScripts
 }
 
 // newOORReceiveScriptStore builds a store handle over the daemon database for
@@ -224,11 +208,7 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 			continue
 		}
 
-		if rec.UnregisteredAt.IsSome() ||
-			!isSingleUseInternalReceiveScriptLabel(
-				rec.RegistrationLabel,
-			) {
-
+		if rec.UnregisteredAt.IsSome() || !rec.SingleUse {
 			continue
 		}
 
@@ -264,12 +244,12 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 // sweepReceiveScriptRegistrations performs one full janitor pass:
 //  1. Unregisters single-use internal scripts that already materialized a VTXO
 //     (recovering from crashes or transient errors in the immediate hook).
-//  2. Unregisters claim scripts left behind by terminal unfunded receive swaps
-//     past their deadline grace window (cleaning up pre-fix wallets).
+//  2. Unregisters scripts that terminal swap rows establish are retired.
+//  3. Reclaims legacy change scripts proven by outgoing dispatch records.
 func sweepReceiveScriptRegistrations(ctx context.Context, idx *indexer.Client,
 	store receiveScriptCleanupStore,
 	signerFactory OORReceiveScriptSignerFactory,
-	expiredSwaps ExpiredReceiveSwapScriptProvider, now time.Time,
+	retiredSwaps RetiredSwapScriptProvider, now time.Time,
 	grace time.Duration, log btclog.Logger) int {
 
 	if idx == nil || store == nil || signerFactory == nil {
@@ -295,10 +275,16 @@ func sweepReceiveScriptRegistrations(ctx context.Context, idx *indexer.Client,
 		)
 	}
 
-	if expiredSwaps != nil && ctx.Err() == nil {
-		unregistered += sweepExpiredUnfundedReceiveScripts(
-			ctx, idx, store, signerFactory, expiredSwaps, seen, now,
+	if retiredSwaps != nil && ctx.Err() == nil {
+		unregistered += sweepRetiredSwapScripts(
+			ctx, idx, store, signerFactory, retiredSwaps, seen, now,
 			grace, log,
+		)
+	}
+
+	if ctx.Err() == nil {
+		unregistered += sweepLegacyChangeScripts(
+			ctx, idx, store, signerFactory, seen, now, log,
 		)
 	}
 
@@ -325,11 +311,7 @@ func unregisterPendingMaterializedScripts(ctx context.Context,
 			return unregistered
 		}
 
-		if rec.UnregisteredAt.IsSome() ||
-			!isSingleUseInternalReceiveScriptLabel(
-				rec.RegistrationLabel,
-			) {
-
+		if rec.UnregisteredAt.IsSome() || !rec.SingleUse {
 			continue
 		}
 
@@ -357,29 +339,62 @@ func unregisterPendingMaterializedScripts(ctx context.Context,
 	return unregistered
 }
 
-// sweepExpiredUnfundedReceiveScripts unregisters claim scripts left behind by
-// terminal unfunded receive swaps past their deadline grace window.
-func sweepExpiredUnfundedReceiveScripts(ctx context.Context,
+// sweepRetiredSwapScripts checks each terminal payout source independently so
+// a failed query cannot prevent the others from returning quota.
+func sweepRetiredSwapScripts(ctx context.Context,
 	idx *indexer.Client, store receiveScriptCleanupStore,
 	signerFactory OORReceiveScriptSignerFactory,
-	expiredSwaps ExpiredReceiveSwapScriptProvider, seen map[string]struct{},
+	swaps RetiredSwapScriptProvider, seen map[string]struct{},
 	now time.Time, grace time.Duration, log btclog.Logger) int {
 
-	cutoff := now.Add(-grace)
-	expiredScripts, err := expiredSwaps.ListExpiredUnfundedReceiveScripts(
-		ctx, cutoff,
-	)
-	if err != nil {
-		log.DebugS(ctx, "Failed to list expired unfunded receive "+
-			"swap scripts",
-			slog.String("err", err.Error()),
-		)
-
-		return 0
+	sources := []struct {
+		list         func(context.Context) ([][]byte, error)
+		materialized bool
+	}{
+		{list: func(ctx context.Context) ([][]byte, error) {
+			return swaps.ListExpiredUnfundedReceiveScripts(
+				ctx, now.Add(-grace),
+			)
+		}},
+		{
+			list: swaps.ListCompletedPayRefundScripts,
+		},
+		{
+			list:         swaps.ListCompletedReceiveClaimScripts,
+			materialized: true,
+		},
 	}
 
 	unregistered := 0
-	for _, pkScript := range expiredScripts {
+	for _, source := range sources {
+		scripts, err := source.list(ctx)
+		if err != nil {
+			log.DebugS(ctx, "Failed to list retired swap scripts",
+				slog.String("err", err.Error()),
+			)
+
+			continue
+		}
+
+		unregistered += unregisterRetiredScripts(
+			ctx, idx, store, signerFactory, seen, scripts,
+			source.materialized, now, log,
+		)
+	}
+
+	return unregistered
+}
+
+// unregisterRetiredScripts uses terminal swap state or durable OOR output
+// provenance as evidence that these exact destinations can be retired.
+func unregisterRetiredScripts(ctx context.Context, idx *indexer.Client,
+	store receiveScriptCleanupStore,
+	signerFactory OORReceiveScriptSignerFactory, seen map[string]struct{},
+	scripts [][]byte, requireMaterialized bool, now time.Time,
+	log btclog.Logger) int {
+
+	unregistered := 0
+	for _, pkScript := range scripts {
 		if ctx.Err() != nil {
 			return unregistered
 		}
@@ -397,8 +412,8 @@ func sweepExpiredUnfundedReceiveScripts(ctx context.Context,
 		rec, err := store.LookupOwnedReceiveScript(ctx, pkScript)
 		if err != nil {
 			if !errors.Is(err, sql.ErrNoRows) {
-				log.DebugS(ctx, "Failed to look up expired "+
-					"swap receive script",
+				log.DebugS(ctx, "Failed to look up retired "+
+					"receive script",
 					slog.String("err", err.Error()),
 					btclog.Hex("pk_script", pkScript),
 				)
@@ -411,11 +426,26 @@ func sweepExpiredUnfundedReceiveScripts(ctx context.Context,
 			continue
 		}
 
+		if requireMaterialized {
+			materialized, err := store.HasMaterializedReceiveOutput(
+				ctx, pkScript,
+			)
+			if err != nil {
+				log.DebugS(ctx, "Failed to check retired "+
+					"receive output",
+					slog.String("err", err.Error()),
+				)
+			}
+			if err != nil || !materialized {
+				continue
+			}
+		}
+
 		removed, err := UnregisterOwnedOORReceiveScript(
 			ctx, idx, store, signerFactory, *rec, now,
 		)
 		if err != nil {
-			log.DebugS(ctx, "Failed to unregister expired swap "+
+			log.DebugS(ctx, "Failed to unregister retired "+
 				"receive script",
 				slog.String("err", err.Error()),
 				btclog.Hex("pk_script", pkScript),
@@ -430,6 +460,68 @@ func sweepExpiredUnfundedReceiveScripts(ctx context.Context,
 	}
 
 	return unregistered
+}
+
+// sweepLegacyChangeScripts retires materialized change destinations identified
+// by a durable dispatch proof. Unkeyed sends lack a caller-recipient proof, so
+// their old registrations must age out naturally.
+func sweepLegacyChangeScripts(ctx context.Context, idx *indexer.Client,
+	store receiveScriptCleanupStore,
+	signerFactory OORReceiveScriptSignerFactory, seen map[string]struct{},
+	now time.Time, log btclog.Logger) int {
+
+	candidates, err := store.ListLegacyReceiveScriptChangeCandidates(ctx)
+	if err != nil {
+		log.DebugS(ctx, "Failed to list legacy change candidates",
+			slog.String("err", err.Error()),
+		)
+
+		return 0
+	}
+
+	var scripts [][]byte
+	for _, candidate := range candidates {
+		if isLegacyChangeOutput(candidate) {
+			scripts = append(scripts, candidate.PkScript)
+		}
+	}
+
+	return unregisterRetiredScripts(
+		ctx, idx, store, signerFactory, seen, scripts, false, now, log,
+	)
+}
+
+// isLegacyChangeOutput checks whether the owned output was added by the daemon
+// beyond the recorded caller recipients of the outgoing transfer.
+func isLegacyChangeOutput(
+	candidate sqlc.ListLegacyReceiveScriptChangeCandidatesRow) bool {
+
+	if candidate.OutpointIndex < 0 {
+		return false
+	}
+
+	index := uint32(candidate.OutpointIndex)
+	if oor.IsOutgoingAssetReplayData(candidate.RequestData) {
+		replay, err := oor.DecodeOutgoingAssetReplayData(
+			candidate.RequestData,
+		)
+
+		return err == nil && replay.OutputIndex != index &&
+			(replay.AssetChangeAmount > 0 ||
+				replay.SenderBtcChangeSat > 0)
+	}
+
+	recipients, err := oor.OutgoingReplayRecipients(candidate.RequestData)
+	if err != nil || len(recipients) == 0 {
+		return false
+	}
+	for _, recipient := range recipients {
+		if recipient.OutputIndex == index {
+			return false
+		}
+	}
+
+	return true
 }
 
 // runReceiveScriptJanitorSweep executes one bounded janitor sweep against the
@@ -456,7 +548,7 @@ func (s *Server) runReceiveScriptJanitorSweep(parentCtx context.Context) {
 
 	sweepReceiveScriptRegistrations(
 		sweepCtx, s.indexer, store, signerFactory,
-		s.expiredSwapScriptProvider(), s.clk.Now(),
+		s.retiredSwapScriptProvider(), s.clk.Now(),
 		expiredReceiveSwapUnregisterGrace, s.log,
 	)
 }

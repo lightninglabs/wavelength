@@ -14,6 +14,7 @@ import (
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/indexer"
+	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/lightningnetwork/lnd/clock"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
@@ -124,6 +125,59 @@ func TestNewReceiveScriptCompletedReplayUsesDurableResult(t *testing.T) {
 			IdempotencyKey: candidate.IdempotencyKey,
 		},
 	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// TestNewReceiveScriptDefersRegistration verifies a locally saved destination
+// can be staged offline and registered later without allocating another key.
+func TestNewReceiveScriptDefersRegistration(t *testing.T) {
+	t.Parallel()
+
+	walletReady := make(chan struct{})
+	close(walletReady)
+	key := testKeyDescriptor(t, 111)
+	operator := testKeyDescriptor(t, 112)
+	server := &Server{
+		walletReady: walletReady,
+		clk:         clock.NewTestClock(time.Now()),
+		db:          db.NewTestDB(t),
+		proofKeyBackend: &testReceiveScriptProofBackend{
+			nextKey: &key,
+		},
+	}
+	server.storeOperatorTerms(&types.OperatorTerms{
+		PubKey: operator.PubKey, VTXOExitDelay: 144,
+	})
+	rpcServer := NewRPCServer(server)
+	req := &waverpc.NewReceiveScriptRequest{
+		Label:             "swap-receive-claim",
+		IdempotencyKey:    "staged-claim",
+		SingleUse:         true,
+		DeferRegistration: true,
+	}
+
+	staged, err := rpcServer.NewReceiveScript(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, staged.GetRegistrationDeferred())
+	require.NotEmpty(t, staged.GetPkScriptHex())
+	replayed, err := rpcServer.NewReceiveScript(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, staged.GetPkScriptHex(), replayed.GetPkScriptHex())
+
+	rpcClient := &testReceiveScriptRPCClient{}
+	server.indexer = indexer.New(
+		rpcClient, nil, "test-server", "client:test",
+		fn.None[btclog.Logger](),
+	)
+	req.DeferRegistration = false
+	active, err := rpcServer.NewReceiveScript(t.Context(), req)
+	require.NoError(t, err)
+	require.False(t, active.GetRegistrationDeferred())
+	require.Equal(t, staged.GetPkScriptHex(), active.GetPkScriptHex())
+	require.Len(t, rpcClient.registerOpts, 1)
+
+	req.SingleUse = false
+	_, err = rpcServer.NewReceiveScript(t.Context(), req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 

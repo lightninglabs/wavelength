@@ -1240,6 +1240,7 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 		RegistrationLabel:       "oor change",
 		RegistrationExpiresAt:   expiresAt,
 		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
 	}
 	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recA))
 
@@ -1255,6 +1256,7 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 		RegistrationLabel:       "oor change",
 		RegistrationExpiresAt:   expiresAt,
 		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
 	}
 	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recB))
 
@@ -1269,6 +1271,7 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 		RegistrationLabel:       "swap-receive-claim",
 		RegistrationExpiresAt:   expiresAt,
 		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
 	}
 	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recC))
 
@@ -1292,6 +1295,7 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 	require.Equal(t, "oor change", gotA.RegistrationLabel)
 	require.Equal(t, expiresAt, gotA.RegistrationExpiresAt)
 	require.True(t, gotA.UnregisteredAt.IsNone())
+	require.True(t, gotA.SingleUse)
 
 	// Materialize VTXOs for scripts A (direct pk_script match) and B
 	// (composed asset pk_script matched via client_key_id).

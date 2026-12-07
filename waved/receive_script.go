@@ -450,6 +450,22 @@ func CreateOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
 	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
 	expiresAt time.Time) (*keychain.KeyDescriptor, []byte, error) {
 
+	return createOORReceiveScriptWithExpiry(
+		ctx, idx, store, deriveNextKey, signerFactory, operatorKey,
+		exitDelay, label, expiresAt, false,
+	)
+}
+
+// createOORReceiveScriptWithExpiry derives and registers a destination with
+// the requested lifetime and cleanup policy.
+func createOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
+	store ownedReceiveScriptStore,
+	deriveNextKey DeriveDefaultOORReceiveKeyFunc,
+	signerFactory OORReceiveScriptSignerFactory,
+	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
+	expiresAt time.Time, singleUse bool) (*keychain.KeyDescriptor, []byte,
+	error) {
+
 	if deriveNextKey == nil {
 		return nil, nil, fmt.Errorf("derive next key func must be " +
 			"provided")
@@ -465,9 +481,9 @@ func CreateOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
 			"pubkey")
 	}
 
-	pkScript, err := RegisterOwnedOORReceiveScriptWithExpiry(
+	pkScript, err := registerOwnedOORReceiveScriptWithExpiry(
 		ctx, idx, store, *keyDesc, signerFactory, operatorKey,
-		exitDelay, label, expiresAt,
+		exitDelay, label, expiresAt, singleUse,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -500,6 +516,21 @@ func RegisterOwnedOORReceiveScriptWithExpiry(ctx context.Context,
 	signerFactory OORReceiveScriptSignerFactory,
 	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
 	expiresAt time.Time) ([]byte, error) {
+
+	return registerOwnedOORReceiveScriptWithExpiry(
+		ctx, idx, store, clientKey, signerFactory, operatorKey,
+		exitDelay, label, expiresAt, false,
+	)
+}
+
+// registerOwnedOORReceiveScriptWithExpiry records the cleanup policy along
+// with the successful indexer registration.
+func registerOwnedOORReceiveScriptWithExpiry(ctx context.Context,
+	idx *indexer.Client, store ownedReceiveScriptStore,
+	clientKey keychain.KeyDescriptor,
+	signerFactory OORReceiveScriptSignerFactory,
+	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
+	expiresAt time.Time, singleUse bool) ([]byte, error) {
 
 	switch {
 	case idx == nil:
@@ -545,6 +576,7 @@ func RegisterOwnedOORReceiveScriptWithExpiry(ctx context.Context,
 		RegistrationLabel:       label,
 		RegistrationExpiresAt:   expiresAt,
 		RegistrationCompletedAt: fn.Some(now),
+		SingleUse:               singleUse,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("persist owned receive script: %w", err)

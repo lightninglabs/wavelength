@@ -124,6 +124,21 @@ WHERE state IN ('Expired', 'Failed')
   AND deadline_unix <= $1
 ORDER BY updated_at_unix ASC;
 
+-- name: ListCompletedReceiveClaimScripts :many
+SELECT claim_receive_pkscript
+FROM receive_swaps
+WHERE state = 'Completed'
+  AND vhtlc_outpoint <> ''
+  AND length(claim_receive_pkscript) > 0;
+
+-- name: ListCompletedPayRefundScripts :many
+SELECT refund_receive_pkscript
+FROM pay_swaps
+WHERE state = 'Completed'
+  AND vhtlc_outpoint <> ''
+  AND length(preimage) = 32
+  AND length(refund_receive_pkscript) > 0;
+
 -- Admission never replaces a session already owned by another caller.
 -- name: InsertPaySwap :execrows
 INSERT INTO pay_swaps (

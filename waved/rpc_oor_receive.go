@@ -60,6 +60,14 @@ func (r *RPCServer) NewReceiveScript(ctx context.Context,
 		label = defaultOORReceiveScriptLabel
 	}
 
+	if req.DeferRegistration &&
+		(!req.SingleUse || req.IdempotencyKey == "") {
+		return nil, status.Error(
+			codes.InvalidArgument, "deferred registration "+
+				"requires a keyed single-use allocation",
+		)
+	}
+
 	if req.IdempotencyKey != "" {
 		if len(req.IdempotencyKey) >
 			db.MaxOwnedReceiveScriptIdempotencyKeyBytes {
@@ -91,7 +99,7 @@ func (r *RPCServer) NewReceiveScript(ctx context.Context,
 		defer release()
 
 		return r.newIdempotentReceiveScript(
-			ctx, req.IdempotencyKey, label,
+			ctx, req, label,
 		)
 	}
 
@@ -127,9 +135,10 @@ func (r *RPCServer) NewReceiveScript(ctx context.Context,
 	expiresAt := r.server.clk.Now().Add(
 		defaultOORRegistrationTTL,
 	)
-	keyDesc, pkScript, err := CreateOORReceiveScriptWithExpiry(
+	keyDesc, pkScript, err := createOORReceiveScriptWithExpiry(
 		ctx, r.server.indexer, store, deriveNextKey, signerFactory,
 		terms.PubKey, terms.VTXOExitDelay, label, expiresAt,
+		req.SingleUse,
 	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to create "+
@@ -155,9 +164,10 @@ func (r *RPCServer) NewReceiveScript(ctx context.Context,
 
 // newIdempotentReceiveScript admits or resumes one retry-safe allocation.
 func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
-	idempotencyKey, label string) (*waverpc.NewReceiveScriptResponse,
-	error) {
+	req *waverpc.NewReceiveScriptRequest, label string) (
+	*waverpc.NewReceiveScriptResponse, error) {
 
+	idempotencyKey := req.IdempotencyKey
 	store, err := r.newOORReceiveScriptStore()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to "+
@@ -176,6 +186,13 @@ func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
 					"label",
 			)
 		}
+		if rec.SingleUse != req.SingleUse {
+			return nil, status.Error(
+				codes.InvalidArgument, "idempotency_key "+
+					"was already used with a different "+
+					"single_use setting",
+			)
+		}
 
 	case !errors.Is(err, sql.ErrNoRows):
 		return nil, status.Errorf(codes.Internal, "unable to look up "+
@@ -183,11 +200,15 @@ func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
 
 	default:
 		rec, err = r.admitIdempotentReceiveScript(
-			ctx, store, idempotencyKey, label,
+			ctx, store, req, label,
 		)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if req.DeferRegistration {
+		return newReceiveScriptResponse(rec), nil
 	}
 
 	now := r.server.clk.Now()
@@ -293,18 +314,29 @@ func registerIdempotentReceiveScript(ctx context.Context,
 // admitIdempotentReceiveScript derives a candidate only after lookup proves no
 // durable allocation exists, then lets the serializable store select a winner.
 func (r *RPCServer) admitIdempotentReceiveScript(ctx context.Context,
-	store *db.OORArtifactPersistenceStore, idempotencyKey, label string) (
+	store *db.OORArtifactPersistenceStore,
+	req *waverpc.NewReceiveScriptRequest, label string) (
 	*db.OwnedReceiveScriptRecord, error) {
 
-	if r.server.indexer == nil {
+	if !req.DeferRegistration && r.server.indexer == nil {
 		return nil, status.Errorf(codes.Internal, "indexer client "+
 			"not initialized")
 	}
 
-	terms, err := r.server.fetchOperatorTerms(ctx)
-	if err != nil {
-		return nil, operatorTermsError(
-			"unable to fetch operator terms", err,
+	terms := r.server.loadOperatorTerms()
+	if !req.DeferRegistration {
+		var err error
+		terms, err = r.server.fetchOperatorTerms(ctx)
+		if err != nil {
+			return nil, operatorTermsError(
+				"unable to fetch operator terms", err,
+			)
+		}
+	}
+	if terms == nil || terms.PubKey == nil {
+		return nil, status.Error(
+			codes.Unavailable,
+			"operator terms have not been initialized",
 		)
 	}
 
@@ -349,12 +381,13 @@ func (r *RPCServer) admitIdempotentReceiveScript(ctx context.Context,
 		Source:            db.OwnedReceiveScriptSourceWallet,
 		CreatedAt:         now,
 		LastUsedAt:        fn.None[time.Time](),
-		IdempotencyKey:    idempotencyKey,
+		IdempotencyKey:    req.IdempotencyKey,
 		RegistrationLabel: label,
 		RegistrationExpiresAt: now.Add(
 			defaultOORRegistrationTTL,
 		),
 		RegistrationRPCKey: registrationRPCKey,
+		SingleUse:          req.SingleUse,
 	}
 
 	rec, _, err := store.AdmitIdempotentOwnedReceiveScript(
@@ -363,7 +396,8 @@ func (r *RPCServer) admitIdempotentReceiveScript(ctx context.Context,
 	if errors.Is(err, db.ErrOwnedReceiveScriptReplayMismatch) {
 		return nil, status.Error(
 			codes.InvalidArgument, "idempotency_key was "+
-				"already used with a different label",
+				"already used with different registration "+
+				"settings",
 		)
 	}
 	if err != nil {
@@ -390,6 +424,7 @@ func newReceiveScriptResponse(
 		ExpiresAtUnixS: uint64(
 			rec.RegistrationExpiresAt.Unix(),
 		),
+		RegistrationDeferred: rec.RegistrationCompletedAt.IsNone(),
 	}
 }
 

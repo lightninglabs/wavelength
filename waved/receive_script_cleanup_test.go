@@ -14,9 +14,12 @@ import (
 	btclog "github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
+	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"
+	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/clock"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
@@ -83,9 +86,11 @@ func (c *testUnregisterRPCClient) AwaitRPC(_ context.Context, _ string,
 // stubExpiredSwapProvider returns a fixed list of expired unfunded claim
 // scripts and captures the cutoff passed by the janitor.
 type stubExpiredSwapProvider struct {
-	scripts    [][]byte
-	err        error
-	lastCutoff time.Time
+	scripts        [][]byte
+	completedClaim [][]byte
+	completedPay   [][]byte
+	err            error
+	lastCutoff     time.Time
 }
 
 // ListExpiredUnfundedReceiveScripts returns the configured scripts.
@@ -100,11 +105,25 @@ func (s *stubExpiredSwapProvider) ListExpiredUnfundedReceiveScripts(
 	return s.scripts, nil
 }
 
+// ListCompletedReceiveClaimScripts returns the configured claim destinations.
+func (s *stubExpiredSwapProvider) ListCompletedReceiveClaimScripts(
+	context.Context) ([][]byte, error) {
+
+	return s.completedClaim, nil
+}
+
+// ListCompletedPayRefundScripts returns the configured refund destinations.
+func (s *stubExpiredSwapProvider) ListCompletedPayRefundScripts(
+	context.Context) ([][]byte, error) {
+
+	return s.completedPay, nil
+}
+
 // newTestCleanupStores constructs SQLite-backed OOR artifact and VTXO stores
 // sharing one test database and deterministic clock.
 func newTestCleanupStores(t *testing.T, now time.Time) (
 	*db.OORArtifactPersistenceStore, *db.VTXOPersistenceStore,
-	*clock.TestClock) {
+	*sqlc.Queries) {
 
 	t.Helper()
 
@@ -127,7 +146,7 @@ func newTestCleanupStores(t *testing.T, now time.Time) (
 	)
 
 	return db.NewOORArtifactPersistenceStore(artifactDB, clk),
-		db.NewVTXOPersistenceStore(vtxoDB, clk), clk
+		db.NewVTXOPersistenceStore(vtxoDB, clk), testDB.Queries
 }
 
 // TestUnregisterOwnedOORReceiveScript covers happy-path unregistration,
@@ -180,10 +199,10 @@ func TestUnregisterOwnedOORReceiveScript(t *testing.T) {
 
 	recOK := makeRecord(1, defaultOORChangeScriptLabel, now.Add(time.Hour))
 	recNotFound := makeRecord(
-		2, swapReceiveClaimScriptLabel, now.Add(time.Hour),
+		2, "swap-receive-claim", now.Add(time.Hour),
 	)
 	recTransient := makeRecord(
-		3, swapPayRefundScriptLabel, now.Add(time.Hour),
+		3, "swap-pay-refund", now.Add(time.Hour),
 	)
 	recExpired := makeRecord(
 		4, defaultOORChangeScriptLabel,
@@ -287,8 +306,8 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 		}
 	}
 
-	register := func(idx byte, label string) (keychain.KeyDescriptor,
-		[]byte) {
+	register := func(idx byte, label string, singleUse bool) (
+		keychain.KeyDescriptor, []byte) {
 
 		key := testKeyDescriptor(t, idx)
 		script, err := BuildPubKeyVTXOReceiveScript(
@@ -307,18 +326,23 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 			RegistrationLabel:       label,
 			RegistrationExpiresAt:   now.Add(24 * time.Hour),
 			RegistrationCompletedAt: fn.Some(now),
+			SingleUse:               singleUse,
 		}
 		require.NoError(t, store.UpsertOwnedReceiveScript(ctx, rec))
 
 		return key, script
 	}
 
-	changeKey, changeScript := register(10, defaultOORChangeScriptLabel)
-	claimKey, claimScript := register(11, swapReceiveClaimScriptLabel)
-	userKey, userScript := register(12, defaultOORReceiveScriptLabel)
-	customKey, customScript := register(13, "merchant-static-address")
+	changeKey, changeScript := register(
+		10, defaultOORChangeScriptLabel, true,
+	)
+	claimKey, claimScript := register(11, "swap-receive-claim", true)
+	userKey, userScript := register(12, defaultOORReceiveScriptLabel, false)
+	customKey, customScript := register(
+		13, defaultOORChangeScriptLabel, false,
+	)
 	assetChangeKey, assetChangeBase := register(
-		14, defaultOORChangeScriptLabel,
+		14, defaultOORChangeScriptLabel, true,
 	)
 
 	// Build a Taproot Asset composed pkScript for the asset change output.
@@ -414,7 +438,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 
 	ctx := t.Context()
 	now := time.Unix(1_700_000_000, 0).UTC()
-	store, vtxoStore, _ := newTestCleanupStores(t, now)
+	store, vtxoStore, queries := newTestCleanupStores(t, now)
 
 	operatorPriv, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
@@ -428,8 +452,8 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 		}
 	}
 
-	register := func(idx byte, label string) (keychain.KeyDescriptor,
-		[]byte) {
+	register := func(idx byte, label string, singleUse bool) (
+		keychain.KeyDescriptor, []byte) {
 
 		key := testKeyDescriptor(t, idx)
 		script, err := BuildPubKeyVTXOReceiveScript(
@@ -439,42 +463,51 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 
 		walletSource := db.OwnedReceiveScriptSourceWallet
 		rec := db.OwnedReceiveScriptRecord{
-			PkScript:                script,
-			ClientKey:               key,
-			OperatorPubKey:          operatorPriv.PubKey(),
-			ExitDelay:               144,
-			Source:                  walletSource,
-			CreatedAt:               now,
-			RegistrationLabel:       label,
-			RegistrationExpiresAt:   now.Add(24 * time.Hour),
-			RegistrationCompletedAt: fn.Some(now),
+			PkScript:          script,
+			ClientKey:         key,
+			OperatorPubKey:    operatorPriv.PubKey(),
+			ExitDelay:         144,
+			Source:            walletSource,
+			CreatedAt:         now,
+			RegistrationLabel: label,
+			SingleUse:         singleUse,
+		}
+		if label != "" {
+			rec.RegistrationExpiresAt = now.Add(24 * time.Hour)
+			rec.RegistrationCompletedAt = fn.Some(now)
 		}
 		require.NoError(t, store.UpsertOwnedReceiveScript(ctx, rec))
 
 		return key, script
 	}
 
-	changeKey, changeScript := register(20, defaultOORChangeScriptLabel)
-	failingClaimKey, failingClaimScript := register(
-		21, swapReceiveClaimScriptLabel,
+	changeKey, changeScript := register(
+		20, defaultOORChangeScriptLabel, true,
 	)
-	userKey, userScript := register(22, defaultOORReceiveScriptLabel)
-	// Legacy v0.2.1 swap claim script registered with the default "oor
-	// receive" label (or no label) before lazy allocation existed.
-	_, legacyExpiredScript := register(23, defaultOORReceiveScriptLabel)
+	failingClaimKey, failingClaimScript := register(
+		21, "swap-receive-claim", true,
+	)
+	// Legacy scripts had no local registration metadata. A caller-owned
+	// recipient paid by the same transaction must stay registered.
+	userKey, userScript := register(22, "", false)
+	_, legacyExpiredScript := register(23, "", false)
 	// Still-open single-use swap claim script without a materialized VTXO.
-	_, openClaimScript := register(24, swapReceiveClaimScriptLabel)
+	_, openClaimScript := register(24, "swap-receive-claim", true)
+	legacyClaimKey, legacyClaimScript := register(25, "", false)
+	_, legacyRefundScript := register(26, "", false)
+	legacyChangeKey, legacyChange := register(27, "", false)
+	_, pendingClaim := register(28, "", false)
 
-	insertVTXO := func(hashByte byte, key keychain.KeyDescriptor,
-		script []byte) {
+	insertVTXO := func(hash chainhash.Hash, index uint32,
+		key keychain.KeyDescriptor, script []byte) {
 
 		require.NoError(
 			t,
 			vtxoStore.SaveVTXO(
 				ctx, &vtxo.Descriptor{
 					Outpoint: wire.OutPoint{
-						Hash:  chainhash.Hash{hashByte},
-						Index: 0,
+						Hash:  hash,
+						Index: index,
 					},
 					RoundID:        "round-1",
 					Amount:         5_000,
@@ -488,9 +521,44 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 		)
 	}
 
-	insertVTXO(1, changeKey, changeScript)
-	insertVTXO(2, failingClaimKey, failingClaimScript)
-	insertVTXO(3, userKey, userScript)
+	insertVTXO(chainhash.Hash{1}, 0, changeKey, changeScript)
+	insertVTXO(chainhash.Hash{2}, 0, failingClaimKey, failingClaimScript)
+	insertVTXO(chainhash.Hash{3}, 0, legacyClaimKey, legacyClaimScript)
+
+	requested := []oortx.RecipientOutput{
+		{
+			PkScript: userScript,
+			Value:    5_000,
+		},
+	}
+	outputs := append(
+		append(
+			[]oortx.RecipientOutput(nil), requested...,
+		),
+		oortx.RecipientOutput{
+			PkScript: legacyChange,
+			Value:    5_000,
+		},
+	)
+	proof, err := oor.NewOutgoingReplayData(outputs, requested)
+	require.NoError(t, err)
+	recipients, err := oor.OutgoingReplayRecipients(proof)
+	require.NoError(t, err)
+	session := chainhash.Hash{4}
+	require.NoError(
+		t,
+		queries.InsertOORDispatchAttempt(
+			ctx, sqlc.InsertOORDispatchAttemptParams{
+				IdempotencyKey: "legacy-change-test",
+				SessionID:      session[:],
+				RequestData:    proof,
+				CreatedAt:      now.Unix(),
+			},
+		),
+	)
+	userIndex := recipients[0].OutputIndex
+	insertVTXO(session, userIndex, userKey, userScript)
+	insertVTXO(session, 1-userIndex, legacyChangeKey, legacyChange)
 
 	rpcClient := &testUnregisterRPCClient{
 		errByScript: map[string]error{
@@ -505,6 +573,13 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	)
 
 	expiredProvider := &stubExpiredSwapProvider{
+		completedClaim: [][]byte{
+			legacyClaimScript,
+			pendingClaim,
+		},
+		completedPay: [][]byte{
+			legacyRefundScript,
+		},
 		scripts: [][]byte{
 			legacyExpiredScript,
 			// Unknown script not in owned_receive_scripts is safely
@@ -517,14 +592,13 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 		},
 	}
 
-	// First sweep unregisters the materialized change script and the legacy
-	// expired swap script, while continuing past failingClaimScript's
-	// error.
+	// The first sweep frees quota from terminal swaps and materialized
+	// change, while continuing past a transient indexer error.
 	removed := sweepReceiveScriptRegistrations(
 		ctx, idx, store, signerFactory, expiredProvider, now,
 		expiredReceiveSwapUnregisterGrace, btclog.Disabled,
 	)
-	require.Equal(t, 2, removed)
+	require.Equal(t, 5, removed)
 	require.Equal(
 		t, now.Add(-expiredReceiveSwapUnregisterGrace),
 		expiredProvider.lastCutoff,
@@ -532,6 +606,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	require.ElementsMatch(
 		t, [][]byte{
 			changeScript, failingClaimScript, legacyExpiredScript,
+			legacyClaimScript, legacyRefundScript, legacyChange,
 		},
 		rpcClient.unregisteredScripts,
 	)

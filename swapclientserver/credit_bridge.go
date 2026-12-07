@@ -368,7 +368,18 @@ func (b *creditDaemonBridge) SendOOR(ctx context.Context,
 func (b *creditDaemonBridge) AllocateReceiveScript(ctx context.Context,
 	label string) ([]byte, []byte, error) {
 
-	info, err := b.daemon.AllocateReceiveScript(ctx, label)
+	var (
+		info *swaps.ReceiveInfo
+		err  error
+	)
+	if allocator, ok := b.daemon.(swaps.SingleUseReceiveScriptAllocator); ok {
+		info, err = allocator.AllocateSingleUseReceiveScript(
+			ctx, label, "", false,
+		)
+	} else {
+		info, err = b.daemon.AllocateReceiveScript(ctx, label)
+	}
+
 	if err != nil {
 		return nil, nil, err
 	}

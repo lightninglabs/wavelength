@@ -469,6 +469,31 @@ func (s *paySession) ensurePayRefundRecoveryArmed(ctx context.Context) error {
 	})
 }
 
+// receiveClaimRecoveryDestination saves the wallet key before arming recovery.
+// The indexer only needs to know about it when we attempt a cooperative claim.
+func (s *ReceiveSession) receiveClaimRecoveryDestination(ctx context.Context) (
+	[]byte, error) {
+
+	if len(s.claimReceiveScript) != 0 {
+		return s.claimReceiveScript, nil
+	}
+
+	info, err := s.allocateClaimReceiveInfo(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+
+	// Older daemons may already have registered the script. Save it now
+	// so they are not asked to allocate it again.
+	if !info.RegistrationDeferred {
+		if err := s.persistClaimReceiveInfo(ctx, info); err != nil {
+			return nil, err
+		}
+	}
+
+	return info.PkScript, nil
+}
+
 // ensureReceiveClaimRecoveryArmed stores a dormant claim recovery row for the
 // funded receive-side vHTLC. The raw preimage remains in the receive swap row;
 // the daemon recovery row receives only the hash and resolves the preimage
@@ -482,11 +507,9 @@ func (s *ReceiveSession) ensureReceiveClaimRecoveryArmed(
 	if s.vhtlcOutpoint == "" || s.vhtlcAmount <= 0 {
 		return fmt.Errorf("funded receive vHTLC is required")
 	}
-	if err := s.ensureClaimReceiveInfo(ctx); err != nil {
+	destination, err := s.receiveClaimRecoveryDestination(ctx)
+	if err != nil {
 		return err
-	}
-	if len(s.claimReceiveScript) == 0 {
-		return fmt.Errorf("claim destination script is required")
 	}
 
 	sender, err := pubKeyBytesForRecovery(s.swapServerPubKey, "sender")
@@ -527,7 +550,7 @@ func (s *ReceiveSession) ensureReceiveClaimRecoveryArmed(
 		UnilateralRefundWithoutReceiverDelay: int32(
 			s.vhtlcConfig.UnilateralRefundWithoutReceiverDelay,
 		),
-		DestinationScript: s.claimReceiveScript,
+		DestinationScript: destination,
 		MaxFeeRateSatKW:   s.client.recoveryPolicy.MaxFeeRateSatPerKW,
 	})
 

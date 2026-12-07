@@ -2506,6 +2506,8 @@ type testDaemonConn struct {
 	receiveAuthErr        error
 	receiveAllocErr       error
 	receiveAllocCalls     int
+	deferReceiveScript    bool
+	receiveDeferredCalls  int
 	lastReceiveAllocLabel string
 	lastReceiveAllocKey   string
 	sendSessionID         string
@@ -3167,6 +3169,25 @@ func (d *testDaemonConn) AllocateReceiveScriptWithKey(_ context.Context, label,
 		PkScript:    append([]byte(nil), d.receiveInfo.PkScript...),
 		PubKeyXOnly: append([]byte(nil), d.receiveInfo.PubKeyXOnly...),
 	}, nil
+}
+
+// AllocateSingleUseReceiveScript can model local-only setup and a separate
+// indexer registration attempt while the wallet retains the same key.
+func (d *testDaemonConn) AllocateSingleUseReceiveScript(ctx context.Context,
+	label, idempotencyKey string, deferRegistration bool) (*ReceiveInfo,
+	error) {
+
+	if !d.deferReceiveScript || !deferRegistration {
+		return d.AllocateReceiveScriptWithKey(
+			ctx, label, idempotencyKey,
+		)
+	}
+
+	d.receiveDeferredCalls++
+	info := *d.receiveInfo
+	info.RegistrationDeferred = true
+
+	return &info, nil
 }
 
 // TestReceiveSessionWaitClaimsVHTLC asserts the SDK owns the route-hint,
@@ -5687,10 +5708,11 @@ func TestReceiveSessionClaimAllocatesReceiveScriptIdempotently(t *testing.T) {
 		},
 	}
 	daemonConn := &testDaemonConn{
-		oorSession:    completedClaimOOR(),
-		identityKey:   clientPriv.PubKey(),
-		operatorKey:   operatorPriv.PubKey(),
-		sendSessionID: "claim-session-lazy",
+		oorSession:         completedClaimOOR(),
+		identityKey:        clientPriv.PubKey(),
+		operatorKey:        operatorPriv.PubKey(),
+		sendSessionID:      "claim-session-lazy",
+		deferReceiveScript: true,
 		vhtlc: &VTXOInfo{
 			Outpoint:  "lazy-vhtlc:0",
 			AmountSat: 42_000,
@@ -5716,11 +5738,33 @@ func TestReceiveSessionClaimAllocatesReceiveScriptIdempotently(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+	require.Equal(t, 0, daemonConn.receiveDeferredCalls)
 
+	// A full indexer quota leaves the funded swap with a durable recovery
+	// job and a locally owned destination. Retrying can activate that
+	// destination after the operator has room.
+	daemonConn.receiveAllocErr = errors.New("registration quota exhausted")
+	_, _, err = session.WaitForFunding(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, daemonConn.receiveDeferredCalls)
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.armRecoveryCalls)
+	require.Equal(
+		t, daemonConn.receiveInfo.PkScript,
+		daemonConn.lastArmRecovery.GetDestinationScript(),
+	)
+	require.Empty(t, session.claimReceiveScript)
+
+	_, err = session.Wait(t.Context())
+	require.ErrorContains(t, err, "registration quota exhausted")
+	require.NotEmpty(t, session.claimRecoveryID)
+	require.Equal(t, 0, daemonConn.sendCustomCalls)
+	daemonConn.receiveAllocErr = nil
 	res, err := session.Wait(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "lazy-vhtlc:0", res.VTXOOutpoint)
-	require.Equal(t, 1, daemonConn.receiveAllocCalls)
+	require.Equal(t, 2, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.armRecoveryCalls)
 	require.Equal(
 		t, swapReceiveClaimScriptLabel,
 		daemonConn.lastReceiveAllocLabel,

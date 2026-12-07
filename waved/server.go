@@ -323,11 +323,10 @@ type Server struct {
 	// actorProbes are published by closing daemonReady after actor startup.
 	actorProbes []actorProbe
 
-	// expiredSwapScriptsMu guards expiredSwapScripts, which is populated
-	// when the optional swap runtime registers its store for legacy
-	// expired receive-script cleanup.
-	expiredSwapScriptsMu sync.Mutex
-	expiredSwapScripts   ExpiredReceiveSwapScriptProvider
+	// retiredSwapScriptsMu guards retiredSwapScripts, which the optional
+	// swap runtime provides for retired payout cleanup.
+	retiredSwapScriptsMu sync.Mutex
+	retiredSwapScripts   RetiredSwapScriptProvider
 
 	// receiveScriptJanitorOnce ensures the daemon-owned receive-script
 	// cleanup janitor starts at most once per server lifetime.

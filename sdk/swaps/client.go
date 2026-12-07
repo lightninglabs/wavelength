@@ -904,11 +904,25 @@ type IdempotentReceiveScriptAllocator interface {
 		idempotencyKey string) (*ReceiveInfo, error)
 }
 
-// allocateReceiveScript allocates a wallet-owned receive script using the
-// idempotent RPC path when the daemon connection supports it, falling back to
-// plain AllocateReceiveScript otherwise.
-func allocateReceiveScript(ctx context.Context, daemon DaemonConn, label,
-	idempotencyKey string) (*ReceiveInfo, error) {
+// SingleUseReceiveScriptAllocator is an optional DaemonConn capability for
+// disposable destinations, including local-only setup before recovery is armed.
+type SingleUseReceiveScriptAllocator interface {
+	AllocateSingleUseReceiveScript(ctx context.Context, label,
+		idempotencyKey string,
+		deferRegistration bool) (*ReceiveInfo, error)
+}
+
+// allocateSingleUseReceiveScript prefers explicit cleanup and deferral support.
+// Older daemon adapters still provide an already registered destination.
+func allocateSingleUseReceiveScript(ctx context.Context, daemon DaemonConn,
+	label, idempotencyKey string,
+	deferRegistration bool) (*ReceiveInfo, error) {
+
+	if allocator, ok := daemon.(SingleUseReceiveScriptAllocator); ok {
+		return allocator.AllocateSingleUseReceiveScript(
+			ctx, label, idempotencyKey, deferRegistration,
+		)
+	}
 
 	if idempotencyKey != "" {
 		allocator, ok := daemon.(IdempotentReceiveScriptAllocator)

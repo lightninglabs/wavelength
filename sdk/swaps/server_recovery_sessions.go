@@ -66,22 +66,6 @@ func (c *SwapClient) restoreFundedSwapSession(ctx context.Context,
 		}
 	}
 
-	// The cooperative output needs the owner key as well as its script.
-	// Existing daemon jobs retain their own on-chain destination;
-	// allocating a cooperative destination must not re-arm or mutate that
-	// obligation.
-	destination, err := allocateReceiveScript(
-		ctx, c.daemon, "swap-restore",
-		fmt.Sprintf("swap-restore:%x", hash[:]),
-	)
-	if err != nil {
-		return fmt.Errorf("allocate recovered swap destination: %w",
-			err)
-	}
-	if destination == nil || len(destination.PkScript) == 0 ||
-		len(destination.PubKeyXOnly) != 32 {
-		return fmt.Errorf("recovered swap destination is incomplete")
-	}
 	var recoveryID string
 	if existing != nil {
 		recoveryID = existing.GetRecoveryId()
@@ -109,6 +93,20 @@ func (c *SwapClient) restoreFundedSwapSession(ctx context.Context,
 	}
 	created := c.currentTime()
 	if direction == recoveryDirectionPay {
+		destination, err := allocateSingleUseReceiveScript(
+			ctx, c.daemon, "swap-restore",
+			fmt.Sprintf("swap-restore:%x", hash[:]), false,
+		)
+		if err != nil {
+			return fmt.Errorf("allocate recovered swap "+
+				"destination: %w", err)
+		}
+		if destination == nil || len(destination.PkScript) == 0 ||
+			len(destination.PubKeyXOnly) != 32 {
+			return fmt.Errorf("recovered swap destination is " +
+				"incomplete")
+		}
+
 		config.SwapServerPubkey = row.GetReceiverPubkey()
 		session := &paySession{
 			client: c, state: PayStateRefundInitiated,
@@ -156,8 +154,6 @@ func (c *SwapClient) restoreFundedSwapSession(ctx context.Context,
 		vhtlcPolicy:    policy, vhtlcPolicyTemplate: template,
 		vhtlcPkScript: pkScript, vhtlcOutpoint: live.Outpoint,
 		vhtlcAmount:        live.AmountSat,
-		claimReceivePubKey: destination.PubKeyXOnly,
-		claimReceiveScript: destination.PkScript,
 		claimRecoveryID:    recoveryID,
 		forfeitBindingGate: newReceiveForfeitBindingGate(),
 	}

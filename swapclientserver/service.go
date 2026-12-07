@@ -284,6 +284,21 @@ func (d *liveOperatorDaemonConn) AllocateReceiveScriptWithKey(
 	return d.AllocateReceiveScript(ctx, label)
 }
 
+// AllocateSingleUseReceiveScript preserves the wallet daemon's cleanup and
+// local-only allocation capability through this adapter.
+func (d *liveOperatorDaemonConn) AllocateSingleUseReceiveScript(
+	ctx context.Context, label, idempotencyKey string,
+	deferRegistration bool) (*swaps.ReceiveInfo, error) {
+
+	if allocator, ok := d.DaemonConn.(swaps.SingleUseReceiveScriptAllocator); ok {
+		return allocator.AllocateSingleUseReceiveScript(
+			ctx, label, idempotencyKey, deferRegistration,
+		)
+	}
+
+	return d.AllocateReceiveScriptWithKey(ctx, label, idempotencyKey)
+}
+
 // daemonWithLiveOperatorKey wraps daemon so swap policy construction does not
 // consume a stale operator key from GetInfo's cached server-info snapshot.
 func daemonWithLiveOperatorKey(daemon swaps.DaemonConn,
@@ -616,7 +631,7 @@ func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
 		return nil, nil, fmt.Errorf("register recovery preimage "+
 			"resolver: %w", err)
 	}
-	if err := rpcServer.RegisterExpiredReceiveSwapScriptProvider(
+	if err := rpcServer.RegisterRetiredSwapScriptProvider(
 		store,
 	); err != nil {
 

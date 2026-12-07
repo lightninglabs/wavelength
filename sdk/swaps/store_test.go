@@ -448,4 +448,57 @@ func TestStoreListExpiredUnfundedReceiveScripts(t *testing.T) {
 	require.ElementsMatch(
 		t, [][]byte{expiredLegacyScript, failedLegacyScript}, scripts,
 	)
+
+	scripts, err = store.ListCompletedReceiveClaimScripts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{completedScript}, scripts)
+}
+
+// TestStoreListCompletedPayRefundScripts covers cleanup after a server claim.
+func TestStoreListCompletedPayRefundScripts(t *testing.T) {
+	t.Parallel()
+
+	store := newTestSwapStore(t)
+	pub, err := btcec.ParsePubKey(testPubKeyBytes(1))
+	require.NoError(t, err)
+	client := &SwapClient{store: store}
+	preimage := lntypes.Preimage{1}
+	claimedScript := []byte{0x51, 0x20, 0x01}
+	for i, state := range []PayState{
+		PayStateCompleted, PayStateWaitingForClaim, PayStateRefunded,
+		PayStateCompleted, PayStateCompleted,
+	} {
+		session := &paySession{
+			client: client,
+			state:  state,
+			cfg: &InSwapConfig{
+				PaymentHash: lntypes.Hash{
+					byte(i + 1),
+				},
+			},
+			clientPubKey:   pub,
+			operatorPubKey: pub,
+			serverPubKey:   pub,
+			vhtlcOutpoint:  "funding:0",
+			refundReceiveScript: []byte{
+				0x51,
+				0x20,
+				byte(i + 1),
+			},
+			preimage: &preimage,
+		}
+		switch i {
+		case 3:
+			session.preimage = nil
+
+		case 4:
+			session.vhtlcOutpoint = ""
+		}
+
+		require.NoError(t, session.persist(t.Context()))
+	}
+
+	scripts, err := store.ListCompletedPayRefundScripts(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{claimedScript}, scripts)
 }
