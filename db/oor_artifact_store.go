@@ -208,10 +208,24 @@ type OORArtifactStore interface {
 	MarkOwnedReceiveScriptRegistered(ctx context.Context,
 		arg sqlc.MarkOwnedReceiveScriptRegisteredParams) (int64, error)
 
+	// MarkOwnedReceiveScriptUnregistered records that one script's remote
+	// indexer registration has been removed or expired.
+	MarkOwnedReceiveScriptUnregistered(ctx context.Context,
+		arg sqlc.MarkOwnedReceiveScriptUnregisteredParams) (
+		int64,
+		error,
+	)
+
 	ListOwnedReceiveScripts(ctx context.Context) (
 		[]sqlc.OwnedReceiveScript,
 		error,
 	)
+
+	// ListMaterializedOwnedReceiveScriptsPendingUnregister returns
+	// labeled owned receive scripts that have already materialized a VTXO
+	// and have not yet been marked unregistered.
+	ListMaterializedOwnedReceiveScriptsPendingUnregister(
+		ctx context.Context) ([]sqlc.OwnedReceiveScript, error)
 }
 
 // BatchedOORArtifactStore combines OOR artifact queries with batched
@@ -319,6 +333,10 @@ type OwnedReceiveScriptRecord struct {
 	// RegistrationCompletedAt is set after the indexer acknowledges the
 	// registration. An absent value means retry must resume registration.
 	RegistrationCompletedAt fn.Option[time.Time]
+
+	// UnregisteredAt is set once the script's indexer registration has
+	// been removed (or proven expired) so cleanup sweeps skip it.
+	UnregisteredAt fn.Option[time.Time]
 }
 
 // OORArtifactPersistenceStore persists OOR artifacts and query surfaces needed
@@ -949,20 +967,43 @@ func (s *OORArtifactPersistenceStore) UpsertOwnedReceiveScript(
 			return fmt.Errorf("register client key: %w", err)
 		}
 
-		return q.UpsertOwnedReceiveScript(ctx,
-			sqlc.UpsertOwnedReceiveScriptParams{
-				PkScript: rec.PkScript,
-				ClientKeyID: sql.NullInt64{
-					Int64: clientKeyID,
-					Valid: true,
-				},
-				OperatorPubkey: operatorPubkey,
-				ExitDelay:      rec.ExitDelay,
-				Source:         sourceCode,
-				CreatedAt:      createdAtUnix,
-				LastUsedAt:     lastUsedAt,
-			},
+		var registrationLabel sql.NullString
+		if rec.RegistrationLabel != "" {
+			registrationLabel = sql.NullString{
+				String: rec.RegistrationLabel,
+				Valid:  true,
+			}
+		}
+
+		var registrationExpiresAt sql.NullInt64
+		if !rec.RegistrationExpiresAt.IsZero() {
+			registrationExpiresAt = sql.NullInt64{
+				Int64: rec.RegistrationExpiresAt.Unix(),
+				Valid: true,
+			}
+		}
+
+		regCompletedAt := nullUnixFromOptionTime(
+			rec.RegistrationCompletedAt,
 		)
+
+		params := sqlc.UpsertOwnedReceiveScriptParams{
+			PkScript: rec.PkScript,
+			ClientKeyID: sql.NullInt64{
+				Int64: clientKeyID,
+				Valid: true,
+			},
+			OperatorPubkey:          operatorPubkey,
+			ExitDelay:               rec.ExitDelay,
+			Source:                  sourceCode,
+			CreatedAt:               createdAtUnix,
+			LastUsedAt:              lastUsedAt,
+			RegistrationLabel:       registrationLabel,
+			RegistrationExpiresAt:   registrationExpiresAt,
+			RegistrationCompletedAt: regCompletedAt,
+		}
+
+		return q.UpsertOwnedReceiveScript(ctx, params)
 	})
 }
 
@@ -1342,6 +1383,36 @@ func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptRegistered(
 	})
 }
 
+// MarkOwnedReceiveScriptUnregistered records that pkScript's remote indexer
+// registration has been removed or expired. Repeated calls are idempotent.
+func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptUnregistered(
+	ctx context.Context, pkScript []byte) error {
+
+	if s == nil || s.db == nil {
+		return fmt.Errorf("store must be provided")
+	}
+
+	if len(pkScript) == 0 {
+		return fmt.Errorf("pk script must be provided")
+	}
+
+	writeTx := WriteTxOption()
+
+	return s.db.ExecTx(ctx, writeTx, func(q OORArtifactStore) error {
+		_, err := q.MarkOwnedReceiveScriptUnregistered(
+			ctx, sqlc.MarkOwnedReceiveScriptUnregisteredParams{
+				PkScript: pkScript,
+				UnregisteredAt: sql.NullInt64{
+					Int64: s.clock.Now().Unix(),
+					Valid: true,
+				},
+			},
+		)
+
+		return err
+	})
+}
+
 // LookupOwnedReceiveScript loads one owned receive script metadata row by
 // pkScript.
 //
@@ -1415,6 +1486,9 @@ func ownedReceiveScriptRowToRecord(ctx context.Context, q OORArtifactStore,
 		RegistrationRPCKey:    row.RegistrationRpcKey.String,
 		RegistrationCompletedAt: optionTimeFromNullUnix(
 			row.RegistrationCompletedAt,
+		),
+		UnregisteredAt: optionTimeFromNullUnix(
+			row.UnregisteredAt,
 		),
 	}, nil
 }
@@ -1518,6 +1592,50 @@ func (s *OORArtifactPersistenceStore) ListOwnedReceiveScripts(
 
 	err := s.db.ExecTx(ctx, readTx, func(q OORArtifactStore) error {
 		rows, err := q.ListOwnedReceiveScripts(ctx)
+		if err != nil {
+			return err
+		}
+
+		records = make([]OwnedReceiveScriptRecord, 0, len(rows))
+		for i := range rows {
+			rec, err := ownedReceiveScriptRowToRecord(
+				ctx, q, rows[i],
+			)
+			if err != nil {
+				return err
+			}
+
+			records = append(records, *rec)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return records, nil
+}
+
+// ListMaterializedPendingUnregister returns labeled owned receive scripts that
+// already have a materialized VTXO row and have not yet been marked
+// unregistered.
+func (s *OORArtifactPersistenceStore) ListMaterializedPendingUnregister(
+	ctx context.Context) ([]OwnedReceiveScriptRecord, error) {
+
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("store must be provided")
+	}
+
+	readTx := ReadTxOption()
+
+	var records []OwnedReceiveScriptRecord
+
+	err := s.db.ExecTx(ctx, readTx, func(q OORArtifactStore) error {
+		rows, err := q.
+			ListMaterializedOwnedReceiveScriptsPendingUnregister(
+				ctx,
+			)
 		if err != nil {
 			return err
 		}
