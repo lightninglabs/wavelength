@@ -820,8 +820,12 @@ CREATE INDEX idx_vhtlc_recovery_jobs_unroll_target
 CREATE INDEX idx_vtxo_ancestry_paths_vtxo
     ON vtxo_ancestry_paths(vtxo_outpoint_hash, vtxo_outpoint_index);
 
+CREATE INDEX idx_vtxos_client_key_id ON vtxos(client_key_id);
+
 CREATE INDEX idx_vtxos_creation_time
     ON vtxos(creation_time DESC);
+
+CREATE INDEX idx_vtxos_pk_script ON vtxos(pk_script);
 
 CREATE INDEX idx_vtxos_round_id
     ON vtxos(round_id);

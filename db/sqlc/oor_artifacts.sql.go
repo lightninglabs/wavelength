@@ -750,18 +750,30 @@ func (q *Queries) MarkOwnedReceiveScriptRegistered(ctx context.Context, arg Mark
 
 const MarkOwnedReceiveScriptUnregistered = `-- name: MarkOwnedReceiveScriptUnregistered :execrows
 UPDATE owned_receive_scripts
-SET unregistered_at = $2
-WHERE pk_script = $1
+SET unregistered_at = $1
+WHERE pk_script = $2
   AND unregistered_at IS NULL
+  AND registration_rpc_key IS NOT DISTINCT FROM $3
+  AND registration_expires_at IS NOT DISTINCT FROM $4
+  AND registration_completed_at IS NOT DISTINCT FROM $5
 `
 
 type MarkOwnedReceiveScriptUnregisteredParams struct {
-	PkScript       []byte
-	UnregisteredAt sql.NullInt64
+	UnregisteredAt      sql.NullInt64
+	PkScript            []byte
+	ExpectedRpcKey      sql.NullString
+	ExpectedExpiresAt   sql.NullInt64
+	ExpectedCompletedAt sql.NullInt64
 }
 
 func (q *Queries) MarkOwnedReceiveScriptUnregistered(ctx context.Context, arg MarkOwnedReceiveScriptUnregisteredParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, MarkOwnedReceiveScriptUnregistered, arg.PkScript, arg.UnregisteredAt)
+	result, err := q.db.ExecContext(ctx, MarkOwnedReceiveScriptUnregistered,
+		arg.UnregisteredAt,
+		arg.PkScript,
+		arg.ExpectedRpcKey,
+		arg.ExpectedExpiresAt,
+		arg.ExpectedCompletedAt,
+	)
 	if err != nil {
 		return 0, err
 	}
