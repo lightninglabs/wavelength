@@ -613,7 +613,7 @@ func (b *behavior) startSweep(ctx context.Context,
 	// claim takes the sweep's place and is submitted below like one.
 	asset := b.isAssetExit()
 	if asset {
-		claimed, err := b.claimAsset(ctx)
+		claimed, err := b.prepareAssetClaim(ctx, ax)
 		if err != nil || !claimed {
 			return err
 		}
@@ -859,6 +859,22 @@ func (b *behavior) startSweep(ctx context.Context,
 	return b.driveEvent(ctx, ax, &SweepBroadcastedEvent{Txid: sweepTxid})
 }
 
+// prepareAssetClaim invokes claimAsset and routes deterministic permanent
+// failures through SweepBuildFailedEvent so the bounded retry budget surfaces
+// them in last_error and terminates the job instead of deferring forever.
+func (b *behavior) prepareAssetClaim(ctx context.Context,
+	ax actor.Exec[unrollTx]) (bool, error) {
+
+	claimed, err := b.claimAsset(ctx)
+	if errors.Is(err, ErrAssetClaimPermanent) {
+		return false, b.driveEvent(ctx, ax, &SweepBuildFailedEvent{
+			Reason: err.Error(),
+		})
+	}
+
+	return claimed, err
+}
+
 // claimAsset sets the asset claimer's claim of a matured asset VTXO as the
 // exit spend, replacing any staged sweep. The claimer returns the same claim
 // on every call, so a restart or route retry submits the same transaction. A
@@ -871,9 +887,31 @@ func (b *behavior) claimAsset(ctx context.Context) (bool, error) {
 
 	target := b.cfg.TargetOutpoint
 	claimTx, err := b.cfg.AssetClaimer.ClaimAssetVTXO(
-		ctx, b.desc, b.proofNodeConfHeightHint(ctx, target.Hash),
+		ctx, AssetClaimRequest{
+			VTXO: b.desc,
+			HeightHint: b.proofNodeConfHeightHint(
+				ctx, target.Hash,
+			),
+			CurrentHeight:  b.currentHeight(),
+			ExitPolicyKind: b.exitPolicyKind(),
+			ExitPolicyRef:  b.exitPolicyRef(),
+		},
 	)
 	if err != nil {
+		if errors.Is(err, ErrAssetClaimPermanent) {
+			return false, err
+		}
+		if errors.Is(err, ErrExitSpendNotMatured) {
+			b.log.DebugS(
+				ctx,
+				"Asset VTXO exit locktime not matured",
+				slog.String("target_outpoint", target.String()),
+				slog.String("err", err.Error()),
+			)
+
+			return false, nil
+		}
+
 		b.log.InfoS(ctx, "Deferring asset VTXO claim",
 			slog.String("target_outpoint", target.String()),
 			slog.String("err", err.Error()),

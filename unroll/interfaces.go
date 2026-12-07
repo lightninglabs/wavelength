@@ -6,10 +6,12 @@ import (
 
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/chainsource"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/recovery"
 	"github.com/lightninglabs/wavelength/txconfirm"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/input"
+	"github.com/lightningnetwork/lnd/keychain"
 )
 
 // ErrExitSpendNotMatured is returned by ExitSpendPolicy.BuildSpendTx when the
@@ -139,17 +141,61 @@ type ExitSpendPolicy interface {
 		req ExitSpendRequest) (*wire.MsgTx, error)
 }
 
+// ErrAssetClaimPermanent marks deterministic asset-claim failures (such as a
+// missing or invalid sealed package, policy mismatch, or missing policy
+// resolver) that should consume the sweep-build retry budget and surface on
+// the job rather than deferring indefinitely at every block.
+var ErrAssetClaimPermanent = errors.New("asset VTXO claim failed permanently")
+
+// AssetExitSpendPolicy is an optional interface implemented by custom
+// ExitSpendPolicy implementations (such as composed vHTLC recovery policies)
+// that support asset-preserving unilateral claims.
+type AssetExitSpendPolicy interface {
+	// ExitSpendPath returns a copy of the compiled spend path (composed
+	// with the Taproot Asset sibling root when targeting an asset output).
+	ExitSpendPath() *arkscript.SpendPath
+
+	// SignerKeyDescriptor returns the local wallet key descriptor used to
+	// sign the exit leaf.
+	SignerKeyDescriptor() keychain.KeyDescriptor
+}
+
+// AssetClaimRequest carries the matured asset VTXO together with the unroll
+// job's exit policy identity and current chain height so the claimer can
+// select either the standard VTXO exit leaf or a custom composed exit leaf
+// (such as a vHTLC unilateral claim or refund) and enforce CLTV locktimes.
+type AssetClaimRequest struct {
+	// VTXO is the materialized asset VTXO descriptor being claimed.
+	VTXO *vtxo.Descriptor
+
+	// HeightHint bounds the block scan for confirming the VTXO's tree path.
+	HeightHint uint32
+
+	// CurrentHeight is the latest persisted chain height observed by the
+	// unroll actor, used for CLTV maturity enforcement on custom exit
+	// policies.
+	CurrentHeight int32
+
+	// ExitPolicyKind identifies the durable exit policy kind (empty or
+	// StandardVTXOTimeoutExitPolicyKind selects the standard VTXO exit).
+	ExitPolicyKind ExitPolicyKind
+
+	// ExitPolicyRef identifies the durable policy instance (for example, a
+	// vHTLC recovery job ID).
+	ExitPolicyRef string
+}
+
 // AssetClaimer claims an asset VTXO whose exit leaf has matured: it spends
 // the leaf through that leaf into the asset wallet, so the asset becomes an
 // ordinary holding. The claim pays no fee and carries a P2A anchor, so
 // txconfirm relays it with a CPFP child. Every call for one VTXO returns the
-// same transaction. heightHint bounds the scan for the confirmations of the
+// same transaction. HeightHint bounds the scan for the confirmations of the
 // VTXO's tree path.
 type AssetClaimer interface {
 	// ClaimAssetVTXO builds or retrieves the stable claim transaction for
 	// the matured exit leaf.
-	ClaimAssetVTXO(ctx context.Context, desc *vtxo.Descriptor,
-		heightHint uint32) (*wire.MsgTx, error)
+	ClaimAssetVTXO(ctx context.Context,
+		req AssetClaimRequest) (*wire.MsgTx, error)
 }
 
 // ExitSpendPolicyResolver reconstructs a policy from the durable identity
