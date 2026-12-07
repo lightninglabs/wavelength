@@ -616,6 +616,15 @@ func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
 		return nil, nil, fmt.Errorf("register recovery preimage "+
 			"resolver: %w", err)
 	}
+	if err := rpcServer.RegisterExpiredReceiveSwapScriptProvider(
+		store,
+	); err != nil {
+
+		_ = store.Close()
+
+		return nil, nil, fmt.Errorf("register expired receive script "+
+			"provider: %w", err)
+	}
 
 	// Resolve through a shallow config copy so the nil-Swap fallback above
 	// participates in the same network+transport lookup without mutating

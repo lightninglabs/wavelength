@@ -323,6 +323,16 @@ type Server struct {
 	// actorProbes are published by closing daemonReady after actor startup.
 	actorProbes []actorProbe
 
+	// expiredSwapScriptsMu guards expiredSwapScripts, which is populated
+	// when the optional swap runtime registers its store for legacy
+	// expired receive-script cleanup.
+	expiredSwapScriptsMu sync.Mutex
+	expiredSwapScripts   ExpiredReceiveSwapScriptProvider
+
+	// receiveScriptJanitorOnce ensures the daemon-owned receive-script
+	// cleanup janitor starts at most once per server lifetime.
+	receiveScriptJanitorOnce sync.Once
+
 	// chainParams identifies the active Bitcoin network. In lnd
 	// mode this is populated from the lnd connection; in lwwallet
 	// mode it is derived from the config's network string.
@@ -1948,6 +1958,8 @@ func (s *Server) finishWalletStartup(ctx context.Context) error {
 		return err
 	}
 	s.markDaemonReady()
+	//nolint:contextcheck // Daemon-owned janitor uses s.runCtx.
+	s.startReceiveScriptJanitor()
 
 	return nil
 }
@@ -5184,7 +5196,10 @@ func (s *Server) initOORActor(ctx context.Context,
 		IncomingVTXOObserver: func(ctx context.Context,
 			descs []*vtxo.Descriptor) error {
 
-			return s.trackIncomingFraudVTXOs(ctx, descs)
+			err := s.trackIncomingFraudVTXOs(ctx, descs)
+			s.unregisterMaterializedSingleUseScripts(ctx, descs)
+
+			return err
 		},
 		Limits:       s.cfg.OORReceiveLimits(),
 		TimeoutActor: oorTimeoutRef,
