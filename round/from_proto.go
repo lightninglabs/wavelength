@@ -643,6 +643,22 @@ func (m *JoinRoundRequest) FromProto(p proto.Message) error {
 			),
 			AssetWitness: cloneAssetWitness(br.AssetWitness),
 		}
+		if len(br.AssetLeaves) > 0 {
+			req.AssetLeaves = make(
+				[]types.BoardingAssetLeaf, len(br.AssetLeaves),
+			)
+			for j, leaf := range br.AssetLeaves {
+				if leaf == nil {
+					continue
+				}
+				req.AssetLeaves[j] = types.BoardingAssetLeaf{
+					Proof: bytes.Clone(leaf.Proof),
+					Witness: cloneAssetWitness(
+						leaf.Witness,
+					),
+				}
+			}
+		}
 
 		if err := req.ValidateAssetFields(); err != nil {
 			return fmt.Errorf("boarding_requests[%d]: %w", i, err)

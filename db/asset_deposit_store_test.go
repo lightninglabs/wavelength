@@ -199,6 +199,113 @@ func TestAssetDepositStoreLifecycle(t *testing.T) {
 	require.ErrorIs(t, err, ErrAssetDepositNotFound)
 }
 
+// TestAssetDepositStoreMultiLeafLifecycle persists and confirms a
+// multi-issuance asset deposit output, checks idempotent replay, and builds its
+// RoundBoarding.
+func TestAssetDepositStoreMultiLeafLifecycle(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newTestAssetDepositStore(t)
+	req := testAssetDepositRequest(t, "deposit-multi")
+	req.AssetAmount = 4_000
+
+	_, err := store.CreateAssetDeposit(ctx, req)
+	require.NoError(t, err)
+
+	_, key1 := btcec.PrivKeyFromBytes([]byte{0x11})
+	_, key2 := btcec.PrivKeyFromBytes([]byte{0x12})
+	output := testAssetDepositOutput(t)
+	output.Leaves = []AssetDepositLeaf{
+		{
+			IssuanceID: [32]byte{
+				0xa1,
+			},
+			Amount:    1_500,
+			ScriptKey: key1.SerializeCompressed(),
+			OPTrueWitness: [][]byte{
+				{
+					0x51,
+				},
+				{
+					0xc0,
+					0x01,
+				},
+			},
+		},
+		{
+			IssuanceID: [32]byte{
+				0xa2,
+			},
+			Amount:    2_500,
+			ScriptKey: key2.SerializeCompressed(),
+			OPTrueWitness: [][]byte{
+				{
+					0x51,
+				},
+				{
+					0xc0,
+					0x02,
+				},
+			},
+		},
+	}
+
+	require.NoError(
+		t, store.MarkAssetDepositPublished(ctx, req.RequestID, output),
+	)
+	published, err := store.GetAssetDeposit(ctx, req.RequestID)
+	require.NoError(t, err)
+	require.Equal(t, output.Leaves, published.EffectiveLeaves())
+
+	confirmedLeaves := []AssetDepositLeaf{
+		{
+			IssuanceID:    output.Leaves[0].IssuanceID,
+			Amount:        1_500,
+			ScriptKey:     output.Leaves[0].ScriptKey,
+			OPTrueWitness: output.Leaves[0].OPTrueWitness,
+			ProofFile:     []byte("proof-a1"),
+		},
+		{
+			IssuanceID:    output.Leaves[1].IssuanceID,
+			Amount:        2_500,
+			ScriptKey:     output.Leaves[1].ScriptKey,
+			OPTrueWitness: output.Leaves[1].OPTrueWitness,
+			ProofFile:     []byte("proof-a2"),
+		},
+	}
+	require.NoError(
+		t, store.MarkAssetDepositConfirmedLeaves(
+			ctx, req.RequestID, confirmedLeaves, 200,
+		),
+	)
+	require.NoError(
+		t, store.MarkAssetDepositConfirmedLeaves(
+			ctx, req.RequestID, confirmedLeaves, 200,
+		),
+	)
+
+	mismatch := append([]AssetDepositLeaf(nil), confirmedLeaves...)
+	mismatch[1].ProofFile = []byte("proof-other")
+	err = store.MarkAssetDepositConfirmedLeaves(
+		ctx, req.RequestID, mismatch, 200,
+	)
+	require.ErrorIs(t, err, ErrAssetDepositMismatch)
+
+	confirmed, err := store.GetAssetDeposit(ctx, req.RequestID)
+	require.NoError(t, err)
+	require.Equal(t, AssetDepositConfirmed, confirmed.Status)
+	require.Equal(t, confirmedLeaves, confirmed.EffectiveLeaves())
+
+	boarding, err := confirmed.RoundBoarding()
+	require.NoError(t, err)
+	require.Len(t, boarding.AssetLeaves, 2)
+	require.Empty(t, boarding.AssetProof)
+	require.Empty(t, boarding.AssetWitness)
+	require.Equal(t, []byte("proof-a1"), boarding.AssetLeaves[0].Proof)
+	require.Equal(t, []byte("proof-a2"), boarding.AssetLeaves[1].Proof)
+}
+
 // TestAssetDepositStoreOutpointUnique checks that two deposits cannot claim
 // the same output.
 func TestAssetDepositStoreOutpointUnique(t *testing.T) {

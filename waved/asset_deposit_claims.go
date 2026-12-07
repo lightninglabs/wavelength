@@ -162,7 +162,7 @@ func (d *assetDepositService) withCurrentProof(ctx context.Context,
 	deposit *db.AssetDeposit) (*db.AssetDeposit, error) {
 
 	requestID := deposit.Request.RequestID
-	proofFile, height, err := tapassets.ExportOnboardedProof(
+	proofs, height, err := tapassets.ExportOnboardedProofs(
 		ctx, d.backend, deposit.Output.Outpoint,
 	)
 	switch {
@@ -176,8 +176,17 @@ func (d *assetDepositService) withCurrentProof(ctx context.Context,
 			"deposit %s proof: %v", requestID, err)
 	}
 
+	leaves, err := attachConfirmedLeafProofs(deposit, proofs)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "match asset "+
+			"deposit %s proofs: %v", requestID, err)
+	}
+
 	current := *deposit
-	current.ProofFile = proofFile
+	output := *deposit.Output
+	output.Leaves = leaves
+	current.Output = &output
+	current.ProofFile = leaves[0].ProofFile
 	current.ConfirmedHeight = height
 
 	return &current, nil
@@ -479,6 +488,20 @@ func depositClaimRequest(deposit *db.AssetDeposit) (*tapassets.ClaimRequest,
 		return nil, err
 	}
 
+	leaves := deposit.EffectiveLeaves()
+	if len(leaves) == 0 {
+		return nil, fmt.Errorf("asset deposit %s has no leaves",
+			deposit.Request.RequestID)
+	}
+	inputs := make([]tapassets.ClaimInput, len(leaves))
+	for idx, leaf := range leaves {
+		inputs[idx] = tapassets.ClaimInput{
+			Amount:        leaf.Amount,
+			ProofFile:     leaf.ProofFile,
+			OPTrueWitness: leaf.OPTrueWitness,
+		}
+	}
+
 	return &tapassets.ClaimRequest{
 		RequestID: assetClaimJournalPrefix + deposit.Request.RequestID,
 		Outpoint:  output.Outpoint,
@@ -488,11 +511,7 @@ func depositClaimRequest(deposit *db.AssetDeposit) (*tapassets.ClaimRequest,
 		ExitSpend: exitSpend,
 		OwnerKey:  output.OwnerKey,
 		AssetRef:  tapsdk.AssetRef(deposit.Request.AssetRef),
-		Inputs: []tapassets.ClaimInput{{
-			Amount:        deposit.Request.AssetAmount,
-			ProofFile:     deposit.ProofFile,
-			OPTrueWitness: output.OPTrueWitness,
-		}},
+		Inputs:    inputs,
 	}, nil
 }
 

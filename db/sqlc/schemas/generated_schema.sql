@@ -165,7 +165,7 @@ CREATE TABLE asset_deposits (
     last_error TEXT NOT NULL DEFAULT '',
 
     created_at BIGINT NOT NULL,
-    updated_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL, leaves BLOB,
 
     CHECK (
         status = 'funding' OR (

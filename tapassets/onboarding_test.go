@@ -645,7 +645,8 @@ func TestOnboardingChangeFailsClosed(t *testing.T) {
 			test.mutate(committed, change)
 
 			err := checkOnboardingChange(
-				change, committed, anchorTx,
+				change, committed.inputs[0].assetRef, false,
+				committed, anchorTx,
 			)
 			require.ErrorContains(t, err, test.errContains)
 		})
@@ -682,7 +683,8 @@ func onboardingChangeFixture(t *testing.T) (*commitResult, *onboardingChange,
 	change := *state.Change
 	require.NoError(
 		t, checkOnboardingChange(
-			&change, committed, packet.UnsignedTx,
+			&change, committed.inputs[0].assetRef, false, committed,
+			packet.UnsignedTx,
 		),
 	)
 
@@ -1032,21 +1034,124 @@ func TestOnboarderSharedAnchor(t *testing.T) {
 	require.Equal(t, 1, driver.commits)
 }
 
-// TestOnboarderRejectsMultipleIssuances rejects an unsupported grouped
-// selection before a commit could create multiple boarding proof tips.
-func TestOnboarderRejectsMultipleIssuances(t *testing.T) {
+// TestOnboarderMultipleIssuances verifies that an onboarding can combine
+// confirmed UTXOs across multiple issuances of one grouped asset and return
+// every committed issuance leaf on the boarding output.
+func TestOnboarderMultipleIssuances(t *testing.T) {
 	t.Parallel()
+
 	req, inventory, owner := testMultiUtxoOnboardingRequest(t, 40)
 	secondProof := inventory.verifications[string(req.ProofFiles[1])]
 	second := secondProof.DecodedProof
-	second.IssuanceID[0] ^= 1
+	secondIssuance := second.IssuanceID
+	secondIssuance[0] ^= 1
+	second.IssuanceID = secondIssuance
+
+	// Update the matching inventory record to carry the second issuance.
+	for _, utxo := range inventory.utxos {
+		if utxo.OutPoint == second.Outpoint {
+			utxo.Assets[0].Genesis.IssuanceID = secondIssuance
+		}
+	}
+
+	// Simulate customanchor committing one output leaf per issuance on the
+	// shared boarding output (30 from first issuance, 10 from second) plus
+	// 15 units of change from the second issuance.
+	firstIssuance := inventory.verifications[string(req.ProofFiles[0])].
+		DecodedProof.IssuanceID
 	driver := newFakeOnboardingDriver()
+	multiDriver := &multiIssuanceOnboardingDriver{
+		fakeOnboardingDriver: driver,
+		firstIssuance:        firstIssuance,
+		secondIssuance:       secondIssuance,
+	}
 	store := newMemoryStore()
-	_, err := testOnboarder(driver, inventory, store, owner).Onboard(
-		t.Context(), req,
+	result, err := testOnboarder(multiDriver, inventory, store, owner).
+		Onboard(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, driver.commits)
+	require.EqualValues(t, 40, result.AssetAmount)
+	require.Len(t, result.Leaves, 2)
+	require.EqualValues(
+		t, 40, result.Leaves[0].Amount+result.Leaves[1].Amount,
 	)
-	require.ErrorContains(t, err, "one issuance")
-	require.Zero(t, driver.commits)
+	require.NotEqual(
+		t, result.Leaves[0].IssuanceID, result.Leaves[1].IssuanceID,
+	)
+	require.NotEmpty(t, result.Leaves[0].OPTrueWitness)
+	require.NotEmpty(t, result.Leaves[1].OPTrueWitness)
+
+	// A tampered multi-issuance change script key must be rejected.
+	tamperedReq, tamperedInv, tamperedOwner :=
+		testMultiUtxoOnboardingRequest(t, 40)
+	tamperedSecond := tamperedInv.verifications[string(
+		tamperedReq.ProofFiles[1],
+	)].DecodedProof
+	tamperedSecond.IssuanceID = secondIssuance
+	for _, utxo := range tamperedInv.utxos {
+		if utxo.OutPoint == tamperedSecond.Outpoint {
+			utxo.Assets[0].Genesis.IssuanceID = secondIssuance
+		}
+	}
+	tamperedDriver := &multiIssuanceOnboardingDriver{
+		fakeOnboardingDriver: newFakeOnboardingDriver(),
+		firstIssuance:        firstIssuance,
+		secondIssuance:       secondIssuance,
+		tamperChangeKey:      true,
+	}
+	_, err = testOnboarder(
+		tamperedDriver, tamperedInv, newMemoryStore(), tamperedOwner,
+	).Onboard(t.Context(), tamperedReq)
+	require.ErrorContains(t, err, "does not reproduce the pinned wallet")
+}
+
+type multiIssuanceOnboardingDriver struct {
+	*fakeOnboardingDriver
+	firstIssuance   tapsdk.AssetID
+	secondIssuance  tapsdk.AssetID
+	tamperChangeKey bool
+}
+
+func (d *multiIssuanceOnboardingDriver) CommitOnboarding(ctx context.Context,
+	request *customanchor.Request) (*commitResult, error) {
+
+	res, err := d.fakeOnboardingDriver.CommitOnboarding(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	res.inputs[0].issuanceID = d.firstIssuance
+	res.inputs[1].issuanceID = d.secondIssuance
+
+	// Split the boarding output into two issuance leaves on the same anchor
+	// output, preserving total amount = 40 (30 + 10).
+	board0 := res.outputs[0]
+	board0.issuanceID = d.firstIssuance
+	board0.amount = 30
+
+	board1 := board0
+	board1.issuanceID = d.secondIssuance
+	board1.amount = 10
+	board1.scriptKey[1] ^= 0xff
+
+	changeOut := res.outputs[1]
+	changeOut.issuanceID = d.secondIssuance
+	derivedKey, err := customanchor.DeriveUniqueScriptKey(
+		request.Outputs[1].Script.External.ScriptKey, d.secondIssuance,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if d.tamperChangeKey {
+		derivedKey[1] ^= 0xaa
+	}
+	changeOut.scriptKey = derivedKey
+
+	res.outputs = []commitOutput{board0, board1, changeOut}
+	d.mu.Lock()
+	d.result = cloneCommitResult(res)
+	d.mu.Unlock()
+
+	return res, nil
 }
 
 // ReconcileOnboarding models read-only backend evidence after a lost response.

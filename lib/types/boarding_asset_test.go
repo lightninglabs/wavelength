@@ -61,6 +61,82 @@ func TestAssetBoardingAuth(t *testing.T) {
 	require.Equal(t, original, encoded)
 }
 
+// TestBoardingAssetLeaves checks multi-issuance leaf validation, fallback to
+// single-leaf fields, and invariance of the signed join-round auth message.
+func TestBoardingAssetLeaves(t *testing.T) {
+	t.Parallel()
+
+	req := testJoinRoundAuthRequest(t)
+	board := req.BoardingReqs[0]
+	board.AssetRef = "group:" +
+		"02020202020202020202020202020202" +
+		"0202020202020202020202020202020202"
+	board.AssetAmount = 4_000
+	board.AssetDigest = bytes.Repeat([]byte{1}, 32)
+	board.AssetCommitmentLeafHash = bytes.Repeat([]byte{2}, 32)
+
+	baseMsg, err := JoinRoundAuthMessage(req)
+	require.NoError(t, err)
+
+	board.AssetLeaves = []BoardingAssetLeaf{
+		{
+			Proof: []byte("proof-1"),
+			Witness: [][]byte{
+				{
+					0x51,
+				},
+				{
+					0xc0,
+					0x01,
+				},
+			},
+		},
+		{
+			Proof: []byte("proof-2"),
+			Witness: [][]byte{
+				{
+					0x51,
+				},
+				{
+					0xc0,
+					0x02,
+				},
+			},
+		},
+	}
+	require.NoError(t, board.ValidateAssetFields())
+	require.Equal(t, board.AssetLeaves, board.EffectiveAssetLeaves())
+
+	withLeavesMsg, err := JoinRoundAuthMessage(req)
+	require.NoError(t, err)
+	require.Equal(t, baseMsg, withLeavesMsg)
+
+	// Invalid leaf entries are rejected.
+	badProof := *board
+	badProof.AssetLeaves = []BoardingAssetLeaf{{
+		Witness: [][]byte{
+			{
+				0x51,
+			},
+			{
+				0xc0,
+			},
+		},
+	}}
+	require.Error(t, badProof.ValidateAssetFields())
+
+	badWitness := *board
+	badWitness.AssetLeaves = []BoardingAssetLeaf{{
+		Proof: []byte("proof-1"),
+	}}
+	require.Error(t, badWitness.ValidateAssetFields())
+
+	// Leaves on a Bitcoin-only boarding request are rejected.
+	btcOnly := testJoinRoundAuthRequest(t).BoardingReqs[0]
+	btcOnly.AssetLeaves = board.AssetLeaves
+	require.Error(t, btcOnly.ValidateAssetFields())
+}
+
 // TestBoardingAssetFields rejects malformed claims before signing or transport.
 func TestBoardingAssetFields(t *testing.T) {
 	t.Parallel()
@@ -102,6 +178,31 @@ func TestBoardingAssetFields(t *testing.T) {
 			"long leaf",
 			func(b *BoardingRequest) {
 				b.AssetCommitmentLeafHash = make([]byte, 33)
+			},
+		},
+		{
+			"legacy disagrees with asset leaves",
+			func(b *BoardingRequest) {
+				b.AssetProof = []byte("proof-a")
+				b.AssetWitness = [][]byte{
+					{
+						0x51,
+					},
+					{
+						0xc0,
+					},
+				}
+				b.AssetLeaves = []BoardingAssetLeaf{{
+					Proof: []byte("proof-b"),
+					Witness: [][]byte{
+						{
+							0x51,
+						},
+						{
+							0xc0,
+						},
+					},
+				}}
 			},
 		},
 	} {

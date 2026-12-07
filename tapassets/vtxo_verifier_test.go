@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -460,8 +461,9 @@ func TestRoundProofVerifier(t *testing.T) {
 		})
 	}
 
-	// A confirmed deposit is checked by the chain backend before its
-	// inventory is derived from the proof.
+	// A confirmed deposit is checked by the chain backend before its base
+	// proof structure is validated, and the verifier does not falsely
+	// assert complete single-leaf anchor inventory.
 	chain.err = errors.New("backend unavailable")
 	_, err = verifier.VerifyConfirmedProof(t.Context(), []byte{0x01})
 	require.ErrorIs(t, err, chain.err)
@@ -470,6 +472,55 @@ func TestRoundProofVerifier(t *testing.T) {
 	_, err = verifier.VerifyConfirmedProof(t.Context(), []byte{0x01})
 	require.ErrorIs(t, err, customanchor.ErrProofPathInvalid)
 	require.Equal(t, 2, chain.calls)
+
+	// roundProofVerifier must never assert AnchorAssetInventoryComplete on
+	// a standalone 0-step ProofPath.Verify call (fail closed), while
+	// VerifyAnchorProofPaths accepts the complete real two-issuance
+	// grouped anchor and rejects a strict subset.
+	base0, err := os.ReadFile("testdata/boarded-multi-0.proof")
+	require.NoError(t, err)
+	base1, err := os.ReadFile("testdata/boarded-multi-1.proof")
+	require.NoError(t, err)
+
+	res, err := verifier.VerifyConfirmedProof(t.Context(), base0)
+	require.NoError(t, err)
+	require.False(t, res.AnchorAssetInventoryComplete)
+	_, err = (&customanchor.ProofPath{
+		ConfirmedBaseProof: base0,
+	}).Verify(t.Context(),
+		verifier,
+	)
+	require.ErrorIs(t, err, customanchor.ErrProofPathUnknownPassiveAssets)
+
+	summaries, err := customanchor.VerifyAnchorProofPaths(
+		t.Context(), []*customanchor.ProofPath{
+			{ConfirmedBaseProof: base0},
+			{ConfirmedBaseProof: base1},
+		}, verifier,
+	)
+	require.NoError(t, err)
+	require.Len(t, summaries, 2)
+	require.True(t, summaries[0].AssetRef.Equivalent(summaries[1].AssetRef))
+	require.NotEqual(t, summaries[0].IssuanceID, summaries[1].IssuanceID)
+
+	_, err = customanchor.VerifyAnchorProofPaths(
+		t.Context(), []*customanchor.ProofPath{
+			{ConfirmedBaseProof: base0},
+		}, verifier,
+	)
+	require.ErrorIs(t, err, customanchor.ErrProofPathPassiveAssets)
+
+	// checkLeafOutputs rejects a VTXO carrying more than
+	// MaxTransitionInputs issuance pieces so a round cannot produce an
+	// OOR-unspendable VTXO.
+	tooMany := &commitResult{
+		outputs: make([]commitOutput, MaxTransitionInputs+1),
+	}
+	err = checkLeafOutputs(
+		tooMany, f.tree.mat.cfg.AssetRef, 100,
+		sdkOutpoint(f.leafOutpoint), tapsdk.Hash{},
+	)
+	require.ErrorIs(t, err, ErrTooManyTransitionInputs)
 }
 
 // TestVerifyLeafOutputProofInputs checks that the leaf transition must spend
@@ -478,12 +529,6 @@ func TestVerifyLeafOutputProofInputs(t *testing.T) {
 	t.Parallel()
 
 	f := newAssetVTXOFixture(t)
-	ref := f.tree.mat.cfg.AssetRef
-	verifier, err := newRoundProofVerifier(
-		&fakeProofChain{}, f.commitmentTx, f.path, f.leafOutpoint,
-	)
-	require.NoError(t, err)
-
 	output := f.committed.outputs[0]
 	input := commitInput{
 		packetRole:  output.packetRole,
@@ -525,9 +570,7 @@ func TestVerifyLeafOutputProofInputs(t *testing.T) {
 
 			committed := cloneCommit(f.committed)
 			committed.inputs = testCase.inputs
-			err := verifyLeafOutputProof(
-				t.Context(), committed, &output, ref, verifier,
-			)
+			_, err := leafOutputProofPath(committed, &output)
 			require.ErrorContains(t, err, testCase.err)
 		})
 	}

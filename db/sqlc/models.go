@@ -93,6 +93,7 @@ type AssetDeposit struct {
 	LastError          string
 	CreatedAt          int64
 	UpdatedAt          int64
+	Leaves             []byte
 }
 
 type AssetDepositClaim struct {
