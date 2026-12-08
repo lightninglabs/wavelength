@@ -212,7 +212,7 @@ func TestRecoverSwapserverVHTLCsArmsRefundAndClaim(t *testing.T) {
 }
 
 // TestRecoverSwapserverVHTLCsReusesExistingRecovery verifies restore retries
-// reuse matching daemon rows instead of allocating new destinations.
+// reuse matching daemon rows and leave receive registration to the claim.
 func TestRecoverSwapserverVHTLCsReusesExistingRecovery(t *testing.T) {
 	t.Parallel()
 
@@ -304,18 +304,18 @@ func TestRecoverSwapserverVHTLCsReusesExistingRecovery(t *testing.T) {
 	require.EqualValues(t, 1, result.RecoveredVHTLCRefunds)
 	require.EqualValues(t, 1, result.RecoveredVHTLCClaims)
 	require.Zero(t, daemonConn.armRecoveryCalls)
-	require.Equal(t, 2, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.receiveAllocCalls)
 	require.Zero(t, daemonConn.escalateCalls)
 	receive, err := client.ResumeReceiveViaLightning(ctx, outHash)
 	require.NoError(t, err)
 	require.Equal(t, "existing-out-recovery", receive.claimRecoveryID)
+	require.Empty(t, receive.claimReceiveScript)
 
-	// Once the cooperative destinations are durable, another scan neither
-	// allocates again nor replaces sessions already owned by the runtime.
+	// Another scan reuses the sessions already owned by the runtime.
 	result, err = client.RecoverSwapserverVHTLCs(ctx)
 	require.NoError(t, err)
 	require.Zero(t, result.RecoveredVHTLCs)
-	require.Equal(t, 2, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.receiveAllocCalls)
 }
 
 // TestRecoverSwapserverVHTLCsSkipsMalformedRows verifies one bad server row

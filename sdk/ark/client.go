@@ -295,6 +295,10 @@ type ReceiveInfo struct {
 	// Label is the human-readable registration label stored with the
 	// indexer.
 	Label string
+
+	// RegistrationDeferred reports a locally saved destination that still
+	// needs indexer registration.
+	RegistrationDeferred bool
 }
 
 // IndexedOORSessionInfo is the SDK-owned typed view of an indexed OOR session
@@ -692,9 +696,19 @@ func (c *Client) NewAddress(ctx context.Context) (*waverpc.NewAddressResponse,
 func (c *Client) NewReceiveScript(ctx context.Context, label string) (
 	*waverpc.NewReceiveScriptResponse, error) {
 
+	return c.NewReceiveScriptWithKey(ctx, label, "")
+}
+
+// NewReceiveScriptWithKey allocates and registers a receive script with an
+// optional caller-supplied idempotency key so retries return the exact same
+// allocation instead of deriving a new script.
+func (c *Client) NewReceiveScriptWithKey(ctx context.Context, label,
+	idempotencyKey string) (*waverpc.NewReceiveScriptResponse, error) {
+
 	resp, err := c.daemon.NewReceiveScript(ctx,
 		&waverpc.NewReceiveScriptRequest{
-			Label: label,
+			Label:          label,
+			IdempotencyKey: idempotencyKey,
 		},
 	)
 	if err != nil {
@@ -709,9 +723,39 @@ func (c *Client) NewReceiveScript(ctx context.Context, label string) (
 func (c *Client) AllocateReceiveScript(ctx context.Context, label string) (
 	*ReceiveInfo, error) {
 
-	resp, err := c.NewReceiveScript(ctx, label)
+	return c.AllocateReceiveScriptWithKey(ctx, label, "")
+}
+
+// AllocateReceiveScriptWithKey allocates and decodes a wallet-owned receive
+// destination with a caller-supplied idempotency key.
+func (c *Client) AllocateReceiveScriptWithKey(ctx context.Context, label,
+	idempotencyKey string) (*ReceiveInfo, error) {
+
+	resp, err := c.NewReceiveScriptWithKey(ctx, label, idempotencyKey)
 	if err != nil {
 		return nil, err
+	}
+
+	return newReceiveInfo(resp)
+}
+
+// AllocateSingleUseReceiveScript allocates a destination that can be retired
+// after its payout. When deferred, a later call with the same key registers
+// the same destination.
+func (c *Client) AllocateSingleUseReceiveScript(ctx context.Context, label,
+	idempotencyKey string, deferRegistration bool) (*ReceiveInfo, error) {
+
+	resp, err := c.daemon.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label:             label,
+			IdempotencyKey:    idempotencyKey,
+			SingleUse:         true,
+			DeferRegistration: deferRegistration,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create single-use receive script: %w",
+			err)
 	}
 
 	return newReceiveInfo(resp)
@@ -1491,6 +1535,39 @@ func (c *Client) ListSpentVTXOs(ctx context.Context) ([]VTXOInfo, error) {
 	)
 }
 
+// FindLocalVTXOByPkScript finds a durable wallet output even after it was
+// spent, refreshed, or expired. Pending round projections are excluded.
+func (c *Client) FindLocalVTXOByPkScript(ctx context.Context, pkScript []byte) (
+	*VTXOInfo, error) {
+
+	resp, err := c.ListVTXOs(ctx, &waverpc.ListVTXOsRequest{
+		ExcludeCheckpointPsbts: true,
+		Statuses: []waverpc.VTXOStatus{
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+			waverpc.VTXOStatus_VTXO_STATUS_SPENDING,
+			waverpc.VTXOStatus_VTXO_STATUS_SPENT,
+			waverpc.VTXOStatus_VTXO_STATUS_PENDING_FORFEIT,
+			waverpc.VTXOStatus_VTXO_STATUS_FORFEITING,
+			waverpc.VTXOStatus_VTXO_STATUS_FORFEITED,
+			waverpc.VTXOStatus_VTXO_STATUS_UNILATERAL_EXIT,
+			waverpc.VTXOStatus_VTXO_STATUS_EXPIRED,
+			waverpc.VTXOStatus_VTXO_STATUS_FAILED,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	scriptHex := hex.EncodeToString(pkScript)
+	for _, vtxo := range resp.GetVtxos() {
+		if vtxo.GetPkScript() == scriptHex {
+			return newVTXOInfo(vtxo)
+		}
+	}
+
+	return nil, nil
+}
+
 // listVTXOsByStatus loads one daemon VTXO status bucket and converts it into
 // typed SDK-owned models.
 func (c *Client) listVTXOsByStatus(ctx context.Context,
@@ -1745,11 +1822,12 @@ func newReceiveInfo(resp *waverpc.NewReceiveScriptResponse) (*ReceiveInfo,
 	}
 
 	return &ReceiveInfo{
-		PkScript:    pkScript,
-		PubKeyXOnly: pubKeyXOnly,
-		KeyFamily:   resp.GetKeyFamily(),
-		KeyIndex:    resp.GetKeyIndex(),
-		Label:       resp.GetLabel(),
+		PkScript:             pkScript,
+		PubKeyXOnly:          pubKeyXOnly,
+		KeyFamily:            resp.GetKeyFamily(),
+		KeyIndex:             resp.GetKeyIndex(),
+		Label:                resp.GetLabel(),
+		RegistrationDeferred: resp.GetRegistrationDeferred(),
 	}, nil
 }
 

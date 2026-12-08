@@ -820,8 +820,12 @@ CREATE INDEX idx_vhtlc_recovery_jobs_unroll_target
 CREATE INDEX idx_vtxo_ancestry_paths_vtxo
     ON vtxo_ancestry_paths(vtxo_outpoint_hash, vtxo_outpoint_index);
 
+CREATE INDEX idx_vtxos_client_key_id ON vtxos(client_key_id);
+
 CREATE INDEX idx_vtxos_creation_time
     ON vtxos(creation_time DESC);
+
+CREATE INDEX idx_vtxos_pk_script ON vtxos(pk_script);
 
 CREATE INDEX idx_vtxos_round_id
     ON vtxos(round_id);
@@ -1330,7 +1334,7 @@ CREATE TABLE owned_receive_scripts (
     created_at BIGINT NOT NULL,
 
     -- last_used_at is an optional unix timestamp of latest usage.
-    last_used_at BIGINT, idempotency_key TEXT, registration_label TEXT, registration_expires_at BIGINT, registration_rpc_key TEXT, registration_completed_at BIGINT,
+    last_used_at BIGINT, idempotency_key TEXT, registration_label TEXT, registration_expires_at BIGINT, registration_rpc_key TEXT, registration_completed_at BIGINT, unregistered_at BIGINT, single_use BOOLEAN NOT NULL DEFAULT FALSE,
 
     -- Source enum foreign key.
     FOREIGN KEY (source) REFERENCES owned_receive_script_sources(source)

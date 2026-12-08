@@ -2488,79 +2488,83 @@ type testSendPolicyHook func(call int, idempotencyKey string) (
 	*OORSendResult, error)
 
 type testDaemonConn struct {
-	identityKey       *btcec.PublicKey
-	operatorKey       *btcec.PublicKey
-	identityKeyErr    error
-	operatorKeyErr    error
-	blockHeight       uint32
-	blockHeightErr    error
-	liveVTXOs         []VTXOInfo
-	spentVTXOs        []VTXOInfo
-	vhtlc             *VTXOInfo
-	liveByPkScript    map[string]*VTXOInfo
-	spentVTXO         *VTXOInfo
-	indexedPackage    *OORPackageInfo
-	indexedPackages   []*OORPackageInfo
-	receiveInfo       *ReceiveInfo
-	receiveAuthKey    []byte
-	receiveAuthErr    error
-	receiveAllocErr   error
-	receiveAllocCalls int
-	sendSessionID     string
-	sendOutpoint      string
-	preparedOOR       *PreparedOOR
-	prepareOOREErr    error
-	sendPolicyErr     error
-	sendPolicyHook    testSendPolicyHook
-	sendCustomErr     error
-	oorSession        *waverpc.OORSessionInfo
-	oorSessionErr     error
-	listSpentErr      error
-	liveLookupErr     error
-	liveLookupHook    func(call int) (*VTXOInfo, error)
-	spentLookupErr    error
-	spentLookupHook   func(call int) (*VTXOInfo, error)
-	spentLookupBlock  time.Duration
-	spendOnCustom     bool
-	onSendCustom      func()
-	skipLiveOnCustom  bool
-	sendPolicyCalls   int
-	sendPolicyKeys    []string
-	sendPolicyOpts    []OORSendOptions
-	sendCustomCalls   int
-	oorSessionCalls   int
-	liveLookupCalls   int
-	spentLookupCalls  int
-	lastSendPolicy    []byte
-	lastClaimPubKey   []byte
-	lastClaimInput    []CustomInput
-	lastOORSessionID  string
-	armRecoveryResp   *waverpc.ArmVHTLCRecoveryResponse
-	armRecoveryErr    error
-	escalateResp      *waverpc.EscalateVHTLCRecoveryResponse
-	escalateErr       error
-	cancelResp        *waverpc.CancelVHTLCRecoveryResponse
-	cancelErr         error
-	statusResp        *waverpc.GetVHTLCRecoveryStatusResponse
-	statusErr         error
-	armRecoveryCalls  int
-	escalateCalls     int
-	cancelCalls       int
-	statusCalls       int
-	lastArmRecovery   *waverpc.ArmVHTLCRecoveryRequest
-	lastEscalate      *waverpc.EscalateVHTLCRecoveryRequest
-	lastCancel        *waverpc.CancelVHTLCRecoveryRequest
-	lastStatus        *waverpc.GetVHTLCRecoveryStatusRequest
-	signForfeitResp   *waverpc.SignVTXOForfeitResponse
-	signForfeitResps  []*waverpc.SignVTXOForfeitResponse
-	signForfeitErr    error
-	signForfeitCalls  int
-	lastSignForfeit   *waverpc.SignVTXOForfeitRequest
-	ackSignErr        error
-	ackSignCalls      int
-	lastAckSignHash   lntypes.Hash
-	lastAckSignAmount uint64
-	lastAckSignScript []byte
+	identityKey           *btcec.PublicKey
+	operatorKey           *btcec.PublicKey
+	identityKeyErr        error
+	operatorKeyErr        error
+	blockHeight           uint32
+	blockHeightErr        error
+	liveVTXOs             []VTXOInfo
+	spentVTXOs            []VTXOInfo
+	vhtlc                 *VTXOInfo
+	liveByPkScript        map[string]*VTXOInfo
+	spentVTXO             *VTXOInfo
+	indexedPackage        *OORPackageInfo
+	indexedPackages       []*OORPackageInfo
+	receiveInfo           *ReceiveInfo
+	receiveAuthKey        []byte
+	receiveAuthErr        error
+	receiveAllocErr       error
+	receiveAllocCalls     int
+	deferReceiveScript    bool
+	receiveDeferredCalls  int
+	lastReceiveAllocLabel string
+	lastReceiveAllocKey   string
+	sendSessionID         string
+	sendOutpoint          string
+	preparedOOR           *PreparedOOR
+	prepareOOREErr        error
+	sendPolicyErr         error
+	sendPolicyHook        testSendPolicyHook
+	sendCustomErr         error
+	oorSession            *waverpc.OORSessionInfo
+	oorSessionErr         error
+	listSpentErr          error
+	liveLookupErr         error
+	liveLookupHook        func(call int) (*VTXOInfo, error)
+	spentLookupErr        error
+	spentLookupHook       func(call int) (*VTXOInfo, error)
+	spentLookupBlock      time.Duration
+	spendOnCustom         bool
+	onSendCustom          func()
+	skipLiveOnCustom      bool
+	sendPolicyCalls       int
+	sendPolicyKeys        []string
+	sendPolicyOpts        []OORSendOptions
+	sendCustomCalls       int
+	oorSessionCalls       int
+	liveLookupCalls       int
+	spentLookupCalls      int
+	lastSendPolicy        []byte
+	lastClaimPubKey       []byte
+	lastClaimInput        []CustomInput
+	lastOORSessionID      string
+	armRecoveryResp       *waverpc.ArmVHTLCRecoveryResponse
+	armRecoveryErr        error
+	escalateResp          *waverpc.EscalateVHTLCRecoveryResponse
+	escalateErr           error
+	cancelResp            *waverpc.CancelVHTLCRecoveryResponse
+	cancelErr             error
+	statusResp            *waverpc.GetVHTLCRecoveryStatusResponse
+	statusErr             error
+	armRecoveryCalls      int
+	escalateCalls         int
+	cancelCalls           int
+	statusCalls           int
+	lastArmRecovery       *waverpc.ArmVHTLCRecoveryRequest
+	lastEscalate          *waverpc.EscalateVHTLCRecoveryRequest
+	lastCancel            *waverpc.CancelVHTLCRecoveryRequest
+	lastStatus            *waverpc.GetVHTLCRecoveryStatusRequest
+	signForfeitResp       *waverpc.SignVTXOForfeitResponse
+	signForfeitResps      []*waverpc.SignVTXOForfeitResponse
+	signForfeitErr        error
+	signForfeitCalls      int
+	lastSignForfeit       *waverpc.SignVTXOForfeitRequest
+	ackSignErr            error
+	ackSignCalls          int
+	lastAckSignHash       lntypes.Hash
+	lastAckSignAmount     uint64
+	lastAckSignScript     []byte
 
 	identityPriv        *btcec.PrivateKey
 	listRecoveriesResp  *waverpc.ListVHTLCRecoveriesResponse
@@ -3128,10 +3132,20 @@ func (d *testDaemonConn) GetIndexedOORSession(context.Context, []byte, string) (
 }
 
 // AllocateReceiveScript returns the configured receive info.
-func (d *testDaemonConn) AllocateReceiveScript(context.Context, string) (
-	*ReceiveInfo, error) {
+func (d *testDaemonConn) AllocateReceiveScript(ctx context.Context,
+	label string) (*ReceiveInfo, error) {
+
+	return d.AllocateReceiveScriptWithKey(ctx, label, "")
+}
+
+// AllocateReceiveScriptWithKey returns the configured receive info while
+// recording the caller's label and idempotency key.
+func (d *testDaemonConn) AllocateReceiveScriptWithKey(_ context.Context, label,
+	idempotencyKey string) (*ReceiveInfo, error) {
 
 	d.receiveAllocCalls++
+	d.lastReceiveAllocLabel = label
+	d.lastReceiveAllocKey = idempotencyKey
 	if d.receiveAllocErr != nil {
 		return nil, d.receiveAllocErr
 	}
@@ -3155,6 +3169,25 @@ func (d *testDaemonConn) AllocateReceiveScript(context.Context, string) (
 		PkScript:    append([]byte(nil), d.receiveInfo.PkScript...),
 		PubKeyXOnly: append([]byte(nil), d.receiveInfo.PubKeyXOnly...),
 	}, nil
+}
+
+// AllocateSingleUseReceiveScript can model local-only setup and a separate
+// indexer registration attempt while the wallet retains the same key.
+func (d *testDaemonConn) AllocateSingleUseReceiveScript(ctx context.Context,
+	label, idempotencyKey string, deferRegistration bool) (*ReceiveInfo,
+	error) {
+
+	if !d.deferReceiveScript || !deferRegistration {
+		return d.AllocateReceiveScriptWithKey(
+			ctx, label, idempotencyKey,
+		)
+	}
+
+	d.receiveDeferredCalls++
+	info := *d.receiveInfo
+	info.RegistrationDeferred = true
+
+	return &info, nil
 }
 
 // TestReceiveSessionWaitClaimsVHTLC asserts the SDK owns the route-hint,
@@ -3463,7 +3496,7 @@ func TestReceiveSessionResumeFromStore(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 42_000, serverConn.lastAmountSat)
 	require.EqualValues(t, 123_000, session.payerFeeMsat)
-	require.Equal(t, 1, daemonConn.receiveAllocCalls)
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
 
 	daemonConn.vhtlc = &VTXOInfo{
 		Outpoint:  "resume-txid:1",
@@ -5572,4 +5605,186 @@ func TestRequestChannelIDAdvertisesInArkCreditByReceiver(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestReceiveSessionUnpaidExpiryAllocatesNoReceiveScript verifies that an
+// unpaid receive invoice never allocates a wallet receive script before it
+// expires, preventing unpaid probes from exhausting the per-principal operator
+// registration limit.
+func TestReceiveSessionUnpaidExpiryAllocatesNoReceiveScript(t *testing.T) {
+	t.Parallel()
+
+	clientPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	serverPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	store := newTestSwapStore(t)
+
+	creator := &testInvoiceCreator{
+		invoice: &invoices.Invoice{
+			PaymentRequest: []byte("lnrtest1unpaid"),
+		},
+	}
+	serverConn := &testSwapServerConn{
+		hint: &RouteHint{
+			NodeID: serverPriv.
+				PubKey().
+				SerializeCompressed(),
+			ChannelID:       77,
+			FeeBaseMsat:     1,
+			FeePropPpm:      2,
+			CltvExpiryDelta: 40,
+		},
+	}
+	daemonConn := &testDaemonConn{
+		identityKey: clientPriv.PubKey(),
+		operatorKey: operatorPriv.PubKey(),
+	}
+
+	now := time.Unix(1_700_000_000, 0).UTC()
+	client := NewSwapClientWithStore(
+		serverConn, daemonConn, nil, creator, store,
+	)
+	client.now = func() time.Time { return now }
+	client.overdueReceivePollWindow = 5 * time.Millisecond
+	client.waitPollInterval = time.Millisecond
+	client.outEvents = &blockingOutSwapEventReceiver{}
+
+	session, err := client.StartReceiveViaLightning(
+		t.Context(), btcutil.Amount(10_000),
+	)
+	require.NoError(t, err)
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+	require.Empty(t, session.claimReceivePubKey)
+	require.Empty(t, session.claimReceiveScript)
+
+	// Advance past the invoice deadline so Wait expires the receive without
+	// ever receiving an HTLC or funding a vHTLC.
+	now = now.Add(2 * time.Hour)
+	_, err = session.Wait(t.Context())
+	require.ErrorIs(t, err, errSwapExpired)
+	require.Equal(t, ReceiveStateExpired, session.State())
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+}
+
+// TestReceiveSessionClaimAllocatesReceiveScriptIdempotently verifies that a
+// funded receive lazily allocates its claim script with the dedicated label and
+// payment-hash idempotency key, and reuses it across recovery arming and claim.
+func TestReceiveSessionClaimAllocatesReceiveScriptIdempotently(t *testing.T) {
+	t.Parallel()
+
+	clientPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	serverPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	store := newTestSwapStore(t)
+
+	creator := &testInvoiceCreator{
+		invoice: &invoices.Invoice{
+			PaymentRequest: []byte("lnrtest1paid"),
+		},
+	}
+	serverPubKey := serverPriv.PubKey().SerializeCompressed()
+	serverConn := &testSwapServerConn{
+		hint: &RouteHint{
+			NodeID:          serverPubKey,
+			ChannelID:       88,
+			FeeBaseMsat:     1,
+			FeePropPpm:      2,
+			CltvExpiryDelta: 40,
+		},
+		cfg: &VHTLCConfig{
+			RefundLocktime:                       500,
+			UnilateralClaimDelay:                 64,
+			UnilateralRefundDelay:                128,
+			UnilateralRefundWithoutReceiverDelay: 192,
+			SwapServerPubkey:                     serverPubKey,
+		},
+	}
+	daemonConn := &testDaemonConn{
+		oorSession:         completedClaimOOR(),
+		identityKey:        clientPriv.PubKey(),
+		operatorKey:        operatorPriv.PubKey(),
+		sendSessionID:      "claim-session-lazy",
+		deferReceiveScript: true,
+		vhtlc: &VTXOInfo{
+			Outpoint:  "lazy-vhtlc:0",
+			AmountSat: 42_000,
+		},
+		receiveInfo: &ReceiveInfo{
+			PkScript: []byte{
+				0x51, 0x20, 0xaa, 0xbb,
+			},
+			PubKeyXOnly: schnorr.SerializePubKey(
+				clientPriv.PubKey(),
+			),
+		},
+	}
+
+	client := NewSwapClientWithStore(
+		serverConn, daemonConn, nil, creator, store,
+	)
+	useTestOnionDecoder(client, 42_000)
+	client.waitPollInterval = time.Millisecond
+
+	session, err := client.StartReceiveViaLightning(
+		t.Context(), btcutil.Amount(42_000),
+	)
+	require.NoError(t, err)
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+	require.Equal(t, 0, daemonConn.receiveDeferredCalls)
+
+	// A full indexer quota leaves the funded swap with a durable recovery
+	// job and a locally owned destination. Retrying can activate that
+	// destination after the operator has room.
+	daemonConn.receiveAllocErr = errors.New("registration quota exhausted")
+	_, _, err = session.WaitForFunding(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, daemonConn.receiveDeferredCalls)
+	require.Equal(t, 0, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.armRecoveryCalls)
+	require.Equal(
+		t, daemonConn.receiveInfo.PkScript,
+		daemonConn.lastArmRecovery.GetDestinationScript(),
+	)
+	require.Empty(t, session.claimReceiveScript)
+
+	_, err = session.Wait(t.Context())
+	require.ErrorContains(t, err, "registration quota exhausted")
+	require.NotEmpty(t, session.claimRecoveryID)
+	require.Equal(t, 0, daemonConn.sendCustomCalls)
+	daemonConn.receiveAllocErr = nil
+
+	// Simulate a transient write failure after the indexer succeeds.
+	tx, err := store.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	queries := store.queries
+	store.queries = queries.WithTx(tx)
+	err = session.ensureClaimReceiveInfo(t.Context())
+	store.queries = queries
+	var retryable *retryableActionError
+	require.ErrorAs(t, err, &retryable)
+	require.Empty(t, session.claimReceiveScript)
+
+	res, err := session.Wait(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "lazy-vhtlc:0", res.VTXOOutpoint)
+	require.Equal(t, 3, daemonConn.receiveAllocCalls)
+	require.Equal(t, 1, daemonConn.armRecoveryCalls)
+	require.Equal(
+		t, swapReceiveClaimScriptLabel,
+		daemonConn.lastReceiveAllocLabel,
+	)
+	require.Equal(
+		t, fmt.Sprintf("%s:%x", swapReceiveClaimScriptLabel,
+			session.PaymentHash[:]),
+		daemonConn.lastReceiveAllocKey,
+	)
 }

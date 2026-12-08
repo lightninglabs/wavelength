@@ -2009,9 +2009,8 @@ func preparedCustomInput(prepared *PreparedOOR,
 }
 
 // observeRefundOutput returns the wallet output created by a refund once the
-// daemon indexes the persisted refund destination. The refund output is the
-// most direct proof that the client recovered funds, while the spent vHTLC
-// record can lag behind or be unavailable depending on indexer timing.
+// indexer or local wallet observes the persisted refund destination. Local
+// materialization remains proof after the script's registration is retired.
 func (s *paySession) observeRefundOutput(ctx context.Context) (*VTXOInfo,
 	error) {
 
@@ -2019,8 +2018,8 @@ func (s *paySession) observeRefundOutput(ctx context.Context) (*VTXOInfo,
 		return nil, nil
 	}
 
-	refundOutput, err := s.client.daemon.FindLiveVTXOByPkScript(
-		ctx, s.refundReceiveScript,
+	refundOutput, err := FindWalletPayout(
+		ctx, s.client.daemon, s.refundReceiveScript,
 	)
 	if err != nil || refundOutput == nil {
 		return nil, err
@@ -2257,8 +2256,10 @@ func (s *paySession) refundPubKey(ctx context.Context) ([]byte, error) {
 		return append([]byte(nil), s.refundReceivePubKey...), nil
 	}
 
-	receiveInfo, err := s.client.daemon.AllocateReceiveScript(
-		ctx, "swap-pay-refund",
+	idempotencyKey := fmt.Sprintf("swap-pay-refund:%x",
+		s.cfg.PaymentHash[:])
+	receiveInfo, err := allocateSingleUseReceiveScript(
+		ctx, s.client.daemon, "swap-pay-refund", idempotencyKey, false,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("allocate refund receive script: %w",

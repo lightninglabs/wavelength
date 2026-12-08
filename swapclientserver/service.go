@@ -269,6 +269,43 @@ func (d *liveOperatorDaemonConn) WaitIndexedVTXO(ctx context.Context, script,
 	return info, false, err
 }
 
+// AllocateReceiveScriptWithKey preserves optional idempotent receive-script
+// allocation through this adapter.
+func (d *liveOperatorDaemonConn) AllocateReceiveScriptWithKey(
+	ctx context.Context, label, idempotencyKey string) (*swaps.ReceiveInfo,
+	error) {
+
+	if allocator, ok := d.DaemonConn.(swaps.IdempotentReceiveScriptAllocator); ok {
+		return allocator.AllocateReceiveScriptWithKey(
+			ctx, label, idempotencyKey,
+		)
+	}
+
+	return d.AllocateReceiveScript(ctx, label)
+}
+
+// AllocateSingleUseReceiveScript preserves the wallet daemon's cleanup and
+// local-only allocation capability through this adapter.
+func (d *liveOperatorDaemonConn) AllocateSingleUseReceiveScript(
+	ctx context.Context, label, idempotencyKey string,
+	deferRegistration bool) (*swaps.ReceiveInfo, error) {
+
+	if allocator, ok := d.DaemonConn.(swaps.SingleUseReceiveScriptAllocator); ok {
+		return allocator.AllocateSingleUseReceiveScript(
+			ctx, label, idempotencyKey, deferRegistration,
+		)
+	}
+
+	return d.AllocateReceiveScriptWithKey(ctx, label, idempotencyKey)
+}
+
+// FindLocalVTXOByPkScript preserves the underlying wallet's payout lookup.
+func (d *liveOperatorDaemonConn) FindLocalVTXOByPkScript(ctx context.Context,
+	pkScript []byte) (*swaps.VTXOInfo, error) {
+
+	return swaps.FindLocalWalletPayout(ctx, d.DaemonConn, pkScript)
+}
+
 // daemonWithLiveOperatorKey wraps daemon so swap policy construction does not
 // consume a stale operator key from GetInfo's cached server-info snapshot.
 func daemonWithLiveOperatorKey(daemon swaps.DaemonConn,
@@ -600,6 +637,15 @@ func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
 
 		return nil, nil, fmt.Errorf("register recovery preimage "+
 			"resolver: %w", err)
+	}
+	if err := rpcServer.RegisterRetiredSwapScriptProvider(
+		store,
+	); err != nil {
+
+		_ = store.Close()
+
+		return nil, nil, fmt.Errorf("register expired receive script "+
+			"provider: %w", err)
 	}
 
 	// Resolve through a shallow config copy so the nil-Swap fallback above

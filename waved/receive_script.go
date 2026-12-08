@@ -15,6 +15,8 @@ import (
 	"github.com/lightninglabs/wavelength/oor"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -61,6 +63,13 @@ type ownedReceiveScriptLookup interface {
 type ownedReceiveScriptLister interface {
 	ListOwnedReceiveScripts(ctx context.Context) (
 		[]db.OwnedReceiveScriptRecord, error)
+}
+
+// ownedReceiveScriptUnregisterMarker persists that one script's remote
+// indexer registration has been removed or expired.
+type ownedReceiveScriptUnregisterMarker interface {
+	MarkOwnedReceiveScriptUnregistered(ctx context.Context,
+		rec db.OwnedReceiveScriptRecord) (bool, error)
 }
 
 // defaultOORReceiveScriptStateStore provides the persistent state needed to
@@ -441,6 +450,22 @@ func CreateOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
 	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
 	expiresAt time.Time) (*keychain.KeyDescriptor, []byte, error) {
 
+	return createOORReceiveScriptWithExpiry(
+		ctx, idx, store, deriveNextKey, signerFactory, operatorKey,
+		exitDelay, label, expiresAt, false,
+	)
+}
+
+// createOORReceiveScriptWithExpiry derives and registers a destination with
+// the requested lifetime and cleanup policy.
+func createOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
+	store ownedReceiveScriptStore,
+	deriveNextKey DeriveDefaultOORReceiveKeyFunc,
+	signerFactory OORReceiveScriptSignerFactory,
+	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
+	expiresAt time.Time, singleUse bool) (*keychain.KeyDescriptor, []byte,
+	error) {
+
 	if deriveNextKey == nil {
 		return nil, nil, fmt.Errorf("derive next key func must be " +
 			"provided")
@@ -456,9 +481,9 @@ func CreateOORReceiveScriptWithExpiry(ctx context.Context, idx *indexer.Client,
 			"pubkey")
 	}
 
-	pkScript, err := RegisterOwnedOORReceiveScriptWithExpiry(
+	pkScript, err := registerOwnedOORReceiveScriptWithExpiry(
 		ctx, idx, store, *keyDesc, signerFactory, operatorKey,
-		exitDelay, label, expiresAt,
+		exitDelay, label, expiresAt, singleUse,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -492,6 +517,21 @@ func RegisterOwnedOORReceiveScriptWithExpiry(ctx context.Context,
 	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
 	expiresAt time.Time) ([]byte, error) {
 
+	return registerOwnedOORReceiveScriptWithExpiry(
+		ctx, idx, store, clientKey, signerFactory, operatorKey,
+		exitDelay, label, expiresAt, false,
+	)
+}
+
+// registerOwnedOORReceiveScriptWithExpiry records the cleanup policy along
+// with the successful indexer registration.
+func registerOwnedOORReceiveScriptWithExpiry(ctx context.Context,
+	idx *indexer.Client, store ownedReceiveScriptStore,
+	clientKey keychain.KeyDescriptor,
+	signerFactory OORReceiveScriptSignerFactory,
+	operatorKey *btcec.PublicKey, exitDelay uint32, label string,
+	expiresAt time.Time, singleUse bool) ([]byte, error) {
+
 	switch {
 	case idx == nil:
 		return nil, fmt.Errorf("indexer client must be provided")
@@ -524,20 +564,90 @@ func RegisterOwnedOORReceiveScriptWithExpiry(ctx context.Context,
 		return pkScript, nil
 	}
 
+	now := time.Now()
 	err = store.UpsertOwnedReceiveScript(ctx, db.OwnedReceiveScriptRecord{
-		PkScript:       pkScript,
-		ClientKey:      clientKey,
-		OperatorPubKey: operatorKey,
-		ExitDelay:      int64(exitDelay),
-		Source:         db.OwnedReceiveScriptSourceWallet,
-		CreatedAt:      time.Now(),
-		LastUsedAt:     fn.None[time.Time](),
+		PkScript:                pkScript,
+		ClientKey:               clientKey,
+		OperatorPubKey:          operatorKey,
+		ExitDelay:               int64(exitDelay),
+		Source:                  db.OwnedReceiveScriptSourceWallet,
+		CreatedAt:               now,
+		LastUsedAt:              fn.None[time.Time](),
+		RegistrationLabel:       label,
+		RegistrationExpiresAt:   expiresAt,
+		RegistrationCompletedAt: fn.Some(now),
+		SingleUse:               singleUse,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("persist owned receive script: %w", err)
 	}
 
 	return pkScript, nil
+}
+
+// receiveScriptExpiryGrace avoids skipping an unregister RPC near a
+// registration's boundary in case client and operator clocks drift slightly.
+const receiveScriptExpiryGrace = time.Hour
+
+// UnregisterOwnedOORReceiveScript removes one locally owned receive script's
+// registration on the indexer and marks it unregistered in the local store.
+// Already-unregistered rows are skipped, registrations well past their known
+// expiry are marked locally without a network round-trip, and indexer NotFound
+// responses are treated as already unregistered.
+func UnregisterOwnedOORReceiveScript(ctx context.Context, idx *indexer.Client,
+	store ownedReceiveScriptUnregisterMarker,
+	signerFactory OORReceiveScriptSignerFactory,
+	rec db.OwnedReceiveScriptRecord, now time.Time) (bool, error) {
+
+	if rec.UnregisteredAt.IsSome() {
+		return false, nil
+	}
+
+	switch {
+	case len(rec.PkScript) == 0:
+		return false, fmt.Errorf("pk script must be provided")
+
+	case idx == nil:
+		return false, fmt.Errorf("indexer client must be provided")
+
+	case signerFactory == nil:
+		return false, fmt.Errorf("receive script signer factory must " +
+			"be provided")
+
+	case rec.ClientKey.PubKey == nil:
+		return false, fmt.Errorf("client key must be provided")
+	}
+
+	alreadyExpired := !rec.RegistrationExpiresAt.IsZero() &&
+		now.After(
+			rec.RegistrationExpiresAt.Add(
+				receiveScriptExpiryGrace,
+			),
+		)
+	if !alreadyExpired {
+		unregisterClient := idx.WithSigner(signerFactory(rec.ClientKey))
+		_, err := unregisterClient.UnregisterReceiveScript(
+			ctx, rec.PkScript,
+		)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return false, fmt.Errorf("unregister receive "+
+				"script: %w", err)
+		}
+	}
+
+	if store != nil {
+		marked, err := store.MarkOwnedReceiveScriptUnregistered(
+			ctx, rec,
+		)
+		if err != nil {
+			return false, fmt.Errorf("mark receive script "+
+				"unregistered: %w", err)
+		}
+
+		return marked, nil
+	}
+
+	return true, nil
 }
 
 // LoadDefaultOORReceiveKey loads the most recently persisted wallet-managed

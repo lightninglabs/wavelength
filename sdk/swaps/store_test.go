@@ -356,3 +356,149 @@ func testPubKeyBytes(seed byte) []byte {
 
 	return pubkey
 }
+
+// TestStoreListExpiredUnfundedReceiveScripts verifies that the legacy expired
+// receive-script query selects only terminal unfunded rows with a persisted
+// claim script whose deadline is at or before the cutoff.
+func TestStoreListExpiredUnfundedReceiveScripts(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newTestSwapStore(t)
+
+	clientPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	cutoff := time.Unix(1_700_010_000, 0).UTC()
+	insertRow := func(hashByte byte, state ReceiveState, deadline time.Time,
+		vhtlcOutpoint string, claimScript []byte) {
+
+		var hash lntypes.Hash
+		hash[0] = hashByte
+
+		err := store.queries.UpsertReceiveSwap(
+			ctx, swapsqlc.UpsertReceiveSwapParams{
+				PaymentHash:  hash[:],
+				AmountSat:    10_000,
+				State:        state.String(),
+				Invoice:      "lnbc1test",
+				Preimage:     make([]byte, 32),
+				DeadlineUnix: deadline.Unix(),
+				ClientPubkey: clientPriv.
+					PubKey().
+					SerializeCompressed(),
+				PaymentAddr: make([]byte, 32),
+				OperatorPubkey: operatorPriv.
+					PubKey().
+					SerializeCompressed(),
+				VhtlcOutpoint:        vhtlcOutpoint,
+				ClaimReceivePkscript: claimScript,
+				CreatedAtUnix:        cutoff.Unix() - 7200,
+				UpdatedAtUnix: cutoff.Unix() - int64(
+					hashByte,
+				),
+			},
+		)
+		require.NoError(t, err)
+	}
+
+	expiredLegacyScript := []byte{0x51, 0x20, 0x01}
+	failedLegacyScript := []byte{0x51, 0x20, 0x02}
+	recentExpiredScript := []byte{0x51, 0x20, 0x03}
+	fundedExpiredScript := []byte{0x51, 0x20, 0x04}
+	completedScript := []byte{0x51, 0x20, 0x05}
+	openInvoiceScript := []byte{0x51, 0x20, 0x06}
+
+	// Eligible: terminal unfunded rows past cutoff with a claim script.
+	insertRow(
+		1, ReceiveStateExpired, cutoff.Add(-time.Minute), "",
+		expiredLegacyScript,
+	)
+	insertRow(2, ReceiveStateFailed, cutoff, "", failedLegacyScript)
+
+	// Excluded: still within grace window.
+	insertRow(
+		3, ReceiveStateExpired, cutoff.Add(time.Minute), "",
+		recentExpiredScript,
+	)
+
+	// Excluded: vHTLC was funded.
+	insertRow(
+		4, ReceiveStateExpired, cutoff.Add(-time.Hour),
+		"txid:0", fundedExpiredScript,
+	)
+
+	// Excluded: completed or still open.
+	insertRow(
+		5, ReceiveStateCompleted, cutoff.Add(-time.Hour),
+		"txid:1", completedScript,
+	)
+	insertRow(
+		6, ReceiveStateInvoiceCreated, cutoff.Add(-time.Hour), "",
+		openInvoiceScript,
+	)
+
+	// Excluded: post-fix expired row with no claim script allocated.
+	insertRow(7, ReceiveStateExpired, cutoff.Add(-time.Hour), "", nil)
+
+	scripts, err := store.ListExpiredUnfundedReceiveScripts(ctx, cutoff)
+	require.NoError(t, err)
+	require.ElementsMatch(
+		t, [][]byte{expiredLegacyScript, failedLegacyScript}, scripts,
+	)
+
+	scripts, err = store.ListCompletedReceiveClaimScripts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{completedScript}, scripts)
+}
+
+// TestStoreListCompletedPayRefundScripts covers cleanup after a server claim.
+func TestStoreListCompletedPayRefundScripts(t *testing.T) {
+	t.Parallel()
+
+	store := newTestSwapStore(t)
+	pub, err := btcec.ParsePubKey(testPubKeyBytes(1))
+	require.NoError(t, err)
+	client := &SwapClient{store: store}
+	preimage := lntypes.Preimage{1}
+	claimedScript := []byte{0x51, 0x20, 0x01}
+	for i, state := range []PayState{
+		PayStateCompleted, PayStateWaitingForClaim, PayStateRefunded,
+		PayStateCompleted, PayStateCompleted,
+	} {
+		session := &paySession{
+			client: client,
+			state:  state,
+			cfg: &InSwapConfig{
+				PaymentHash: lntypes.Hash{
+					byte(i + 1),
+				},
+			},
+			clientPubKey:   pub,
+			operatorPubKey: pub,
+			serverPubKey:   pub,
+			vhtlcOutpoint:  "funding:0",
+			refundReceiveScript: []byte{
+				0x51,
+				0x20,
+				byte(i + 1),
+			},
+			preimage: &preimage,
+		}
+		switch i {
+		case 3:
+			session.preimage = nil
+
+		case 4:
+			session.vhtlcOutpoint = ""
+		}
+
+		require.NoError(t, session.persist(t.Context()))
+	}
+
+	scripts, err := store.ListCompletedPayRefundScripts(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{claimedScript}, scripts)
+}

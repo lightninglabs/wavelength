@@ -323,6 +323,15 @@ type Server struct {
 	// actorProbes are published by closing daemonReady after actor startup.
 	actorProbes []actorProbe
 
+	// retiredSwapScriptsMu guards retiredSwapScripts, which the optional
+	// swap runtime provides for retired payout cleanup.
+	retiredSwapScriptsMu sync.Mutex
+	retiredSwapScripts   RetiredSwapScriptProvider
+
+	// receiveScriptCleanupRequests hands committed payouts to the janitor.
+	// The channel is published before wallet actors can notify it.
+	receiveScriptCleanupRequests chan []*vtxo.Descriptor
+
 	// chainParams identifies the active Bitcoin network. In lnd
 	// mode this is populated from the lnd connection; in lwwallet
 	// mode it is derived from the config's network string.
@@ -1810,6 +1819,8 @@ func (s *Server) runInner(ctx context.Context, shutdownFn func()) error {
 		ctx, retryRecoveryIndexerRPC,
 	)
 	defer stopHeightRepair()
+	stopReceiveScriptJanitor := s.startReceiveScriptJanitor(ctx)
+	defer stopReceiveScriptJanitor()
 
 	if s.isWalletReady() {
 		err := s.startWalletReadyServices(
@@ -5186,6 +5197,8 @@ func (s *Server) initOORActor(ctx context.Context,
 		LedgerSink:       fn.Some(ledger.NewSink(s.actorSystem)),
 		IncomingVTXOObserver: func(ctx context.Context,
 			descs []*vtxo.Descriptor) error {
+
+			s.queueReceiveScriptCleanup(descs)
 
 			return s.trackIncomingFraudVTXOs(ctx, descs)
 		},

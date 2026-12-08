@@ -270,6 +270,7 @@ type Querier interface {
 	// RestartMessage replay are silently ignored so the audit log stays
 	// at-most-once per outpoint+event.
 	InsertWalletUTXOLog(ctx context.Context, arg InsertWalletUTXOLogParams) error
+	IsOwnedReceiveScriptMaterialized(ctx context.Context, pkScript []byte) (bool, error)
 	ListActiveRounds(ctx context.Context) ([]Round, error)
 	// ListActivityEntries returns entries newest-first, paged by the immutable
 	// (created_at_unix, canonical_id) cursor so a row that transitions in place
@@ -399,6 +400,7 @@ type Querier interface {
 	// refresh sends and unilateral-exit legs. Other event types may also carry
 	// 36-byte natural keys, so the account/event shapes are part of the filter.
 	ListLegacyOutpointLedgerEntries(ctx context.Context) ([]LedgerEntry, error)
+	ListLegacyReceiveScriptChangeCandidates(ctx context.Context) ([]ListLegacyReceiveScriptChangeCandidatesRow, error)
 	// ListLiveVTXOAncestryPaths returns every ancestry row whose parent VTXO
 	// is non-terminal, mirroring the filter on ListLiveVTXOs. Used as a
 	// single batched companion query so descriptor materialization across
@@ -413,6 +415,7 @@ type Querier interface {
 	// Also filter on spent = FALSE to handle VTXOs marked spent via the earlier
 	// flag before the status field was introduced.
 	ListLiveVTXOs(ctx context.Context) ([]Vtxo, error)
+	ListMaterializedOwnedReceiveScriptsPendingUnregister(ctx context.Context) ([]OwnedReceiveScript, error)
 	// Status 1 = Completed, 2 = Failed (anchored to Go iota in
 	// db/credit_operation_store.go CreditOpStatus).
 	ListNonTerminalCreditOperations(ctx context.Context) ([]CreditOperation, error)
@@ -564,6 +567,7 @@ type Querier interface {
 	MarkBoardingSweepInputsStatus(ctx context.Context, arg MarkBoardingSweepInputsStatusParams) error
 	MarkBoardingSweepStatus(ctx context.Context, arg MarkBoardingSweepStatusParams) error
 	MarkOwnedReceiveScriptRegistered(ctx context.Context, arg MarkOwnedReceiveScriptRegisteredParams) (int64, error)
+	MarkOwnedReceiveScriptUnregistered(ctx context.Context, arg MarkOwnedReceiveScriptUnregisteredParams) (int64, error)
 	// Terminally fail the pending send intent anchored to the given outpoint,
 	// recording the reason and typed failure code. Idempotent: the status guard
 	// makes a repeat call (e.g. a second forfeit outpoint of the same intent) a

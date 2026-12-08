@@ -21,6 +21,7 @@ import (
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/round"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/clock"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -1160,4 +1161,218 @@ func buildTestOORPackageWithInput(t *testing.T, seed byte,
 	return sessionID, arkPSBT, []*psbt.Packet{checkpointRes.PSBT},
 		recipientOutpoint, recipientPkScript, int64(inputValue),
 		inputOutpoint
+}
+
+// TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery verifies
+// that UpsertOwnedReceiveScript persists registration metadata,
+// ListMaterializedOwnedReceiveScriptsPendingUnregister finds materialized
+// scripts by both pk_script and client_key_id, and
+// MarkOwnedReceiveScriptUnregistered excludes them idempotently.
+func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
+	t *testing.T) {
+
+	t.Parallel()
+
+	ctx := t.Context()
+	testDB := NewTestDB(t)
+	clk := clock.NewTestClock(time.Unix(1_700_000_000, 0).UTC())
+	artifactStore := newOORArtifactStoreFromBaseDB(testDB.BaseDB)
+	artifactStore.clock = clk
+
+	vtxoStore := NewVTXOPersistenceStore(
+		NewTransactionExecutor(
+			testDB.BaseDB,
+			func(tx *sql.Tx) RoundStore {
+				return testDB.WithTx(tx)
+			},
+			btclog.Disabled,
+		),
+		clk,
+	)
+
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	clientPrivA, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	clientPrivB, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	clientPrivC, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	keyA := keychain.KeyDescriptor{
+		KeyLocator: keychain.KeyLocator{
+			Family: 202,
+			Index:  1,
+		},
+		PubKey: clientPrivA.PubKey(),
+	}
+	keyB := keychain.KeyDescriptor{
+		KeyLocator: keychain.KeyLocator{
+			Family: 202,
+			Index:  2,
+		},
+		PubKey: clientPrivB.PubKey(),
+	}
+	keyC := keychain.KeyDescriptor{
+		KeyLocator: keychain.KeyLocator{
+			Family: 202,
+			Index:  3,
+		},
+		PubKey: clientPrivC.PubKey(),
+	}
+
+	scriptA := []byte{0x51, 0x20, 0x0a}
+	scriptBBase := []byte{0x51, 0x20, 0x0b}
+	scriptBAsset := []byte{0x51, 0x20, 0xbb}
+	scriptC := []byte{0x51, 0x20, 0x0c}
+	expiresAt := clk.Now().Add(24 * time.Hour)
+
+	walletSource := OwnedReceiveScriptSourceWallet
+
+	// Script A: BTC OOR change script, materialized by pk_script.
+	recA := OwnedReceiveScriptRecord{
+		PkScript:                scriptA,
+		ClientKey:               keyA,
+		OperatorPubKey:          operatorPriv.PubKey(),
+		ExitDelay:               144,
+		Source:                  walletSource,
+		CreatedAt:               clk.Now(),
+		RegistrationLabel:       "oor change",
+		RegistrationExpiresAt:   expiresAt,
+		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
+	}
+	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recA))
+
+	// Script B: Asset OOR change script whose materialized VTXO carries a
+	// composed pk_script but shares the same client_key_id.
+	recB := OwnedReceiveScriptRecord{
+		PkScript:                scriptBBase,
+		ClientKey:               keyB,
+		OperatorPubKey:          operatorPriv.PubKey(),
+		ExitDelay:               144,
+		Source:                  walletSource,
+		CreatedAt:               clk.Now().Add(time.Second),
+		RegistrationLabel:       "oor change",
+		RegistrationExpiresAt:   expiresAt,
+		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
+	}
+	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recB))
+
+	// Script C: Registered script with no materialized VTXO yet.
+	recC := OwnedReceiveScriptRecord{
+		PkScript:                scriptC,
+		ClientKey:               keyC,
+		OperatorPubKey:          operatorPriv.PubKey(),
+		ExitDelay:               144,
+		Source:                  walletSource,
+		CreatedAt:               clk.Now().Add(2 * time.Second),
+		RegistrationLabel:       "swap-receive-claim",
+		RegistrationExpiresAt:   expiresAt,
+		RegistrationCompletedAt: fn.Some(clk.Now()),
+		SingleUse:               true,
+	}
+	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recC))
+
+	// Re-upserting without registration metadata must preserve the stored
+	// label and expiry.
+	require.NoError(
+		t,
+		artifactStore.UpsertOwnedReceiveScript(
+			ctx, OwnedReceiveScriptRecord{
+				PkScript:       scriptA,
+				ClientKey:      keyA,
+				OperatorPubKey: operatorPriv.PubKey(),
+				ExitDelay:      144,
+				Source:         OwnedReceiveScriptSourceSync,
+				CreatedAt:      clk.Now(),
+			},
+		),
+	)
+	gotA, err := artifactStore.LookupOwnedReceiveScript(ctx, scriptA)
+	require.NoError(t, err)
+	require.Equal(t, "oor change", gotA.RegistrationLabel)
+	require.Equal(t, expiresAt, gotA.RegistrationExpiresAt)
+	require.True(t, gotA.UnregisteredAt.IsNone())
+	require.True(t, gotA.SingleUse)
+
+	// Materialize VTXOs for scripts A (direct pk_script match) and B
+	// (composed asset pk_script matched via client_key_id).
+	require.NoError(
+		t,
+		vtxoStore.SaveVTXO(
+			ctx, &vtxo.Descriptor{
+				Outpoint: wire.OutPoint{
+					Hash:  chainhash.Hash{0x01},
+					Index: 0,
+				},
+				RoundID:        "round-1",
+				Amount:         10_000,
+				PkScript:       scriptA,
+				RelativeExpiry: 144,
+				ClientKey:      keyA,
+				OperatorKey:    operatorPriv.PubKey(),
+				Status:         vtxo.VTXOStatusLive,
+			},
+		),
+	)
+	require.NoError(
+		t,
+		vtxoStore.SaveVTXO(
+			ctx, &vtxo.Descriptor{
+				Outpoint: wire.OutPoint{
+					Hash:  chainhash.Hash{0x02},
+					Index: 0,
+				},
+				RoundID:        "round-1",
+				Amount:         1_000,
+				PkScript:       scriptBAsset,
+				RelativeExpiry: 144,
+				ClientKey:      keyB,
+				OperatorKey:    operatorPriv.PubKey(),
+				Status:         vtxo.VTXOStatusLive,
+			},
+		),
+	)
+
+	pending, err := artifactStore.ListMaterializedPendingUnregister(ctx)
+	require.NoError(t, err)
+	require.Len(t, pending, 2)
+	require.Equal(t, scriptA, pending[0].PkScript)
+	require.Equal(t, scriptBBase, pending[1].PkScript)
+
+	// A sweep holding the old window must leave a renewed row untouched.
+	recA.RegistrationExpiresAt = expiresAt.Add(time.Hour)
+	require.NoError(t, artifactStore.UpsertOwnedReceiveScript(ctx, recA))
+	marked, err := artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
+	)
+	require.NoError(t, err)
+	require.False(t, marked)
+
+	gotA, err = artifactStore.LookupOwnedReceiveScript(ctx, scriptA)
+	require.NoError(t, err)
+	require.True(t, gotA.UnregisteredAt.IsNone())
+
+	// Mark the current window twice to verify idempotency and exclusion.
+	marked, err = artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
+	)
+	require.NoError(t, err)
+	require.True(t, marked)
+	marked, err = artifactStore.MarkOwnedReceiveScriptUnregistered(
+		ctx, *gotA,
+	)
+	require.NoError(t, err)
+	require.False(t, marked)
+
+	gotA, err = artifactStore.LookupOwnedReceiveScript(ctx, scriptA)
+	require.NoError(t, err)
+	require.True(t, gotA.UnregisteredAt.IsSome())
+
+	pending, err = artifactStore.ListMaterializedPendingUnregister(ctx)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, scriptBBase, pending[0].PkScript)
 }

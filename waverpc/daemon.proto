@@ -963,6 +963,16 @@ message NewReceiveScriptRequest {
     // prefix keys with an application or tenant identity when they share one
     // daemon.
     string idempotency_key = 2;
+
+    // single_use opts into automatic cleanup after the wallet receives the
+    // output. Labels are informational and do not affect cleanup.
+    bool single_use = 3;
+
+    // defer_registration persists the destination without contacting the
+    // indexer. A subsequent call with the same key and defer_registration
+    // unset registers the same destination. Requires a single-use allocation
+    // and a non-empty idempotency key.
+    bool defer_registration = 4;
 }
 
 message NewReceiveScriptResponse {
@@ -984,6 +994,10 @@ message NewReceiveScriptResponse {
     // expires_at_unix_s is the absolute indexer registration expiry used for
     // this receive script.
     uint64 expires_at_unix_s = 6;
+
+    // registration_deferred indicates the saved destination still needs
+    // to be registered before it can receive an off-chain output.
+    bool registration_deferred = 7;
 }
 
 message ReceiveAuthKeyRequest {

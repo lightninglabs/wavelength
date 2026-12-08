@@ -66,6 +66,10 @@ const (
 	// negotiated refund locktime so the client does not start or continue a
 	// swap when the refund path is already imminent.
 	defaultRefundLocktimeBuffer = uint32(1)
+
+	// swapReceiveClaimScriptLabel identifies single-use receive scripts
+	// allocated for claiming funded receive-swap vHTLCs.
+	swapReceiveClaimScriptLabel = "swap-receive-claim"
 )
 
 type outSwapOnionDecoder func(ReceiveAuthKey, lntypes.Hash,
@@ -682,20 +686,6 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		return fmt.Errorf("get receive auth key: %w", err)
 	}
 
-	claimReceiveInfo, err := s.client.daemon.AllocateReceiveScript(ctx, "")
-	if err != nil {
-		return fmt.Errorf("allocate claim receive script: %w", err)
-	}
-	if claimReceiveInfo == nil {
-		return fmt.Errorf("claim receive script is required")
-	}
-	if len(claimReceiveInfo.PubKeyXOnly) == 0 {
-		return fmt.Errorf("claim receive pubkey is required")
-	}
-	if len(claimReceiveInfo.PkScript) == 0 {
-		return fmt.Errorf("claim receive script is required")
-	}
-
 	// Receive setup is the one session edge that prepares external
 	// metadata before the first durable row exists. The server's route hint
 	// allocation is lease-like, and the SDK invoice generator only encodes
@@ -836,12 +826,6 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		s.clientPubKey = clientKey
 		s.operatorPubKey = operatorKey
 		s.paymentAddr = inv.Terms.PaymentAddr
-		s.claimReceivePubKey = append(
-			[]byte(nil), claimReceiveInfo.PubKeyXOnly...,
-		)
-		s.claimReceiveScript = append(
-			[]byte(nil), claimReceiveInfo.PkScript...,
-		)
 
 		return s.transition(receiveEventInvoiceCreated)
 	})
@@ -1799,9 +1783,6 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.ensureClaimReceiveInfo(ctx); err != nil {
-		return err
-	}
 	if err := s.ensureReceiveClaimRecoveryArmed(ctx); err != nil {
 		return err
 	}
@@ -1832,6 +1813,16 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		}
 
 		return waitForFixedPoll(ctx, s.client.waitPollInterval)
+	}
+
+	if err := s.ensureClaimReceiveInfo(ctx); err != nil {
+		if escalateErr := s.maybeEscalateReceiveClaimRecovery(
+			ctx, err,
+		); escalateErr != nil {
+			return newRetryableActionError(escalateErr)
+		}
+
+		return err
 	}
 
 	claimSessionID, err := s.client.claimReceiveVHTLC(
@@ -2057,33 +2048,62 @@ func (s *ReceiveSession) handleFailedClaimSession(ctx context.Context,
 	return waitForFixedPoll(ctx, s.client.waitPollInterval)
 }
 
-// ensureClaimReceiveInfo recovers a missing claim destination for legacy or
-// manually constructed sessions before submitting the claim spend.
+// ensureClaimReceiveInfo activates the saved destination before a cooperative
+// claim. A legacy session can already have an active destination.
 func (s *ReceiveSession) ensureClaimReceiveInfo(ctx context.Context) error {
 	if len(s.claimReceivePubKey) != 0 && len(s.claimReceiveScript) != 0 {
 		return nil
 	}
 
-	receiveInfo, err := s.client.daemon.AllocateReceiveScript(ctx, "")
+	receiveInfo, err := s.allocateClaimReceiveInfo(ctx, false)
 	if err != nil {
-
-		// The destination is derived by the daemon, so an allocation
-		// failure is not a durable claim outcome.
+		return err
+	}
+	if receiveInfo.RegistrationDeferred {
 		return newRetryableActionError(
+			fmt.Errorf("claim receive script was not registered"),
+		)
+	}
+
+	return s.persistClaimReceiveInfo(ctx, receiveInfo)
+}
+
+// allocateClaimReceiveInfo uses one key for local recovery setup and later
+// indexer registration so both paths name the same output through crashes.
+func (s *ReceiveSession) allocateClaimReceiveInfo(ctx context.Context,
+	deferRegistration bool) (*ReceiveInfo, error) {
+
+	idempotencyKey := fmt.Sprintf("%s:%x", swapReceiveClaimScriptLabel,
+		s.PaymentHash[:])
+	receiveInfo, err := allocateSingleUseReceiveScript(
+		ctx, s.client.daemon, swapReceiveClaimScriptLabel,
+		idempotencyKey, deferRegistration,
+	)
+	if err != nil {
+		return nil, newRetryableActionError(
 			fmt.Errorf("allocate claim receive script: %w", err),
 		)
 	}
+
 	if receiveInfo == nil {
-		return fmt.Errorf("claim receive script is required")
+		return nil, fmt.Errorf("claim receive script is required")
 	}
 	if len(receiveInfo.PubKeyXOnly) == 0 {
-		return fmt.Errorf("claim receive pubkey is required")
+		return nil, fmt.Errorf("claim receive pubkey is required")
 	}
 	if len(receiveInfo.PkScript) == 0 {
-		return fmt.Errorf("claim receive script is required")
+		return nil, fmt.Errorf("claim receive script is required")
 	}
 
-	return s.mutateAndPersist(ctx, func() error {
+	return receiveInfo, nil
+}
+
+// persistClaimReceiveInfo records a destination only after registration, so a
+// restored session knows whether it still needs to activate its allocation.
+func (s *ReceiveSession) persistClaimReceiveInfo(ctx context.Context,
+	receiveInfo *ReceiveInfo) error {
+
+	err := s.mutateAndPersist(ctx, func() error {
 		s.claimReceivePubKey = append(
 			[]byte(nil), receiveInfo.PubKeyXOnly...,
 		)
@@ -2093,6 +2113,14 @@ func (s *ReceiveSession) ensureClaimReceiveInfo(ctx context.Context) error {
 
 		return nil
 	})
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("persist claim receive destination: %w",
+				err),
+		)
+	}
+
+	return nil
 }
 
 // ensureReceiveClaimStillPossible prevents a cooperative send from exposing the

@@ -21,6 +21,9 @@ type Querier interface {
 	InsertPaySwap(ctx context.Context, arg InsertPaySwapParams) (int64, error)
 	// Admission never replaces a session already owned by another caller.
 	InsertReceiveSwap(ctx context.Context, arg InsertReceiveSwapParams) (int64, error)
+	ListCompletedPayRefundScripts(ctx context.Context) ([][]byte, error)
+	ListCompletedReceiveClaimScripts(ctx context.Context) ([][]byte, error)
+	ListExpiredUnfundedReceiveClaimScripts(ctx context.Context, deadlineUnix int64) ([][]byte, error)
 	ListPaySwaps(ctx context.Context) ([]PaySwap, error)
 	ListPendingPaySwaps(ctx context.Context) ([]PaySwap, error)
 	ListPendingReceiveSwaps(ctx context.Context) ([]ReceiveSwap, error)

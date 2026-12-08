@@ -1,7 +1,9 @@
 package swaps
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -893,6 +895,94 @@ type DaemonConn interface {
 	// daemon identity key.
 	SignIdentitySchnorr(ctx context.Context, message,
 		tag []byte) ([]byte, error)
+}
+
+// IdempotentReceiveScriptAllocator is an optional DaemonConn capability that
+// allocates a receive destination with a caller-supplied idempotency key so
+// crashes between remote registration and local persistence reuse the exact
+// same script on retry.
+type IdempotentReceiveScriptAllocator interface {
+	AllocateReceiveScriptWithKey(ctx context.Context, label,
+		idempotencyKey string) (*ReceiveInfo, error)
+}
+
+// SingleUseReceiveScriptAllocator is an optional DaemonConn capability for
+// disposable destinations, including local-only setup before recovery is armed.
+type SingleUseReceiveScriptAllocator interface {
+	AllocateSingleUseReceiveScript(ctx context.Context, label,
+		idempotencyKey string,
+		deferRegistration bool) (*ReceiveInfo, error)
+}
+
+// FindWalletPayout checks for a live indexed payout and falls back to local
+// materialization evidence when the script is retired or the indexer lags.
+func FindWalletPayout(ctx context.Context, daemon DaemonConn,
+	pkScript []byte) (*VTXOInfo, error) {
+
+	payout, indexErr := daemon.FindLiveVTXOByPkScript(ctx, pkScript)
+	if payout != nil && indexErr == nil {
+		return payout, nil
+	}
+
+	payout, localErr := FindLocalWalletPayout(ctx, daemon, pkScript)
+	if payout != nil && localErr == nil {
+		return payout, nil
+	}
+
+	return nil, errors.Join(indexErr, localErr)
+}
+
+// FindLocalWalletPayout queries the wallet's materialized outputs. Older
+// adapters can supply their local live and spent inventory.
+func FindLocalWalletPayout(ctx context.Context, daemon DaemonConn,
+	pkScript []byte) (*VTXOInfo, error) {
+
+	if finder, ok := daemon.(interface {
+		FindLocalVTXOByPkScript(context.Context,
+			[]byte) (*VTXOInfo, error)
+	}); ok {
+		return finder.FindLocalVTXOByPkScript(ctx, pkScript)
+	}
+
+	for _, list := range []func(context.Context) ([]VTXOInfo, error){
+		daemon.ListLiveVTXOs, daemon.ListSpentVTXOs,
+	} {
+		vtxos, err := list(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range vtxos {
+			if bytes.Equal(vtxos[i].PkScript, pkScript) {
+				return &vtxos[i], nil
+			}
+		}
+	}
+
+	return nil, nil
+}
+
+// allocateSingleUseReceiveScript prefers explicit cleanup and deferral support.
+// Older daemon adapters still provide an already registered destination.
+func allocateSingleUseReceiveScript(ctx context.Context, daemon DaemonConn,
+	label, idempotencyKey string,
+	deferRegistration bool) (*ReceiveInfo, error) {
+
+	if allocator, ok := daemon.(SingleUseReceiveScriptAllocator); ok {
+		return allocator.AllocateSingleUseReceiveScript(
+			ctx, label, idempotencyKey, deferRegistration,
+		)
+	}
+
+	if idempotencyKey != "" {
+		allocator, ok := daemon.(IdempotentReceiveScriptAllocator)
+		if ok {
+			return allocator.AllocateReceiveScriptWithKey(
+				ctx, label, idempotencyKey,
+			)
+		}
+	}
+
+	return daemon.AllocateReceiveScript(ctx, label)
 }
 
 // CustomInput aliases the Ark SDK's typed custom OOR input.

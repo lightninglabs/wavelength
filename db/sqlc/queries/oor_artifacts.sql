@@ -153,25 +153,46 @@ INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at, single_use
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, NULL, NULL, NULL, NULL, NULL
+    $1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, NULL, $10, NULL, $11
 )
 ON CONFLICT (pk_script) DO UPDATE SET
     client_key_id = EXCLUDED.client_key_id,
     operator_pubkey = EXCLUDED.operator_pubkey,
     exit_delay = EXCLUDED.exit_delay,
     source = EXCLUDED.source,
-    last_used_at = EXCLUDED.last_used_at;
+    last_used_at = EXCLUDED.last_used_at,
+    registration_label = COALESCE(
+        EXCLUDED.registration_label,
+        owned_receive_scripts.registration_label
+    ),
+    registration_expires_at = COALESCE(
+        EXCLUDED.registration_expires_at,
+        owned_receive_scripts.registration_expires_at
+    ),
+    registration_completed_at = COALESCE(
+        EXCLUDED.registration_completed_at,
+        owned_receive_scripts.registration_completed_at
+    ),
+    single_use = CASE
+        WHEN EXCLUDED.registration_completed_at IS NOT NULL
+        THEN EXCLUDED.single_use
+        ELSE owned_receive_scripts.single_use
+    END,
+    unregistered_at = CASE
+        WHEN EXCLUDED.registration_completed_at IS NOT NULL THEN NULL
+        ELSE owned_receive_scripts.unregistered_at
+    END;
 
 -- name: InsertIdempotentOwnedReceiveScript :execrows
 INSERT INTO owned_receive_scripts (
     pk_script, client_key_id, operator_pubkey, exit_delay, source,
     created_at, last_used_at, idempotency_key, registration_label,
     registration_expires_at, registration_rpc_key,
-    registration_completed_at
+    registration_completed_at, unregistered_at, single_use
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, $12
 )
 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;
 
@@ -179,7 +200,8 @@ ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;
 UPDATE owned_receive_scripts
 SET registration_expires_at = sqlc.arg(next_expires_at),
     registration_rpc_key = sqlc.arg(next_rpc_key),
-    registration_completed_at = NULL
+    registration_completed_at = NULL,
+    unregistered_at = NULL
 WHERE idempotency_key = sqlc.arg(idempotency_key)
   AND registration_rpc_key = sqlc.arg(expected_rpc_key)
   AND registration_expires_at = sqlc.arg(expected_expires_at)
@@ -192,6 +214,15 @@ WHERE idempotency_key = $1
   AND registration_rpc_key = $2
   AND registration_completed_at IS NULL;
 
+-- name: MarkOwnedReceiveScriptUnregistered :execrows
+UPDATE owned_receive_scripts
+SET unregistered_at = sqlc.arg(unregistered_at)
+WHERE pk_script = sqlc.arg(pk_script)
+  AND unregistered_at IS NULL
+  AND registration_rpc_key IS NOT DISTINCT FROM sqlc.narg(expected_rpc_key)
+  AND registration_expires_at IS NOT DISTINCT FROM sqlc.narg(expected_expires_at)
+  AND registration_completed_at IS NOT DISTINCT FROM sqlc.narg(expected_completed_at);
+
 -- name: GetOwnedReceiveScript :one
 SELECT * FROM owned_receive_scripts
 WHERE pk_script = $1;
@@ -203,3 +234,38 @@ WHERE idempotency_key = $1;
 -- name: ListOwnedReceiveScripts :many
 SELECT * FROM owned_receive_scripts
 ORDER BY created_at DESC;
+
+-- name: ListMaterializedOwnedReceiveScriptsPendingUnregister :many
+SELECT ors.*
+FROM owned_receive_scripts ors
+WHERE ors.unregistered_at IS NULL
+  AND ors.single_use
+  AND EXISTS (
+      SELECT 1
+      FROM vtxos v
+      WHERE v.pk_script = ors.pk_script
+         OR (ors.client_key_id IS NOT NULL
+             AND v.client_key_id = ors.client_key_id)
+  )
+ORDER BY ors.created_at ASC;
+
+-- name: IsOwnedReceiveScriptMaterialized :one
+SELECT EXISTS (
+    SELECT 1
+    FROM vtxos v
+    WHERE v.pk_script = sqlc.arg(pk_script)
+);
+
+-- name: ListLegacyReceiveScriptChangeCandidates :many
+SELECT ors.pk_script, v.outpoint_index, d.request_data
+FROM owned_receive_scripts ors
+JOIN vtxos v ON (
+    v.pk_script = ors.pk_script OR v.client_key_id = ors.client_key_id
+)
+JOIN oor_dispatch_attempts d ON d.session_id = v.outpoint_hash
+WHERE ors.unregistered_at IS NULL
+  AND NOT ors.single_use
+  AND ors.registration_completed_at IS NULL
+  AND ors.idempotency_key IS NULL
+  AND ors.source = 0
+ORDER BY ors.created_at ASC;

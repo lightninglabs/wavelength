@@ -208,10 +208,30 @@ type OORArtifactStore interface {
 	MarkOwnedReceiveScriptRegistered(ctx context.Context,
 		arg sqlc.MarkOwnedReceiveScriptRegisteredParams) (int64, error)
 
+	// MarkOwnedReceiveScriptUnregistered records that one script's remote
+	// indexer registration has been removed or expired.
+	MarkOwnedReceiveScriptUnregistered(ctx context.Context,
+		arg sqlc.MarkOwnedReceiveScriptUnregisteredParams) (
+		int64,
+		error,
+	)
+
 	ListOwnedReceiveScripts(ctx context.Context) (
 		[]sqlc.OwnedReceiveScript,
 		error,
 	)
+
+	// ListMaterializedOwnedReceiveScriptsPendingUnregister returns
+	// single-use scripts that have already materialized a VTXO
+	// and have not yet been marked unregistered.
+	ListMaterializedOwnedReceiveScriptsPendingUnregister(
+		ctx context.Context) ([]sqlc.OwnedReceiveScript, error)
+
+	IsOwnedReceiveScriptMaterialized(ctx context.Context,
+		pkScript []byte) (bool, error)
+
+	ListLegacyReceiveScriptChangeCandidates(ctx context.Context) (
+		[]sqlc.ListLegacyReceiveScriptChangeCandidatesRow, error)
 }
 
 // BatchedOORArtifactStore combines OOR artifact queries with batched
@@ -319,6 +339,13 @@ type OwnedReceiveScriptRecord struct {
 	// RegistrationCompletedAt is set after the indexer acknowledges the
 	// registration. An absent value means retry must resume registration.
 	RegistrationCompletedAt fn.Option[time.Time]
+
+	// SingleUse allows cleanup after the wallet materializes the payout.
+	SingleUse bool
+
+	// UnregisteredAt is set once the script's indexer registration has
+	// been removed (or proven expired) so cleanup sweeps skip it.
+	UnregisteredAt fn.Option[time.Time]
 }
 
 // OORArtifactPersistenceStore persists OOR artifacts and query surfaces needed
@@ -949,20 +976,44 @@ func (s *OORArtifactPersistenceStore) UpsertOwnedReceiveScript(
 			return fmt.Errorf("register client key: %w", err)
 		}
 
-		return q.UpsertOwnedReceiveScript(ctx,
-			sqlc.UpsertOwnedReceiveScriptParams{
-				PkScript: rec.PkScript,
-				ClientKeyID: sql.NullInt64{
-					Int64: clientKeyID,
-					Valid: true,
-				},
-				OperatorPubkey: operatorPubkey,
-				ExitDelay:      rec.ExitDelay,
-				Source:         sourceCode,
-				CreatedAt:      createdAtUnix,
-				LastUsedAt:     lastUsedAt,
-			},
+		var registrationLabel sql.NullString
+		if rec.RegistrationLabel != "" {
+			registrationLabel = sql.NullString{
+				String: rec.RegistrationLabel,
+				Valid:  true,
+			}
+		}
+
+		var registrationExpiresAt sql.NullInt64
+		if !rec.RegistrationExpiresAt.IsZero() {
+			registrationExpiresAt = sql.NullInt64{
+				Int64: rec.RegistrationExpiresAt.Unix(),
+				Valid: true,
+			}
+		}
+
+		regCompletedAt := nullUnixFromOptionTime(
+			rec.RegistrationCompletedAt,
 		)
+
+		params := sqlc.UpsertOwnedReceiveScriptParams{
+			PkScript: rec.PkScript,
+			ClientKeyID: sql.NullInt64{
+				Int64: clientKeyID,
+				Valid: true,
+			},
+			OperatorPubkey:          operatorPubkey,
+			ExitDelay:               rec.ExitDelay,
+			Source:                  sourceCode,
+			CreatedAt:               createdAtUnix,
+			LastUsedAt:              lastUsedAt,
+			RegistrationLabel:       registrationLabel,
+			RegistrationExpiresAt:   registrationExpiresAt,
+			RegistrationCompletedAt: regCompletedAt,
+			SingleUse:               rec.SingleUse,
+		}
+
+		return q.UpsertOwnedReceiveScript(ctx, params)
 	})
 }
 
@@ -1050,6 +1101,7 @@ func (s *OORArtifactPersistenceStore) AdmitIdempotentOwnedReceiveScript(
 
 			return validateOwnedReceiveScriptReplay(
 				*result, candidate.RegistrationLabel,
+				candidate.SingleUse,
 			)
 
 		case !errors.Is(err, sql.ErrNoRows):
@@ -1106,6 +1158,7 @@ func (s *OORArtifactPersistenceStore) AdmitIdempotentOwnedReceiveScript(
 					String: candidate.RegistrationRPCKey,
 					Valid:  true,
 				},
+				SingleUse: candidate.SingleUse,
 			},
 		)
 		if err != nil {
@@ -1136,6 +1189,7 @@ func (s *OORArtifactPersistenceStore) AdmitIdempotentOwnedReceiveScript(
 
 		if matchErr := validateOwnedReceiveScriptReplay(
 			*winner, candidate.RegistrationLabel,
+			candidate.SingleUse,
 		); matchErr != nil {
 			return nil, false, matchErr
 		}
@@ -1163,7 +1217,7 @@ func (s *OORArtifactPersistenceStore) RenewOwnedReceiveScriptRegistration(
 	}
 
 	if err := validateOwnedReceiveScriptReplay(
-		existing, existing.RegistrationLabel,
+		existing, existing.RegistrationLabel, existing.SingleUse,
 	); err != nil {
 		return nil, err
 	}
@@ -1243,6 +1297,7 @@ func (s *OORArtifactPersistenceStore) RenewOwnedReceiveScriptRegistration(
 
 			if err := validateOwnedReceiveScriptReplay(
 				*result, existing.RegistrationLabel,
+				existing.SingleUse,
 			); err != nil {
 				return err
 			}
@@ -1342,6 +1397,54 @@ func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptRegistered(
 	})
 }
 
+// MarkOwnedReceiveScriptUnregistered records that the particular registration
+// was removed or expired. A renewed or already retired registration is ignored.
+func (s *OORArtifactPersistenceStore) MarkOwnedReceiveScriptUnregistered(
+	ctx context.Context, rec OwnedReceiveScriptRecord) (bool, error) {
+
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("store must be provided")
+	}
+
+	if len(rec.PkScript) == 0 {
+		return false, fmt.Errorf("pk script must be provided")
+	}
+
+	params := sqlc.MarkOwnedReceiveScriptUnregisteredParams{
+		PkScript: rec.PkScript,
+		ExpectedRpcKey: sql.NullString{
+			String: rec.RegistrationRPCKey,
+			Valid:  rec.RegistrationRPCKey != "",
+		},
+		ExpectedExpiresAt: sql.NullInt64{
+			Int64: rec.RegistrationExpiresAt.Unix(),
+			Valid: !rec.RegistrationExpiresAt.IsZero(),
+		},
+		ExpectedCompletedAt: nullUnixFromOptionTime(
+			rec.RegistrationCompletedAt,
+		),
+	}
+
+	var marked bool
+	err := s.db.ExecTx(
+		ctx, WriteTxOption(),
+		func(q OORArtifactStore) error {
+			params.UnregisteredAt = sql.NullInt64{
+				Int64: s.clock.Now().Unix(),
+				Valid: true,
+			}
+			rows, err := q.MarkOwnedReceiveScriptUnregistered(
+				ctx, params,
+			)
+			marked = rows == 1
+
+			return err
+		},
+	)
+
+	return marked, err
+}
+
 // LookupOwnedReceiveScript loads one owned receive script metadata row by
 // pkScript.
 //
@@ -1413,8 +1516,12 @@ func ownedReceiveScriptRowToRecord(ctx context.Context, q OORArtifactStore,
 		RegistrationLabel:     row.RegistrationLabel.String,
 		RegistrationExpiresAt: nullUnixTime(row.RegistrationExpiresAt),
 		RegistrationRPCKey:    row.RegistrationRpcKey.String,
+		SingleUse:             row.SingleUse,
 		RegistrationCompletedAt: optionTimeFromNullUnix(
 			row.RegistrationCompletedAt,
+		),
+		UnregisteredAt: optionTimeFromNullUnix(
+			row.UnregisteredAt,
 		),
 	}, nil
 }
@@ -1484,10 +1591,11 @@ func validateIdempotentOwnedReceiveScript(rec OwnedReceiveScriptRecord,
 // fingerprint. Server-selected key, script, terms, expiry, and remote request
 // key always come from the first durable winner.
 func validateOwnedReceiveScriptReplay(existing OwnedReceiveScriptRecord,
-	label string) error {
+	label string, singleUse bool) error {
 
-	if existing.RegistrationLabel != label {
-		return fmt.Errorf("%w: label differs",
+	if existing.RegistrationLabel != label ||
+		existing.SingleUse != singleUse {
+		return fmt.Errorf("%w: label or single-use setting differs",
 			ErrOwnedReceiveScriptReplayMismatch)
 	}
 
@@ -1541,6 +1649,85 @@ func (s *OORArtifactPersistenceStore) ListOwnedReceiveScripts(
 	}
 
 	return records, nil
+}
+
+// ListMaterializedPendingUnregister returns labeled owned receive scripts that
+// already have a materialized VTXO row and have not yet been marked
+// unregistered.
+func (s *OORArtifactPersistenceStore) ListMaterializedPendingUnregister(
+	ctx context.Context) ([]OwnedReceiveScriptRecord, error) {
+
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("store must be provided")
+	}
+
+	readTx := ReadTxOption()
+
+	var records []OwnedReceiveScriptRecord
+
+	err := s.db.ExecTx(ctx, readTx, func(q OORArtifactStore) error {
+		rows, err := q.
+			ListMaterializedOwnedReceiveScriptsPendingUnregister(
+				ctx,
+			)
+		if err != nil {
+			return err
+		}
+
+		records = make([]OwnedReceiveScriptRecord, 0, len(rows))
+		for i := range rows {
+			rec, err := ownedReceiveScriptRowToRecord(
+				ctx, q, rows[i],
+			)
+			if err != nil {
+				return err
+			}
+
+			records = append(records, *rec)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return records, nil
+}
+
+// HasMaterializedReceiveOutput checks for a locally persisted output at
+// an exact receive script. Swap claim outputs have no asset commitment.
+func (s *OORArtifactPersistenceStore) HasMaterializedReceiveOutput(
+	ctx context.Context, pkScript []byte) (bool, error) {
+
+	var materialized bool
+	err := s.db.ExecTx(ctx, ReadTxOption(), func(q OORArtifactStore) error {
+		var err error
+		materialized, err = q.IsOwnedReceiveScriptMaterialized(
+			ctx, pkScript,
+		)
+
+		return err
+	})
+
+	return materialized, err
+}
+
+// ListLegacyReceiveScriptChangeCandidates loads the durable caller-recipient
+// proof for materialized outputs that predate single-use tagging.
+func (s *OORArtifactPersistenceStore) ListLegacyReceiveScriptChangeCandidates(
+	ctx context.Context) ([]sqlc.ListLegacyReceiveScriptChangeCandidatesRow,
+	error) {
+
+	var candidates []sqlc.ListLegacyReceiveScriptChangeCandidatesRow
+	err := s.db.ExecTx(ctx, ReadTxOption(), func(q OORArtifactStore) error {
+		var err error
+		candidates, err = q.ListLegacyReceiveScriptChangeCandidates(ctx)
+
+		return err
+	})
+
+	return candidates, err
 }
 
 // materializePackageBundle assembles one fully populated package bundle from a
