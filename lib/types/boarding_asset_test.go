@@ -342,3 +342,47 @@ func TestBoardingAssetAuthRecords(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+// TestEffectiveAssetCarrierFloor checks that an advertised asset carrier floor
+// applies independently of the plain Bitcoin VTXO minimum down to P2TR dust,
+// and falls back to MinVTXOAmountFloor when unset.
+func TestEffectiveAssetCarrierFloor(t *testing.T) {
+	t.Parallel()
+
+	var nilTerms *OperatorTerms
+	require.Zero(t, nilTerms.EffectiveAssetCarrierFloor())
+
+	// Legacy operators without an advertised asset carrier floor fall back
+	// to MinVTXOAmountFloor.
+	legacy := &OperatorTerms{
+		DustLimit:     1_000,
+		MinVTXOAmount: 1_000,
+	}
+	require.EqualValues(t, 1_000, legacy.EffectiveAssetCarrierFloor())
+
+	// An advertised 330-sat asset carrier floor stays 330 even when
+	// MinVTXOAmount and DustLimit are 1,000 sats for plain Bitcoin VTXOs.
+	split := &OperatorTerms{
+		DustLimit:         1_000,
+		MinVTXOAmount:     1_000,
+		AssetCarrierFloor: 330,
+	}
+	require.EqualValues(t, 1_000, split.MinVTXOAmountFloor())
+	require.EqualValues(t, 330, split.EffectiveAssetCarrierFloor())
+
+	// A sub-dust floor clamps up to the 330-sat P2TR dust limit.
+	subDust := &OperatorTerms{
+		MinVTXOAmount:     1_000,
+		AssetCarrierFloor: 200,
+	}
+	require.EqualValues(t, 330, subDust.EffectiveAssetCarrierFloor())
+
+	// A positive sub-dust fallback also clamps up to the 330-sat P2TR dust
+	// limit so client and operator agree when AssetCarrierFloor is unset.
+	subDustFallback := &OperatorTerms{
+		MinVTXOAmount: 300,
+	}
+	require.EqualValues(
+		t, 330, subDustFallback.EffectiveAssetCarrierFloor(),
+	)
+}

@@ -52,9 +52,9 @@ type CarrierPlanRequest struct {
 	// change).
 	NewAssetLeafCount int
 
-	// OutputFloor is the operator's minimum VTXO carrier value
-	// (min_vtxo_amount_sat). Every new asset leaf receives exactly this
-	// value out of the leased float.
+	// OutputFloor is the operator's asset carrier floor
+	// (asset_carrier_floor_sat, falling back to min_vtxo_amount_sat). Every
+	// new asset leaf receives exactly this value out of the leased float.
 	OutputFloor btcutil.Amount
 
 	// LeaseValue is the full Bitcoin value of the operator carrier-float
