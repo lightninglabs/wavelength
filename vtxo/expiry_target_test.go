@@ -148,6 +148,12 @@ func TestIndexedAncestryChainDepthFloor(t *testing.T) {
 			reported:  0,
 			expected:  0,
 		},
+		{
+			name:      "overstated round direct depth",
+			candidate: roundCandidate,
+			reported:  2,
+			expected:  0,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

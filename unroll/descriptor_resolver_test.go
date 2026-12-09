@@ -2,6 +2,8 @@ package unroll
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -92,6 +94,23 @@ func makeValidDescriptor(t *testing.T) *vtxo.Descriptor {
 	}
 }
 
+// targetRoundOutput points desc at an output created by its first ancestry
+// tree, the shape of a VTXO that came straight from a round.
+func targetRoundOutput(t *testing.T, desc *vtxo.Descriptor) {
+	t.Helper()
+
+	root := desc.Ancestry[0].TreePath.Root
+	root.Outputs = []*wire.TxOut{{
+		Value: 1,
+		PkScript: []byte{
+			0x51,
+		},
+	}}
+	txid, err := root.TXID()
+	require.NoError(t, err)
+	desc.Outpoint = wire.OutPoint{Hash: txid, Index: 0}
+}
+
 // TestDescriptorResolverMultiTreePopulatesEveryFragment verifies that
 // the resolver iterates every entry in `desc.Ancestry` and appends each
 // fragment's TreePath into `mat.TreePaths`. This is the wire-up that
@@ -118,6 +137,7 @@ func TestDescriptorResolverMultiTreePopulatesEveryFragment(t *testing.T) {
 			TreeDepth:      5,
 		},
 	}
+	targetRoundOutput(t, desc)
 
 	resolver := &DescriptorLineageResolver{
 		VTXOStore: &mockVTXOStore{
@@ -203,6 +223,7 @@ func TestDescriptorResolverSingleAncestrySingleTree(t *testing.T) {
 		CommitmentTxID: chainhash.HashH([]byte("commit-solo")),
 		TreeDepth:      4,
 	}}
+	targetRoundOutput(t, desc)
 
 	resolver := &DescriptorLineageResolver{
 		VTXOStore: &mockVTXOStore{
@@ -219,50 +240,46 @@ func TestDescriptorResolverSingleAncestrySingleTree(t *testing.T) {
 	)
 }
 
-// TestDescriptorResolverChainDepthZeroSkipsArtifactStore verifies that
-// a round-direct descriptor (ChainDepth == 0) does not consult the
-// ArtifactStore. This is the fast path for VTXOs that came straight
-// from a round; loading OOR artifacts would be wasted work and could
-// surface false errors when the artifact store is intentionally
-// not configured for round-direct VTXOs.
-func TestDescriptorResolverChainDepthZeroSkipsArtifactStore(t *testing.T) {
+// TestDescriptorResolverRoundTargetSkipsArtifactStore verifies that a target
+// created by its round tree never consults the ArtifactStore, whatever chain
+// depth its descriptor records. The tree path alone proves the target, so an
+// overstated depth cannot make exit wait on OOR packages that do not exist.
+func TestDescriptorResolverRoundTargetSkipsArtifactStore(t *testing.T) {
 	t.Parallel()
 
-	desc := makeValidDescriptor(t)
-	desc.ChainDepth = 0
-	treePath := emptyTree("zero")
-	treePath.Root.Outputs = []*wire.TxOut{{
-		Value: 1,
-		PkScript: []byte{
-			0x51,
-		},
-	}}
-	targetTxID, err := treePath.Root.TXID()
-	require.NoError(t, err)
-	desc.Outpoint = wire.OutPoint{Hash: targetTxID, Index: 0}
-	desc.Ancestry = []vtxo.Ancestry{{
-		TreePath:       treePath,
-		CommitmentTxID: chainhash.HashH([]byte("commit-zero")),
-		TreeDepth:      1,
-	}}
+	for _, depth := range []int{0, 2} {
+		t.Run(fmt.Sprintf("depth %d", depth), func(t *testing.T) {
+			t.Parallel()
 
-	artifacts := &fakeArtifactStore{}
-	resolver := &DescriptorLineageResolver{
-		VTXOStore: &mockVTXOStore{
-			desc: desc,
-		},
-		ArtifactStore: artifacts,
+			desc := makeValidDescriptor(t)
+			desc.ChainDepth = depth
+			desc.Ancestry = []vtxo.Ancestry{{
+				TreePath: emptyTree("round"),
+				CommitmentTxID: chainhash.HashH(
+					[]byte("commit-round"),
+				),
+				TreeDepth: 1,
+			}}
+			targetRoundOutput(t, desc)
+
+			artifacts := &fakeArtifactStore{
+				resolveErr: errors.New("no package"),
+			}
+			resolver := &DescriptorLineageResolver{
+				VTXOStore: &mockVTXOStore{
+					desc: desc,
+				},
+				ArtifactStore: artifacts,
+			}
+
+			mat, err := resolver.ResolveLineage(
+				t.Context(), desc.Outpoint,
+			)
+			require.NoError(t, err)
+			require.Empty(t, mat.ExtraNodes)
+			require.Zero(t, artifacts.resolveCalls)
+		})
 	}
-
-	mat, err := resolver.ResolveLineage(t.Context(), desc.Outpoint)
-	require.NoError(t, err)
-	require.Empty(
-		t, mat.ExtraNodes, "ChainDepth=0 produces no OOR extra nodes",
-	)
-	require.Equal(
-		t, 0, artifacts.resolveCalls,
-		"ChainDepth=0 must not invoke ArtifactStore",
-	)
 }
 
 // TestDescriptorResolverLegacyZeroDepthLoadsArtifacts verifies a descriptor
@@ -406,6 +423,7 @@ func TestResolveLineageHistoricalAcceptsTerminalStatus(t *testing.T) {
 				),
 				TreeDepth: 2,
 			}}
+			targetRoundOutput(t, desc)
 
 			resolver := &DescriptorLineageResolver{
 				VTXOStore: &mockVTXOStore{

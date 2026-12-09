@@ -86,8 +86,9 @@ func IndexedAncestryFromRPC(candidate *arkrpc.VTXO) ([]Ancestry, error) {
 // returns a conservative OOR chain depth for local persistence. Each validated
 // ancestry package contributes at most one sequential OOR hop. Counting every
 // package can overstate a branched graph, which only reserves more exit time.
-// A larger advertised depth remains a conservative reserve for compatibility,
-// but it cannot decrease the authenticated floor.
+// A larger advertised depth remains a conservative reserve for an OOR target,
+// but it cannot decrease the authenticated floor. A target proven without
+// packages is a round tree output, so its depth is zero.
 func IndexedAncestryAndChainDepthFromRPC(candidate *arkrpc.VTXO) ([]Ancestry,
 	uint32, error) {
 
@@ -96,16 +97,12 @@ func IndexedAncestryAndChainDepthFromRPC(candidate *arkrpc.VTXO) ([]Ancestry,
 		return nil, 0, err
 	}
 
-	chainDepth := max(
-		candidate.GetChainDepth(),
-		uint32(
-			len(
-				candidate.GetAncestryPackages(),
-			),
-		),
-	)
+	packages := uint32(len(candidate.GetAncestryPackages()))
+	if packages == 0 {
+		return ancestry, 0, nil
+	}
 
-	return ancestry, chainDepth, nil
+	return ancestry, max(candidate.GetChainDepth(), packages), nil
 }
 
 // expiryPackageTransaction reconstructs the signed wire transaction without
