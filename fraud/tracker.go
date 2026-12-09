@@ -38,6 +38,14 @@ func shouldTrackDescriptor(desc *vtxo.Descriptor) bool {
 	return desc.ChainDepth > 0
 }
 
+// retryableTrackError reports whether a track failure came from registering a
+// spend watch rather than from the descriptor itself. A malformed or incomplete
+// descriptor fails the same way on every attempt.
+func retryableTrackError(err error) bool {
+	return !errors.Is(err, ErrWatchInvalid) &&
+		!errors.Is(err, ErrWatchUnavailable)
+}
+
 // joinTrackError appends err to existing without dropping later descriptors.
 func joinTrackError(existing, err error) error {
 	if err == nil {

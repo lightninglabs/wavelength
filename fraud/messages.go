@@ -128,3 +128,17 @@ func (m *AckResp) MessageType() string {
 
 // fraudRespSealed seals AckResp into Resp.
 func (m *AckResp) fraudRespSealed() {}
+
+// retryMsg asks the watcher to retry failed watch registrations and
+// escalations. Only the watcher's own retry timer sends it.
+type retryMsg struct {
+	actor.BaseMessage
+}
+
+// MessageType returns the stable actor message type.
+func (m *retryMsg) MessageType() string {
+	return "RecipientFraudRetryMsg"
+}
+
+// fraudMsgSealed seals retryMsg into Msg.
+func (m *retryMsg) fraudMsgSealed() {}
