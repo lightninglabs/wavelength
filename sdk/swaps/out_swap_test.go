@@ -155,6 +155,51 @@ func TestStartReceiveRejectsPayerFeeOverflow(t *testing.T) {
 	require.ErrorContains(t, err, "overflows int64")
 }
 
+// TestStartReceiveRejectsVHTLCAmountBelowInvoice verifies that a quote whose
+// funded vHTLC is smaller than the invoice amount is refused before an invoice
+// exists, even when no credit is attached.
+func TestStartReceiveRejectsVHTLCAmountBelowInvoice(t *testing.T) {
+	t.Parallel()
+
+	clientPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	operatorPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	serverPriv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	creator := &testInvoiceCreator{
+		invoice: &invoices.Invoice{
+			PaymentRequest: []byte("lnrtest1swap"),
+		},
+	}
+	serverConn := &testSwapServerConn{
+		hint: &RouteHint{
+			NodeID: serverPriv.
+				PubKey().
+				SerializeCompressed(),
+			ChannelID:       99,
+			FeeBaseMsat:     1,
+			FeePropPpm:      2,
+			CltvExpiryDelta: 40,
+		},
+		vhtlcAmountSat: 1,
+	}
+	daemonConn := &testDaemonConn{
+		identityKey: clientPriv.PubKey(),
+		operatorKey: operatorPriv.PubKey(),
+	}
+
+	client := NewSwapClient(serverConn, daemonConn, nil, creator)
+	_, err = client.StartReceiveViaLightning(
+		t.Context(), btcutil.Amount(42_000),
+	)
+	require.ErrorContains(t, err, "does not equal requested amount")
+	require.Empty(t, creator.authKeys)
+}
+
 // TestStartReceiveDerivesReceiveAuthKeyPerPaymentHash verifies new receive
 // sessions use payment-scoped auth keys.
 func TestStartReceiveDerivesReceiveAuthKeyPerPaymentHash(t *testing.T) {
@@ -1486,6 +1531,7 @@ type testSwapServerConn struct {
 	hint           *RouteHint
 	hintPaths      [][]*RouteHint
 	payerFeeMsat   uint64
+	vhtlcAmountSat uint64
 	cfg            *VHTLCConfig
 	htlcAmountSat  uint64
 	waitErr        error
@@ -1584,6 +1630,7 @@ func (c *testSwapServerConn) RequestChannelID(_ context.Context,
 		RouteHintPaths:   hintPaths,
 		ReceiveAmountSat: amountSat,
 		PayerFeeMsat:     c.payerFeeMsat,
+		VHTLCAmountSat:   c.vhtlcAmountSat,
 	}, nil
 }
 

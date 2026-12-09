@@ -770,8 +770,7 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 		return fmt.Errorf("route quote attached credit overflows " +
 			"vHTLC amount")
 	}
-	if quote.AttachedCreditSat > 0 &&
-		expectedVHTLCSat != requestedAmountSat+quote.AttachedCreditSat {
+	if expectedVHTLCSat != requestedAmountSat+quote.AttachedCreditSat {
 		return fmt.Errorf("route quote vHTLC amount %d does not equal "+
 			"requested amount %d plus attached credit %d",
 			expectedVHTLCSat, requestedAmountSat,
