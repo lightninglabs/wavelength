@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -117,6 +118,13 @@ func deserializeWitness(data []byte) ([][]byte, error) {
 		return nil, fmt.Errorf("read witness count: %w", err)
 	}
 
+	// Bound both allocations by the bytes left: every item needs at least
+	// a length byte, and an item cannot be longer than what remains.
+	if count > uint64(r.Len()) {
+		return nil, fmt.Errorf("witness count %d exceeds remaining "+
+			"%d bytes", count, r.Len())
+	}
+
 	items := make([][]byte, 0, count)
 	for i := uint64(0); i < count; i++ {
 		itemLen, err := wire.ReadVarInt(r, 0)
@@ -124,9 +132,13 @@ func deserializeWitness(data []byte) ([][]byte, error) {
 			return nil, fmt.Errorf("read item %d length: %w", i,
 				err)
 		}
+		if itemLen > uint64(r.Len()) {
+			return nil, fmt.Errorf("item %d length %d exceeds "+
+				"remaining %d bytes", i, itemLen, r.Len())
+		}
 
 		item := make([]byte, itemLen)
-		if _, err := r.Read(item); err != nil {
+		if _, err := io.ReadFull(r, item); err != nil {
 			return nil, fmt.Errorf("read item %d data: %w", i, err)
 		}
 
