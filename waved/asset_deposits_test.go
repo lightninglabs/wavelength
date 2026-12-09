@@ -596,6 +596,41 @@ func TestAssetDepositBoard(t *testing.T) {
 	require.Len(t, f.boardings, 2)
 }
 
+// TestAssetDepositBoardUsesCurrentProof checks that boarding a confirmed
+// deposit uses the proof and height the asset backend holds now, not the ones
+// stored at confirmation, so a deep reorg cannot leave it unboardable.
+func TestAssetDepositBoardUsesCurrentProof(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	_, err := f.service.Deposit(ctx, f.request("alice-1"))
+	require.NoError(t, err)
+
+	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{1}
+	f.backend.transfers[0].AnchorTxBlockHeight = 210
+	f.backend.height = 210
+	f.service.confirmPublished(ctx)
+
+	// The anchor is reorged into a later block and the asset backend
+	// re-issues the proof.
+	f.backend.transfers[0].AnchorTxBlockHash = [32]byte{2}
+	f.backend.transfers[0].AnchorTxBlockHeight = 230
+	f.backend.height = 240
+	f.backend.proof = []byte("reorged proof")
+
+	_, err = f.service.Board(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Len(t, f.boardings, 1)
+
+	boarding := f.boardings[0].Boarding
+	require.EqualValues(t, 230, boarding.ChainInfo.ConfHeight)
+	require.Equal(
+		t, []byte("reorged proof"), boarding.Request.AssetProof,
+	)
+}
+
 // fakeAssetClaimer returns a fixed claim and records the last request.
 type fakeAssetClaimer struct {
 	prepares int

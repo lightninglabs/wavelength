@@ -440,6 +440,14 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 			"fee and a BTC VTXO", value, assetSat)
 	}
 
+	// A reorg deeper than the boarding confirmations moves the anchor, so
+	// the proof stored at confirmation can be stale. Board with the proof
+	// the asset backend holds for the current best chain.
+	deposit, err = d.withCurrentProof(ctx, deposit)
+	if err != nil {
+		return nil, err
+	}
+
 	boarding, err := deposit.RoundBoarding()
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
