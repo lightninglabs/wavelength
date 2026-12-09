@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/timeout"
 	"github.com/lightningnetwork/lnd/clock"
@@ -180,4 +182,48 @@ func TestRoundReplacementCleanupReminder(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, h.actor.rounds, RoundKeyStr(newID.KeyString()))
 	require.NotContains(t, h.actor.rounds, RoundKeyStr(oldID.KeyString()))
+}
+
+// TestFailedReplacementReleasesPredecessorForfeits verifies that a successor
+// failing before its quote releases the inputs it inherited under its own round
+// ID. Only that ID carries the lineage a Forfeiting predecessor reservation
+// accepts.
+func TestFailedReplacementReleasesPredecessorForfeits(t *testing.T) {
+	t.Parallel()
+	h := newActorTestHarness(t)
+	h.actor.env.AdmissionTimeout = 0
+	oldID, newID := testRoundID("signed-old"), testRoundID("signed-new")
+	op := regTimeoutOutpoint(0x91, 0)
+	h.injectRoundInState(
+		oldID, &ForfeitSignaturesCollectingState{
+			RoundID: oldID,
+			Intents: Intents{Forfeits: []types.ForfeitRequest{
+				mkForfeit(op, 10_000),
+			}},
+		},
+	)
+	t.Cleanup(func() { _ = h.actor.OnStop(t.Context()) })
+	offer := &BoardingFailed{RoundID: fn.Some(oldID),
+		ReplacementRoundID: fn.Some(newID), RetryAttempt: 1}
+	_, err := h.actor.handleRoundReplacement(t.Context(), offer).Unpack()
+	require.NoError(t, err)
+	require.Empty(t, h.vtxoManager.getMessages())
+
+	failed := &ServerMessageNotification{
+		Message: &BoardingFailed{
+			RoundID:     fn.Some(newID),
+			Reason:      "replacement failed",
+			Recoverable: true,
+		},
+	}
+	_, err = h.actor.handleServerMessage(t.Context(), failed).Unpack()
+	require.NoError(t, err)
+
+	messages := h.vtxoManager.getMessages()
+	require.Len(t, messages, 1)
+	release, ok := messages[0].(*actormsg.ReleaseForfeitRequest)
+	require.True(t, ok, "expected release, got %T", messages[0])
+	require.Equal(t, newID.String(), release.RoundID)
+	require.Equal(t, []string{oldID.String()}, release.ReplacedRoundIDs)
+	require.Equal(t, []wire.OutPoint{op}, release.Outpoints)
 }
