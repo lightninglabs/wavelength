@@ -7,6 +7,7 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/timeout"
 	"github.com/lightninglabs/wavelength/wallet"
@@ -111,6 +112,54 @@ func TestReplacementRefusalAppliesAbort(t *testing.T) {
 		require.NoError(t, err)
 		require.IsType(t, &ClientFailedState{}, current)
 	}
+}
+
+// TestDurableOwnerRefusesReplacement verifies that a durable owner, which never
+// advertises retry support, applies a replacement offer as a plain abort and
+// releases its inputs under the aborted round's own ID.
+func TestDurableOwnerRefusesReplacement(t *testing.T) {
+	t.Parallel()
+	h := newActorTestHarness(t)
+	h.actor.env.AdmissionTimeout = 0
+	h.actor.durable = true
+	oldID, newID := testRoundID("durable-old"), testRoundID("durable-new")
+	op := regTimeoutOutpoint(0x92, 0)
+	h.injectRoundInState(
+		oldID, &ForfeitSignaturesCollectingState{
+			RoundID: oldID,
+			Intents: Intents{Forfeits: []types.ForfeitRequest{
+				mkForfeit(op, 10_000),
+			}},
+		},
+	)
+	t.Cleanup(func() { _ = h.actor.OnStop(t.Context()) })
+	h.roundStore.On("FailRound", mock.Anything, oldID).Return(nil).Maybe()
+	offer := &BoardingFailed{
+		RoundID:            fn.Some(oldID),
+		ReplacementRoundID: fn.Some(newID),
+		RetryAttempt:       1,
+		Reason:             "operator abandoned attempt",
+	}
+	res := h.actor.handleServerMessage(
+		t.Context(), &ServerMessageNotification{
+			Message: offer,
+		},
+	)
+	require.NoError(t, res.Err())
+
+	require.NotContains(t, h.actor.rounds, RoundKeyStr(newID.KeyString()))
+	old := h.actor.rounds[RoundKeyStr(oldID.KeyString())]
+	require.NotNil(t, old, "aborted round was replaced")
+	current, err := fsmState(t.Context(), old.FSM)
+	require.NoError(t, err)
+	require.IsType(t, &ClientFailedState{}, current)
+
+	messages := h.vtxoManager.getMessages()
+	require.Len(t, messages, 1)
+	release, ok := messages[0].(*actormsg.ReleaseForfeitRequest)
+	require.True(t, ok, "expected release, got %T", messages[0])
+	require.Equal(t, oldID.String(), release.RoundID)
+	require.Equal(t, []wire.OutPoint{op}, release.Outpoints)
 }
 
 // TestReplacementRequiresFreshQuote refuses to advance on a commitment before
