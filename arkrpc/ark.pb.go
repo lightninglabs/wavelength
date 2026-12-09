@@ -272,8 +272,13 @@ type GetInfoResponse struct {
 	// funded asset OOR outputs remain operator-trusted until refreshed in
 	// a round.
 	OorCarrierPubkey []byte `protobuf:"bytes,27,opt,name=oor_carrier_pubkey,json=oorCarrierPubkey,proto3" json:"oor_carrier_pubkey,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// asset_carrier_floor_sat is the operator-advertised minimum Bitcoin
+	// carrier value in satoshis for an asset-bearing VTXO output, independent
+	// of min_vtxo_amount_sat for plain Bitcoin VTXOs. Zero means clients fall
+	// back to min_vtxo_amount_sat.
+	AssetCarrierFloorSat int64 `protobuf:"varint,28,opt,name=asset_carrier_floor_sat,json=assetCarrierFloorSat,proto3" json:"asset_carrier_floor_sat,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetInfoResponse) Reset() {
@@ -472,6 +477,13 @@ func (x *GetInfoResponse) GetOorCarrierPubkey() []byte {
 		return x.OorCarrierPubkey
 	}
 	return nil
+}
+
+func (x *GetInfoResponse) GetAssetCarrierFloorSat() int64 {
+	if x != nil {
+		return x.AssetCarrierFloorSat
+	}
+	return 0
 }
 
 // AssetPolicy describes one Taproot Asset the operator admits into rounds.
@@ -988,7 +1000,7 @@ const file_ark_proto_rawDesc = "" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSTATE_ACTIVE\x10\x01\x12\x12\n" +
-	"\x0eSTATE_DISABLED\x10\x02\"\x9b\b\n" +
+	"\x0eSTATE_DISABLED\x10\x02\"\xd2\b\n" +
 	"\x0fGetInfoResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x16\n" +
 	"\x06pubkey\x18\x02 \x01(\fR\x06pubkey\x12\x18\n" +
@@ -1016,7 +1028,8 @@ const file_ark_proto_rawDesc = "" +
 	"\x12vtxo_confirmations\x18\x18 \x01(\rR\x11vtxoConfirmations\x12<\n" +
 	"\x0ebatch_schedule\x18\x19 \x01(\v2\x15.arkrpc.BatchScheduleR\rbatchSchedule\x12+\n" +
 	"\x06assets\x18\x1a \x03(\v2\x13.arkrpc.AssetPolicyR\x06assets\x12,\n" +
-	"\x12oor_carrier_pubkey\x18\x1b \x01(\fR\x10oorCarrierPubkey\"*\n" +
+	"\x12oor_carrier_pubkey\x18\x1b \x01(\fR\x10oorCarrierPubkey\x125\n" +
+	"\x17asset_carrier_floor_sat\x18\x1c \x01(\x03R\x14assetCarrierFloorSat\"*\n" +
 	"\vAssetPolicy\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\";\n" +
 	"\x16LeaseOORCarrierRequest\x12!\n" +

@@ -278,6 +278,44 @@ func TestOperatorTermsOORCarrierPubKey(t *testing.T) {
 	require.Nil(t, terms.OORCarrierPubKey)
 }
 
+// TestOperatorTermsAssetCarrierFloor verifies parsing of the optional
+// asset_carrier_floor_sat field independently of min_vtxo_amount_sat.
+func TestOperatorTermsAssetCarrierFloor(t *testing.T) {
+	t.Parallel()
+
+	terms, err := operatorTermsFromResponse(&arkrpc.GetInfoResponse{
+		Pubkey:               testOperatorPubKeyBytes(t),
+		DustLimit:            1_000,
+		MinVtxoAmountSat:     1_000,
+		AssetCarrierFloorSat: 330,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1_000, terms.MinVTXOAmountFloor())
+	require.EqualValues(t, 330, terms.EffectiveAssetCarrierFloor())
+
+	legacy, err := operatorTermsFromResponse(&arkrpc.GetInfoResponse{
+		Pubkey:           testOperatorPubKeyBytes(t),
+		DustLimit:        1_000,
+		MinVtxoAmountSat: 1_000,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1_000, legacy.EffectiveAssetCarrierFloor())
+
+	// Floors above MaxVtxoAmount or MaxSatoshi are rejected at negotiation.
+	_, err = operatorTermsFromResponse(&arkrpc.GetInfoResponse{
+		Pubkey:               testOperatorPubKeyBytes(t),
+		MaxVtxoAmount:        10_000,
+		AssetCarrierFloorSat: 10_001,
+	})
+	require.ErrorContains(t, err, "exceeds max_vtxo_amount")
+
+	_, err = operatorTermsFromResponse(&arkrpc.GetInfoResponse{
+		Pubkey:               testOperatorPubKeyBytes(t),
+		AssetCarrierFloorSat: int64(btcutil.MaxSatoshi) + 1,
+	})
+	require.ErrorContains(t, err, "exceeds max satoshi")
+}
+
 // TestNegotiateArkBootstrapZeroSelection proves the client refuses to bootstrap
 // when the operator returns a zero selection (no common version, or a
 // pre-versioning server). There is no legacy fallback.

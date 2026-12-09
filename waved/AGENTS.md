@@ -268,7 +268,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   confirmation target resolves through the chain backend's sat/kWU estimate
   where it has one (`EstimateFeePerKW`), since `EstimateFee` truncates to
   whole sat/vB. The deposit output's value is not a caller parameter:
-  `depositValue` sizes it to two minimum VTXOs plus twice the operator's
+  `depositValue` sizes it to the operator's asset carrier floor plus one
+  minimum BTC VTXO plus twice the operator's
   boarding fee quote, so it boards as an asset VTXO and a BTC VTXO that keeps
   the rest. A deposit's request, including that value and its selected funding
   proofs, is stored before it is funded, and a retry under the same request ID
@@ -283,7 +284,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
 - `BoardAssetDeposit` hands a confirmed deposit to the round actor as a
   `round.RegisterAssetBoardingRequest`; the actor joins a round of the deposit's
   own in the same turn, and the Ask outlives a cancelled caller. The asset VTXO
-  gets the operator's minimum VTXO amount and the BTC VTXO targets the deposit
+  gets the operator's asset carrier floor and the BTC VTXO targets the deposit
   value minus that amount and the quoted round fee; a value that leaves less
   than a minimum VTXO is refused before the round sees it. A deposit that a
   round checkpointed with, or that a tracked round holds, is refused with
