@@ -55,6 +55,15 @@ communication alongside the raw registration API.
 - Confirmation sub-actors support two notification modes: Future-based (blocking
   await) and actor-based (async `Tell` via `NotifyActor`). Callers use the actor
   mode when blocking inside a durable actor transaction is unsafe.
+- **A closed conf/spend stream fails a Future but heals an actor-mode watch.**
+  The lnd backend closes every stream on a restart or gRPC reset. An actor-mode
+  `ConfActor`/`SpendActor` first applies the Reorged/Done signals the old
+  stream queued, then re-registers the same watch on its monitor goroutine with
+  capped backoff (`ReconnectBackoff`, 1 s to 30 s) until it succeeds or its
+  context ends. Unregistration and shutdown both cancel that context, so a
+  stopped watch is never re-armed. The replacement replays the spend or
+  confirmation if it still stands, so the subscriber may see it twice;
+  finality counts only from the replayed event.
 - **A spent input is not proof the broadcast succeeded.** Only evidence that
   identifies the submitted transaction as already known or confirmed is
   ignorable. A message that merely says an output is spent is ambiguous
