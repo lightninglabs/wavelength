@@ -28,6 +28,13 @@ type fakeChainSourceRef struct {
 	spendReqs   []*chainsource.RegisterSpendRequest
 	spendRefs   map[wire.OutPoint]spendRef
 	unregisters []wire.OutPoint
+
+	// registerAttempts counts every RegisterSpendRequest, including
+	// the ones failRegisters rejects.
+	registerAttempts int
+
+	// failRegisters is the number of upcoming registrations to reject.
+	failRegisters int
 }
 
 // ID returns the fake actor ID.
@@ -69,6 +76,18 @@ func (f *fakeChainSourceRef) Ask(_ context.Context,
 		}
 
 		f.mu.Lock()
+		f.registerAttempts++
+		if f.failRegisters > 0 {
+			f.failRegisters--
+			f.mu.Unlock()
+			promise.Complete(
+				fn.Err[chainsource.ChainSourceResp](
+					fmt.Errorf("backend unavailable"),
+				),
+			)
+
+			return promise.Future()
+		}
 		if f.spendRefs == nil {
 			f.spendRefs = make(map[wire.OutPoint]spendRef)
 		}
@@ -112,6 +131,22 @@ func (f *fakeChainSourceRef) spendWatchCount() int {
 	return len(f.spendReqs)
 }
 
+// failNextRegisters rejects the next n spend registrations.
+func (f *fakeChainSourceRef) failNextRegisters(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failRegisters = n
+}
+
+// attempts returns the number of spend registrations attempted.
+func (f *fakeChainSourceRef) attempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.registerAttempts
+}
+
 func (f *fakeChainSourceRef) emitSpend(t *testing.T, outpoint wire.OutPoint) {
 	t.Helper()
 
@@ -140,6 +175,10 @@ type fakeManagerRef struct {
 	mu       sync.Mutex
 	requests []*actormsg.ForceUnrollRequest
 	err      error
+
+	// failAsks is the number of upcoming requests to fail with a
+	// transient error.
+	failAsks int
 }
 
 // ID returns the fake actor ID.
@@ -178,9 +217,17 @@ func (f *fakeManagerRef) Ask(_ context.Context,
 
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
+	fail := f.err != nil || f.failAsks > 0
+	if f.failAsks > 0 {
+		f.failAsks--
+	}
+	err := f.err
 	f.mu.Unlock()
-	if f.err != nil {
-		promise.Complete(fn.Err[vtxo.ManagerResp](f.err))
+	if fail {
+		if err == nil {
+			err = fmt.Errorf("manager unavailable")
+		}
+		promise.Complete(fn.Err[vtxo.ManagerResp](err))
 
 		return promise.Future()
 	}

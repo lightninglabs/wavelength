@@ -2,9 +2,11 @@ package fraud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
@@ -57,6 +59,15 @@ type WatcherConfig struct {
 	// chain reorganization without blocking the chainsource
 	// publisher.
 	MailboxSize int
+
+	// RetryBackoff is the first delay before a failed watch registration
+	// or escalation is retried. Zero or negative applies
+	// defaultRetryBackoff.
+	RetryBackoff time.Duration
+
+	// MaxRetryBackoff caps the retry delay. Zero or negative applies
+	// defaultMaxRetryBackoff.
+	MaxRetryBackoff time.Duration
 }
 
 // defaultWatcherMailboxSize is the fallback mailbox capacity applied
@@ -64,6 +75,19 @@ type WatcherConfig struct {
 // enough to absorb a burst of per-target spend notifications during a
 // chain reorganization without blocking the chainsource publisher.
 const defaultWatcherMailboxSize = 64
+
+const (
+	// defaultRetryBackoff is the first delay before the watcher retries a
+	// failed watch registration or escalation.
+	defaultRetryBackoff = time.Second
+
+	// defaultMaxRetryBackoff caps the retry delay so a long chain backend
+	// or VTXO manager outage does not spin.
+	defaultMaxRetryBackoff = time.Minute
+
+	// retryTellDelay re-offers a retry tick that a full mailbox refused.
+	retryTellDelay = 100 * time.Millisecond
+)
 
 // trackedTarget records the watch plan a recipient VTXO is currently
 // armed under.
@@ -95,6 +119,22 @@ type WatcherActor struct {
 	// so the watcher never has to keep a separate counter + a
 	// pkScript map + a target-set map in sync.
 	watches ancestorWatches
+
+	// unarmed holds descriptors whose spend watches failed to register
+	// on a chain source error. Callers track through Tell and drop the
+	// error, so the retry tick is what arms them.
+	unarmed map[wire.OutPoint]*vtxo.Descriptor
+
+	// pendingEscalation holds targets whose forced exit request failed
+	// after a watched ancestor was spent. The spend watch delivers once,
+	// so the retry tick is what asks again.
+	pendingEscalation map[wire.OutPoint]struct{}
+
+	// retryTimer is the armed retry tick, nil when none is pending.
+	retryTimer *time.Timer
+
+	// retryBackoff is the delay before the next retry tick.
+	retryBackoff time.Duration
 }
 
 // Ref returns the public watcher actor reference.
@@ -118,11 +158,22 @@ func (w *WatcherActor) Stop() {
 
 // NewWatcherActor creates and starts the recipient fraud watcher actor.
 func NewWatcherActor(cfg WatcherConfig) *WatcherActor {
+	if cfg.RetryBackoff <= 0 {
+		cfg.RetryBackoff = defaultRetryBackoff
+	}
+	if cfg.MaxRetryBackoff <= 0 {
+		cfg.MaxRetryBackoff = defaultMaxRetryBackoff
+	}
+	cfg.MaxRetryBackoff = max(cfg.MaxRetryBackoff, cfg.RetryBackoff)
+
 	w := &WatcherActor{
-		cfg:     cfg,
-		log:     cfg.Log.UnwrapOr(btclog.Disabled),
-		targets: make(map[wire.OutPoint]*trackedTarget),
-		watches: newAncestorWatches(),
+		cfg:               cfg,
+		log:               cfg.Log.UnwrapOr(btclog.Disabled),
+		targets:           make(map[wire.OutPoint]*trackedTarget),
+		watches:           newAncestorWatches(),
+		unarmed:           make(map[wire.OutPoint]*vtxo.Descriptor),
+		pendingEscalation: make(map[wire.OutPoint]struct{}),
+		retryBackoff:      cfg.RetryBackoff,
 	}
 
 	mailbox := cfg.MailboxSize
@@ -158,6 +209,9 @@ func (w *WatcherActor) Receive(ctx context.Context, msg Msg) fn.Result[Resp] {
 	case *SpendObservedMsg:
 		resp, err = w.handleSpendObserved(ctx, m)
 
+	case *retryMsg:
+		resp = w.handleRetry(ctx)
+
 	default:
 		err = fmt.Errorf("unknown fraud watcher message: %T", msg)
 	}
@@ -173,6 +227,11 @@ func (w *WatcherActor) Receive(ctx context.Context, msg Msg) fn.Result[Resp] {
 // must not abandon the rest, so each failure is logged and aggregated
 // into the returned joined error.
 func (w *WatcherActor) OnStop(ctx context.Context) error {
+	if w.retryTimer != nil {
+		w.retryTimer.Stop()
+		w.retryTimer = nil
+	}
+
 	var errs error
 	for _, outpoint := range w.watches.outpoints() {
 		point, ok := w.watches.pointAt(outpoint)
@@ -221,8 +280,14 @@ func (w *WatcherActor) handleTrackVTXOs(ctx context.Context,
 		if err != nil {
 			failures++
 			errs = joinTrackError(errs, err)
+			if retryableTrackError(err) {
+				w.unarmed[desc.Outpoint] = desc
+				w.scheduleRetry()
+			}
+
 			continue
 		}
+		delete(w.unarmed, desc.Outpoint)
 		if created {
 			tracked++
 		}
@@ -295,6 +360,9 @@ func (w *WatcherActor) handleUntrack(ctx context.Context, req *UntrackRequest) (
 	if req == nil {
 		return nil, fmt.Errorf("untrack request is nil")
 	}
+
+	delete(w.unarmed, req.TargetOutpoint)
+	delete(w.pendingEscalation, req.TargetOutpoint)
 
 	target := w.targets[req.TargetOutpoint]
 	if target == nil {
@@ -374,7 +442,12 @@ func (w *WatcherActor) handleSpendObserved(ctx context.Context,
 			escalated++
 			if err := w.ensureUnroll(ctx, target); err != nil {
 				errs = joinTrackError(errs, err)
+				w.pendingEscalation[target] = struct{}{}
+				w.scheduleRetry()
+
+				continue
 			}
+			delete(w.pendingEscalation, target)
 		}
 	}
 
@@ -392,6 +465,80 @@ func (w *WatcherActor) handleSpendObserved(ctx context.Context,
 	}
 
 	return &AckResp{}, nil
+}
+
+// handleRetry re-tracks every unarmed descriptor and asks again for every
+// pending escalation. Entries leave on success, and the next tick backs off
+// while any remain.
+func (w *WatcherActor) handleRetry(ctx context.Context) Resp {
+	w.retryTimer = nil
+
+	for outpoint, desc := range w.unarmed {
+		_, err := w.trackDescriptor(ctx, desc)
+		if err != nil && retryableTrackError(err) {
+			w.log.DebugS(
+				ctx,
+				"Fraud watch registration retry failed",
+				slog.String(
+					"target_outpoint", outpoint.String(),
+				),
+				slog.Any("err", err),
+			)
+
+			continue
+		}
+		delete(w.unarmed, outpoint)
+	}
+
+	for target := range w.pendingEscalation {
+		if err := w.ensureUnroll(ctx, target); err != nil {
+			w.log.DebugS(ctx, "Fraud escalation retry failed",
+				slog.String("target_outpoint", target.String()),
+				slog.Any("err", err),
+			)
+
+			continue
+		}
+		delete(w.pendingEscalation, target)
+	}
+
+	if len(w.unarmed) == 0 && len(w.pendingEscalation) == 0 {
+		w.retryBackoff = w.cfg.RetryBackoff
+
+		return &AckResp{}
+	}
+
+	w.log.InfoS(ctx, "Recipient fraud retries pending",
+		slog.Int("unarmed", len(w.unarmed)),
+		slog.Int("pending_escalation", len(w.pendingEscalation)),
+	)
+	w.retryBackoff = min(w.retryBackoff*2, w.cfg.MaxRetryBackoff)
+	w.scheduleRetry()
+
+	return &AckResp{}
+}
+
+// scheduleRetry arms the retry tick unless one is already pending.
+func (w *WatcherActor) scheduleRetry() {
+	if w.retryTimer != nil {
+		return
+	}
+
+	w.retryTimer = time.AfterFunc(w.retryBackoff, w.tellRetry)
+}
+
+// tellRetry hands a retry tick to the watcher's mailbox. It runs on a timer
+// goroutine, so it touches no watcher state. A full mailbox defers the tick
+// rather than dropping it, since nothing else would ask again. A stopped
+// watcher ends the chain.
+func (w *WatcherActor) tellRetry() {
+	err := w.selfRef.TryTell(context.Background(), &retryMsg{})
+	if err == nil || errors.Is(err, actor.ErrActorTerminated) ||
+		errors.Is(err, actor.ErrMailboxClosed) {
+		return
+	}
+
+	time.AfterFunc(retryTellDelay, w.tellRetry)
 }
 
 // retainWatch records target as interested in watch.Outpoint. On the

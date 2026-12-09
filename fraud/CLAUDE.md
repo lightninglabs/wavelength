@@ -15,7 +15,8 @@ automatically triggers unilateral exit for all affected recipient VTXOs.
   `actormsg.ForceUnrollRequest` under `UnrollTriggerFraudSpend`.
 - `WatcherConfig` — Wiring: `ChainSource` (spend monitor), `VTXOManagerRef`
   (VTXO manager handle that owns the exit transition and starts the durable
-  unroll job), `Log`, `MailboxSize` (default 64).
+  unroll job), `Log`, `MailboxSize` (default 64), `RetryBackoff` and
+  `MaxRetryBackoff` (default 1 s and 60 s).
 - `WatchPlan` — Passive watch set for one VTXO. Contains a target
   outpoint, the target's absolute `BatchExpiry`, and a list of
   `WatchPoint` ancestors to monitor.
@@ -66,6 +67,13 @@ automatically triggers unilateral exit for all affected recipient VTXOs.
 - **Idempotent untrack.** `UntrackRequest` for an unknown target silently
   succeeds; per-watch release errors are aggregated rather than
   short-circuited.
+- **Transient failures are retried.** Callers track through `Tell` and drop
+  the error, and a spend watch delivers once, so the watcher keeps two retry
+  sets: descriptors whose spend-watch registration failed on a chain source
+  error (not `ErrWatchInvalid` or `ErrWatchUnavailable`), and targets whose
+  `ForceUnrollRequest` failed. A self-`Tell` timer retries both with capped
+  backoff. An entry leaves on success or `Untrack`, and `OnStop` stops the
+  timer.
 - **Filter at admission.** Only VTXO descriptors with `Status=Live` and
   `ChainDepth > 0` are tracked; already-terminal or non-OOR VTXOs are
   skipped.
