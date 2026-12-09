@@ -80,8 +80,9 @@ type ExitOutcomeResolver func(
 ) (fn.Option[ExitOutcomeResolution], error)
 
 // ForfeitRoundCheckpointLookup reports whether a forfeit round reached its
-// durable InputSigSent checkpoint. A false result is positive proof that no
-// collected forfeit signatures were handed to the operator.
+// durable InputSigSent checkpoint and was not later retired as dead. A false
+// result is positive proof that no collected forfeit signatures were handed to
+// the operator, or that the operator declared the round dead.
 type ForfeitRoundCheckpointLookup func(context.Context, string) (bool, error)
 
 // VTXOActorRef is the actor reference type for VTXO actors. Uses
@@ -2899,7 +2900,8 @@ func (m *Manager) releaseOrphanedForfeits(ctx context.Context) {
 
 // releasePreCheckpointForfeits releases recovered Forfeiting VTXOs only when
 // durable storage positively proves their consuming round never reached the
-// InputSigSent checkpoint. Every ambiguous case is retained.
+// InputSigSent checkpoint or was retired as dead. Every ambiguous case is
+// retained.
 func (m *Manager) releasePreCheckpointForfeits(ctx context.Context) {
 	lookup := m.cfg.HasForfeitRoundCheckpoint
 	if lookup == nil {
