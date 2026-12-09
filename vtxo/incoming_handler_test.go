@@ -602,6 +602,85 @@ func TestIncomingVTXOHandlerNonCreatedEvent(t *testing.T) {
 	require.Empty(t, saver.saved)
 }
 
+// TestIncomingVTXOHandlerRejectsOORTarget verifies that a round push cannot
+// materialize an OOR output. The indexed proof for such a target is valid, but
+// the round path stores no OOR packages, so the saved VTXO could not exit.
+func TestIncomingVTXOHandlerRejectsOORTarget(t *testing.T) {
+	t.Parallel()
+
+	candidate, commitments := expiryfixture.Merge(t, false)
+	pkScript := candidate.GetPkScript()
+	_, clientKey := btcec.PrivKeyFromBytes([]byte{18, 1})
+	_, operatorKey := btcec.PrivKeyFromBytes([]byte{18, 2})
+	lookup := &mockScriptLookup{scripts: map[string]*OwnedReceiveScript{
+		string(pkScript): {
+			ClientKey: keychain.KeyDescriptor{
+				PubKey: clientKey,
+			},
+			OperatorPubKey: operatorKey,
+			ExitDelay:      10,
+		},
+	}}
+	confirmations := map[chainhash.Hash]CommitmentConfirmation{
+		commitments[0].TxHash(): {
+			Tx:          commitments[0],
+			BlockHeight: 100,
+		},
+		commitments[1].TxHash(): {
+			Tx:          commitments[1],
+			BlockHeight: 120,
+		},
+	}
+	resolve := func(_ context.Context, txid chainhash.Hash, _ []byte,
+		_ uint32) (CommitmentConfirmation, error) {
+
+		return confirmations[txid], nil
+	}
+	query := newScriptedAncestryQuery(
+		testIncomingAncestryResponse(nil, candidate),
+	)
+	saver := &mockVTXOSaver{}
+	handler := NewIncomingVTXOHandler(IncomingVTXOHandlerConfig{
+		ScriptStore: lookup,
+		VTXOStore:   saver,
+		AncestryFetcher: func(ctx context.Context,
+			outpoint wire.OutPoint, script []byte,
+			_ keychain.KeyDescriptor) (IncomingVTXOExtras, error) {
+
+			extras, err := ResolveIncomingAncestry(
+				ctx, query.Query, outpoint, script, 128, 2,
+			)
+			if err != nil {
+				return IncomingVTXOExtras{}, err
+			}
+			require.EqualValues(t, 1, extras.ChainDepth)
+
+			evidence, err := AuthenticateBatchEvidence(
+				ctx, extras.Ancestry, resolve,
+			)
+			if err != nil {
+				return IncomingVTXOExtras{}, err
+			}
+			extras.BatchExpiry = evidence.BatchExpiry
+			extras.CreatedHeight =
+				evidence.EarliestCommitmentHeight
+
+			return extras, nil
+		},
+	})
+
+	var txid chainhash.Hash
+	copy(txid[:], candidate.GetOutpoint().GetTxid())
+	_, err := handler.Receive(t.Context(), &IncomingVTXOMsg{
+		Event: newTestEvent(
+			txid, 0, pkScript, candidate.GetValueSat(),
+			"round-oor",
+		),
+	}).Unpack()
+	require.ErrorIs(t, err, ErrInvalidBatchExpiryEvidence)
+	require.Empty(t, saver.saved)
+}
+
 // TestIncomingVTXOHandlerIgnoresEventBatchExpiry verifies that the thin push's
 // unauthenticated scalar is never copied onto the descriptor.
 func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {

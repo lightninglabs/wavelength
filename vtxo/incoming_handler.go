@@ -167,6 +167,10 @@ type IncomingVTXOExtras struct {
 	// output. It is only a hint until matched against Ancestry.
 	IndexedCommitmentTxID []byte
 
+	// ChainDepth is the authenticated OOR hop floor of the target. Zero
+	// means the target is an output of its round tree.
+	ChainDepth uint32
+
 	// CreatedHeight is the earliest locally confirmed commitment
 	// height after the production fetcher authenticates the ancestry.
 	// The indexer scalar is only a lookup hint before that check.
@@ -435,14 +439,8 @@ func (h *IncomingVTXOHandler) prepare(ctx context.Context,
 			),
 		)
 	}
-	if extras.Output == nil || extras.Output.Value != int64(desc.Amount) ||
-		!bytes.Equal(extras.Output.PkScript, desc.PkScript) {
-		return fn.Err[*Descriptor](
-			invalidBatchExpiry(
-				"incoming event output does not match " +
-					"authenticated target",
-			),
-		)
+	if err := validateRoundPushTarget(desc, extras); err != nil {
+		return fn.Err[*Descriptor](err)
 	}
 	if err := ValidateIncomingBatchExpiry(
 		extras.BatchExpiry, extras.CreatedHeight,
@@ -473,6 +471,29 @@ func (h *IncomingVTXOHandler) prepare(ctx context.Context,
 	desc.BatchExpiry = extras.BatchExpiry
 
 	return fn.Ok(desc)
+}
+
+// validateRoundPushTarget checks that the authenticated target is the pushed
+// output and an output of its round tree. A round push stores no OOR
+// packages, so an OOR output must arrive through the OOR receive path, which
+// persists the packages its exit needs.
+func validateRoundPushTarget(desc *Descriptor,
+	extras IncomingVTXOExtras) error {
+
+	if extras.Output == nil || extras.Output.Value != int64(desc.Amount) ||
+		!bytes.Equal(extras.Output.PkScript, desc.PkScript) {
+		return invalidBatchExpiry(
+			"incoming event output does not match " +
+				"authenticated target",
+		)
+	}
+	if extras.ChainDepth > 0 {
+		return invalidBatchExpiry(
+			"incoming round event targets an OOR output",
+		)
+	}
+
+	return nil
 }
 
 // persist stores the authenticated descriptor, then reloads the canonical

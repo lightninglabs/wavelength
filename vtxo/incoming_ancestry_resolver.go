@@ -96,7 +96,8 @@ func ResolveIncomingAncestry(ctx context.Context, query IncomingAncestryQuery,
 				continue
 			}
 
-			ancestry, err := IndexedAncestryFromRPC(candidate)
+			ancestry, chainDepth, err :=
+				IndexedAncestryAndChainDepthFromRPC(candidate)
 			if err != nil {
 				return IncomingVTXOExtras{}, fmt.Errorf(
 					"convert ancestry paths: %w", err)
@@ -114,6 +115,7 @@ func ResolveIncomingAncestry(ctx context.Context, query IncomingAncestryQuery,
 				IndexedCommitmentTxID: bytes.Clone(
 					candidate.GetCommitmentTxid(),
 				),
+				ChainDepth: chainDepth,
 			}, nil
 		}
 
