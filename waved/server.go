@@ -6444,9 +6444,11 @@ func (s *Server) initUnrollSubsystem(ctx context.Context,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("load wallet fee split: %w", err)
 	}
+	feeInputs := &feeInputJournal{queries: dbStore.Queries()}
 	txConfirm := txconfirm.NewTxBroadcasterActor(txconfirm.Config{
 		FeeSplitJournal:       dbStore.Queries(),
 		FeeSplitInputScript:   feeSplitInputScript(splitBackend),
+		FeeInputJournal:       feeInputs,
 		ChainSource:           chainSourceRef,
 		Wallet:                unrollWallet,
 		Log:                   fn.Some(s.subLogger("TXCF")),
