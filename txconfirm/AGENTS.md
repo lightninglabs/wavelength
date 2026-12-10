@@ -29,7 +29,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
 - `BroadcasterConfig` — `ChainSource`, `Wallet`, optional `Log`,
   `MaxFeeRateSatPerVByte` (default 100),
   `IncrementalRelayFeeSatPerVByte` (default 1; should match the node's
-  `-incrementalrelayfee`), `PreSubmitTestMempoolAccept` (opt-in).
+  `-incrementalrelayfee`), `PreSubmitTestMempoolAccept` (opt-in),
+  `FeeInputJournal` (optional).
 - `BroadcastRequest` / `BroadcastResult` — `CPFPBroadcaster.Submit`
   I/O. Request carries the signed parent `Tx` and a `Label`.
 - Exported helpers usable standalone: `BuildCPFPChild`,
@@ -199,6 +200,14 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
   selection releases only a freshly selected input: an input carried over
   from an accepted package stays reserved, because the wallet stops
   listing it while the earlier child spends it in the mempool.
+- **A live child's fee input survives a restart.** With
+  `BroadcasterConfig.FeeInputJournal` set (waved uses the
+  `txconfirm_fee_inputs` table), every confirmed reservation is recorded and
+  removed on release, eviction, or consumption by a fee split. A parent's
+  records are loaded once per process, before its first fee-input selection,
+  so a replacement child can double-spend an input the wallet no longer
+  lists. A recorded input another parent now holds is skipped. Journal
+  errors are logged; the in-memory reservation stays authoritative.
 - **An abandoned fee input is released, unless it was carried over.**
   When script-class reselection inside `broadcastWithCPFP` picks a
   different outpoint than the one first reserved, the original is

@@ -84,6 +84,9 @@ type Config struct {
 	// FeeSplitJournal persists signed wallet splits before publication.
 	FeeSplitJournal FeeSplitJournal
 
+	// FeeInputJournal records each parent's confirmed CPFP fee inputs.
+	FeeInputJournal FeeInputJournal
+
 	// FeeSplitInputScript looks up the original wallet output, including
 	// after it was spent. The chain notifier needs its script to find a
 	// competing spend that confirmed while the broadcaster was offline.
@@ -423,6 +426,7 @@ func NewTxBroadcasterActor(cfg Config) *TxBroadcasterActor {
 		IncrementalRelayFeeSatPerVByte: cfg.
 			IncrementalRelayFeeSatPerVByte,
 		PreSubmitTestMempoolAccept: cfg.PreSubmitTestMempoolAccept,
+		FeeInputJournal:            cfg.FeeInputJournal,
 	})
 
 	log := cfg.Log.UnwrapOr(btclog.Disabled)

@@ -276,7 +276,7 @@ func (s *feeBumpStateIdle) processDemands(ctx context.Context,
 		slog.Int("num_demands", len(fanoutDemands)),
 	)
 
-	env.consumeFanoutInputs(fundedTx.TxIn)
+	env.consumeFanoutInputs(ctx, fundedTx.TxIn)
 	b.fanoutInputs = pending.tx.TxIn
 
 	// Advance to fanout-pending and ask the actor to register a
@@ -1070,12 +1070,18 @@ func (env *feeBumpEnvironment) buildReservedInputFanoutTx(ctx context.Context,
 // consumeFanoutInputs drops the fanout's own spent inputs from every parent's
 // reservation maps: those UTXOs are now committed to the fanout transaction,
 // not to any CPFP child.
-func (env *feeBumpEnvironment) consumeFanoutInputs(inputs []*wire.TxIn) {
+func (env *feeBumpEnvironment) consumeFanoutInputs(ctx context.Context,
+	inputs []*wire.TxIn) {
+
 	for _, txIn := range inputs {
 		op := txIn.PreviousOutPoint
-		for _, state := range env.broadcaster.parentStates {
+		for parent, state := range env.broadcaster.parentStates {
+			if _, held := state.UsedFeeOutpoints[op]; !held {
+				continue
+			}
 			delete(state.UsedFeeOutpoints, op)
 			delete(state.UsedFeeInputs, op)
+			env.broadcaster.forgetJournaledFeeInput(ctx, parent, op)
 		}
 	}
 }
