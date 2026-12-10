@@ -11,7 +11,7 @@ const (
 	// daemon.
 	//
 	// NOTE: This MUST be updated when a new migration is added.
-	LatestMigrationVersion uint = 39
+	LatestMigrationVersion uint = 40
 )
 
 // MigrationTarget is a functional option that can be passed to applyMigrations

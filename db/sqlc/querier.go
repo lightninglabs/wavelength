@@ -85,6 +85,8 @@ type Querier interface {
 	// DeleteSpendingReservation removes the reservation for one outpoint. Called
 	// when the VTXO leaves SpendingState (released or completed).
 	DeleteSpendingReservation(ctx context.Context, arg DeleteSpendingReservationParams) error
+	DeleteTxConfirmFeeInput(ctx context.Context, arg DeleteTxConfirmFeeInputParams) error
+	DeleteTxConfirmFeeInputs(ctx context.Context, parentTxid []byte) error
 	// DeleteVTXO removes a VTXO from storage. Used for cleanup after terminal
 	// states are reached and the VTXO is no longer needed.
 	DeleteVTXO(ctx context.Context, arg DeleteVTXOParams) error
@@ -476,6 +478,7 @@ type Querier interface {
 	// applied before LIMIT/OFFSET so filtered pagination never skips over matching
 	// rows hidden behind non-matching entries.
 	ListTransactionHistory(ctx context.Context, arg ListTransactionHistoryParams) ([]ListTransactionHistoryRow, error)
+	ListTxConfirmFeeInputs(ctx context.Context, parentTxid []byte) ([]ListTxConfirmFeeInputsRow, error)
 	// ListUnspentAssetEngineProofs returns the outputs the wallet holds.
 	ListUnspentAssetEngineProofs(ctx context.Context) ([]AssetEngineProof, error)
 	// ListUnspentVTXOAncestryPaths returns every ancestry row whose parent
@@ -619,6 +622,7 @@ type Querier interface {
 	// round actually adopted, so a round can never release a deposit another round
 	// has since taken.
 	RevertRoundAdoptedBoardingIntents(ctx context.Context, arg RevertRoundAdoptedBoardingIntentsParams) error
+	SaveTxConfirmFeeInput(ctx context.Context, arg SaveTxConfirmFeeInputParams) error
 	SaveWalletFeeSplit(ctx context.Context, candidate []byte) (int64, error)
 	// SetAssetDepositError records the latest failure of a deposit that has not
 	// confirmed.
