@@ -195,8 +195,17 @@ func (r *RPCServer) receiveScriptRemover(idx *indexer.Client,
 	}
 }
 
-// unregisterMaterializedReceiveScripts unregisters single-use internal receive
-// scripts corresponding to newly materialized VTXOs.
+// retiresOnMaterialization reports whether any output at rec's script proves
+// its payout landed. Only OOR change qualifies: the wallet's own submission
+// first reveals that script. Other single-use scripts are handed to a payer in
+// advance, who could pay a dust output there before the real payout.
+func retiresOnMaterialization(rec *db.OwnedReceiveScriptRecord) bool {
+	return rec.SingleUse && rec.IdempotencyKey == "" &&
+		rec.RegistrationLabel == defaultOORChangeScriptLabel
+}
+
+// unregisterMaterializedReceiveScripts unregisters OOR change scripts
+// corresponding to newly materialized VTXOs.
 func unregisterMaterializedReceiveScripts(ctx context.Context,
 	store receiveScriptCleanupStore, remove receiveScriptUnregister,
 	descs []*vtxo.Descriptor, now time.Time, log btclog.Logger) int {
@@ -240,7 +249,9 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 			continue
 		}
 
-		if rec.UnregisteredAt.IsSome() || !rec.SingleUse {
+		if rec.UnregisteredAt.IsSome() ||
+			!retiresOnMaterialization(rec) {
+
 			continue
 		}
 
@@ -272,7 +283,7 @@ func unregisterMaterializedReceiveScripts(ctx context.Context,
 }
 
 // sweepReceiveScriptRegistrations performs one full janitor pass:
-//  1. Unregisters single-use internal scripts that already materialized a VTXO
+//  1. Unregisters OOR change scripts that already materialized a VTXO
 //     (recovering from crashes or transient errors in the immediate hook).
 //  2. Unregisters scripts that terminal swap rows establish are retired.
 //  3. Reclaims legacy change scripts proven by outgoing dispatch records.
@@ -321,8 +332,8 @@ func sweepReceiveScriptRegistrations(ctx context.Context,
 	return unregistered
 }
 
-// unregisterPendingMaterializedScripts unregisters single-use internal scripts
-// that already have a materialized VTXO row and records them in seen.
+// unregisterPendingMaterializedScripts unregisters OOR change scripts that
+// already have a materialized VTXO row and records them in seen.
 func unregisterPendingMaterializedScripts(ctx context.Context,
 	remove receiveScriptUnregister,
 	records []db.OwnedReceiveScriptRecord, seen map[string]struct{},
@@ -334,7 +345,9 @@ func unregisterPendingMaterializedScripts(ctx context.Context,
 			return unregistered
 		}
 
-		if rec.UnregisteredAt.IsSome() || !rec.SingleUse {
+		if rec.UnregisteredAt.IsSome() ||
+			!retiresOnMaterialization(&rec) {
+
 			continue
 		}
 
