@@ -655,6 +655,78 @@ func SignCustomCheckpointInput(signer input.Signer, in *TransferInput,
 	}, nil
 }
 
+// submitCheckpointPSBTs returns the checkpoints to submit. A custom-spend
+// checkpoint that already has co-signer signatures is copied with its selected
+// leaf and those signatures attached, so the operator can check at submit that
+// every co-signer authorized the spend. The wallet's own signature is added
+// only after it verifies the operator's co-signature.
+func submitCheckpointPSBTs(checkpoints []*psbt.Packet,
+	inputs []TransferInput) ([]*psbt.Packet, error) {
+
+	cosigned := make(map[wire.OutPoint]*TransferInput, len(inputs))
+	for i := range inputs {
+		in := &inputs[i]
+		if in.VTXO == nil || in.CustomSpend == nil ||
+			in.CustomSpend.SpendInfo == nil ||
+			len(in.ExternalSignatures) == 0 {
+
+			continue
+		}
+		cosigned[in.VTXO.Outpoint] = in
+	}
+	if len(cosigned) == 0 {
+		return checkpoints, nil
+	}
+
+	submitted := make([]*psbt.Packet, len(checkpoints))
+	for i, checkpoint := range checkpoints {
+		submitted[i] = checkpoint
+		if checkpoint == nil || checkpoint.UnsignedTx == nil ||
+			len(checkpoint.UnsignedTx.TxIn) != 1 ||
+			len(checkpoint.Inputs) != 1 {
+
+			continue
+		}
+
+		op := checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint
+		in, ok := cosigned[op]
+		if !ok {
+			continue
+		}
+
+		// The session keeps its own packet; only the transport copy
+		// carries the co-signer signatures.
+		raw, err := psbtutil.Serialize(checkpoint)
+		if err != nil {
+			return nil, fmt.Errorf("copy checkpoint %d: %w", i, err)
+		}
+		packet, err := psbtutil.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("copy checkpoint %d: %w", i, err)
+		}
+
+		err = psbtutil.AddTapLeafScript(
+			&packet.Inputs[0], &arkscript.SpendInfo{
+				WitnessScript: in.CustomSpend.WitnessScript,
+				ControlBlock:  in.CustomSpend.ControlBlock,
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("checkpoint %d leaf: %w", i, err)
+		}
+		err = attachExternalTaprootScriptSignatures(
+			in, &packet.Inputs[0],
+		)
+		if err != nil {
+			return nil, fmt.Errorf("checkpoint %d: %w", i, err)
+		}
+
+		submitted[i] = packet
+	}
+
+	return submitted, nil
+}
+
 // attachExternalTaprootScriptSignatures copies externally produced custom
 // spend signatures into the checkpoint PSBT input.
 func attachExternalTaprootScriptSignatures(in *TransferInput,
