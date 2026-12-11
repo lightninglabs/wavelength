@@ -964,8 +964,9 @@ message NewReceiveScriptRequest {
     // daemon.
     string idempotency_key = 2;
 
-    // single_use opts into automatic cleanup after the wallet receives the
-    // output. Labels are informational and do not affect cleanup.
+    // single_use marks a destination for one payout. Its registration is
+    // dropped once terminal swap state shows it is no longer needed, or when
+    // it expires. Labels are informational and do not affect cleanup.
     bool single_use = 3;
 
     // defer_registration persists the destination without contacting the

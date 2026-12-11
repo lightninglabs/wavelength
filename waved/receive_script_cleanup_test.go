@@ -386,9 +386,9 @@ func TestUnregisterOwnedOORReceiveScript(t *testing.T) {
 }
 
 // TestUnregisterMaterializedReceiveScripts verifies that immediate
-// post-materialization cleanup unregisters single-use internal scripts
-// (including composed Taproot Asset change outputs) while preserving
-// user-facing receive addresses.
+// post-materialization cleanup unregisters OOR change scripts (including
+// composed Taproot Asset change outputs) while preserving payout destinations
+// and user-facing receive addresses.
 func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 	t.Parallel()
 
@@ -408,8 +408,8 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 		}
 	}
 
-	register := func(idx byte, label string, singleUse bool) (
-		keychain.KeyDescriptor, []byte) {
+	registerKeyed := func(idx byte, label, idempotencyKey string,
+		singleUse bool) (keychain.KeyDescriptor, []byte) {
 
 		key := testKeyDescriptor(t, idx)
 		script, err := BuildPubKeyVTXOReceiveScript(
@@ -428,17 +428,28 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 			RegistrationLabel:       label,
 			RegistrationExpiresAt:   now.Add(24 * time.Hour),
 			RegistrationCompletedAt: fn.Some(now),
+			IdempotencyKey:          idempotencyKey,
 			SingleUse:               singleUse,
 		}
 		require.NoError(t, store.UpsertOwnedReceiveScript(ctx, rec))
 
 		return key, script
 	}
+	register := func(idx byte, label string, singleUse bool) (
+		keychain.KeyDescriptor, []byte) {
+
+		return registerKeyed(idx, label, "", singleUse)
+	}
 
 	changeKey, changeScript := register(
 		10, defaultOORChangeScriptLabel, true,
 	)
+	// Payout destinations a counterparty learns before paying: any
+	// output landing there may not be the payout.
 	claimKey, claimScript := register(11, "swap-receive-claim", true)
+	refundKey, refundScript := registerKeyed(
+		15, "swap-pay-refund", "swap-pay-refund:aa", true,
+	)
 	userKey, userScript := register(12, defaultOORReceiveScriptLabel, false)
 	customKey, customScript := register(
 		13, defaultOORChangeScriptLabel, false,
@@ -499,6 +510,13 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 			RelativeExpiry:   144,
 		},
 		{
+			PkScript:       refundScript,
+			ClientKey:      refundKey,
+			OperatorKey:    operatorPriv.PubKey(),
+			RelativeExpiry: 144,
+			Amount:         1,
+		},
+		{
 			PkScript:       userScript,
 			ClientKey:      userKey,
 			OperatorKey:    operatorPriv.PubKey(),
@@ -522,26 +540,27 @@ func TestUnregisterMaterializedReceiveScripts(t *testing.T) {
 		now,
 		btclog.Disabled,
 	)
-	require.Equal(t, 3, removed)
+	require.Equal(t, 2, removed)
 	require.ElementsMatch(
-		t, [][]byte{changeScript, claimScript, assetChangeBase},
+		t, [][]byte{changeScript, assetChangeBase},
 		rpcClient.unregisteredScripts,
 	)
 
-	// External user receive scripts must remain registered.
-	gotUser, err := store.LookupOwnedReceiveScript(ctx, userScript)
-	require.NoError(t, err)
-	require.True(t, gotUser.UnregisteredAt.IsNone())
-
-	gotCustom, err := store.LookupOwnedReceiveScript(ctx, customScript)
-	require.NoError(t, err)
-	require.True(t, gotCustom.UnregisteredAt.IsNone())
+	// Payout destinations and user receive scripts stay registered.
+	for _, script := range [][]byte{
+		claimScript, refundScript, userScript, customScript,
+	} {
+		got, err := store.LookupOwnedReceiveScript(ctx, script)
+		require.NoError(t, err)
+		require.True(t, got.UnregisteredAt.IsNone())
+	}
 }
 
 // TestSweepReceiveScriptRegistrations verifies that the periodic janitor sweep
-// unregisters both materialized single-use internal scripts and legacy expired
-// unfunded receive-swap claim scripts, skips user-facing scripts, isolates
-// per-script errors, and does not repeat calls on subsequent sweeps.
+// unregisters materialized OOR change scripts, terminal swap scripts and legacy
+// expired unfunded receive-swap claim scripts, skips user-facing scripts and
+// materialized payout destinations, isolates per-script errors, and does not
+// repeat calls on subsequent sweeps.
 func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	t.Parallel()
 
@@ -593,8 +612,8 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	changeKey, changeScript := register(
 		20, defaultOORChangeScriptLabel, true,
 	)
-	failingClaimKey, failingClaimScript := register(
-		21, "swap-receive-claim", true,
+	failingChangeKey, failingChangeScript := register(
+		21, defaultOORChangeScriptLabel, true,
 	)
 	// Legacy scripts had no local registration metadata. A caller-owned
 	// recipient paid by the same transaction must stay registered.
@@ -606,6 +625,8 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	_, legacyRefundScript := register(26, "", false)
 	legacyChangeKey, legacyChange := register(27, "", false)
 	_, pendingClaim := register(28, "", false)
+	// A materialized output at a payout destination is not the payout.
+	refundKey, refundScript := register(29, "swap-pay-refund", true)
 
 	insertVTXO := func(hash chainhash.Hash, index uint32,
 		key keychain.KeyDescriptor, script []byte) {
@@ -631,7 +652,8 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	}
 
 	insertVTXO(chainhash.Hash{1}, 0, changeKey, changeScript)
-	insertVTXO(chainhash.Hash{2}, 0, failingClaimKey, failingClaimScript)
+	insertVTXO(chainhash.Hash{2}, 0, failingChangeKey, failingChangeScript)
+	insertVTXO(chainhash.Hash{5}, 0, refundKey, refundScript)
 	insertVTXO(chainhash.Hash{3}, 0, legacyClaimKey, legacyClaimScript)
 
 	requested := []oortx.RecipientOutput{
@@ -671,7 +693,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 
 	rpcClient := &testUnregisterRPCClient{
 		errByScript: map[string]error{
-			string(failingClaimScript): status.Error(
+			string(failingChangeScript): status.Error(
 				codes.Unavailable, "temporary error",
 			),
 		},
@@ -715,25 +737,25 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	)
 	require.ElementsMatch(
 		t, [][]byte{
-			changeScript, failingClaimScript, legacyExpiredScript,
+			changeScript, failingChangeScript, legacyExpiredScript,
 			legacyClaimScript, legacyRefundScript, legacyChange,
 		},
 		rpcClient.unregisteredScripts,
 	)
 
-	// User-facing script and open (unmaterialized) claim script stay live.
-	gotUser, err := store.LookupOwnedReceiveScript(ctx, userScript)
-	require.NoError(t, err)
-	require.True(t, gotUser.UnregisteredAt.IsNone())
-
-	gotOpen, err := store.LookupOwnedReceiveScript(ctx, openClaimScript)
-	require.NoError(t, err)
-	require.True(t, gotOpen.UnregisteredAt.IsNone())
+	// User-facing, open claim and materialized refund scripts stay live.
+	for _, script := range [][]byte{
+		userScript, openClaimScript, refundScript,
+	} {
+		got, err := store.LookupOwnedReceiveScript(ctx, script)
+		require.NoError(t, err)
+		require.True(t, got.UnregisteredAt.IsNone())
+	}
 
 	// Clear the transient error and run a second sweep: only
-	// failingClaimScript should be retried; already-unregistered scripts
+	// failingChangeScript should be retried; already-unregistered scripts
 	// must not trigger repeat RPCs.
-	delete(rpcClient.errByScript, string(failingClaimScript))
+	delete(rpcClient.errByScript, string(failingChangeScript))
 	rpcClient.unregisteredScripts = nil
 
 	removed = sweepReceiveScriptRegistrations(
@@ -742,7 +764,7 @@ func TestSweepReceiveScriptRegistrations(t *testing.T) {
 	)
 	require.Equal(t, 1, removed)
 	require.Equal(
-		t, [][]byte{failingClaimScript}, rpcClient.unregisteredScripts,
+		t, [][]byte{failingChangeScript}, rpcClient.unregisteredScripts,
 	)
 
 	// Third sweep should perform zero RPCs.

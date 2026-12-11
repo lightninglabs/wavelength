@@ -2643,8 +2643,9 @@ type NewReceiveScriptRequest struct {
 	// prefix keys with an application or tenant identity when they share one
 	// daemon.
 	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	// single_use opts into automatic cleanup after the wallet receives the
-	// output. Labels are informational and do not affect cleanup.
+	// single_use marks a destination for one payout. Its registration is
+	// dropped once terminal swap state shows it is no longer needed, or when
+	// it expires. Labels are informational and do not affect cleanup.
 	SingleUse bool `protobuf:"varint,3,opt,name=single_use,json=singleUse,proto3" json:"single_use,omitempty"`
 	// defer_registration persists the destination without contacting the
 	// indexer. A subsequent call with the same key and defer_registration
