@@ -114,6 +114,14 @@ func (m *mockVTXOSaver) GetVTXO(_ context.Context, outpoint wire.OutPoint) (
 	return nil, ErrVTXONotFound
 }
 
+// testReceiveAncestry supplies one verified commitment for tests that stub
+// the chain lookup and exercise durable event handling.
+func testReceiveAncestry() []Ancestry {
+	id := chainhash.Hash{1}
+
+	return []Ancestry{{CommitmentTxID: id}}
+}
+
 // TestIncomingVTXOHandlerRetriesAuthenticatedExpiryWrite proves a failed save
 // does not consume the event or lose the authenticated scalar. Redelivery
 // recomputes the proof and persists the same expiry before notification.
@@ -150,9 +158,7 @@ func TestIncomingVTXOHandlerRetriesAuthenticatedExpiryWrite(t *testing.T) {
 					Value:    50_000,
 					PkScript: pkScript,
 				},
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:    testReceiveAncestry(),
 				BatchExpiry: 800_144,
 			}, nil
 		},
@@ -216,9 +222,7 @@ func TestIncomingVTXODurableBehaviorPostponesAuthenticationFailure(
 					Value:    50_000,
 					PkScript: pkScript,
 				},
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:    testReceiveAncestry(),
 				BatchExpiry: 900_144,
 			}, nil
 		},
@@ -247,6 +251,7 @@ func TestIncomingVTXODurableBehaviorPostponesAuthenticationFailure(
 	// An older binary may have saved the indexer's different height
 	// before losing the ack. Derived metadata is not output identity.
 	saver.saved[0].CreatedHeight = 900_100
+	msg.Event.CommitmentTxid = nil
 	_, err = behavior.Receive(t.Context(), msg, exec).Unpack()
 	require.NoError(t, err)
 	require.Equal(t, 1, exec.commits)
@@ -292,9 +297,7 @@ func TestIncomingVTXODurableBehaviorReloadsTerminatedReplay(t *testing.T) {
 						Value:    50_000,
 						PkScript: pkScript,
 					},
-					Ancestry: []Ancestry{
-						{},
-					},
+					Ancestry:    testReceiveAncestry(),
 					BatchExpiry: 900_144,
 				}, nil
 			},
@@ -319,10 +322,12 @@ func TestIncomingVTXODurableBehaviorReloadsTerminatedReplay(t *testing.T) {
 
 	saver.saved[0].Status = VTXOStatusSpent
 	saver.saved[0].CreatedHeight = 900_100
+	msg.Event.CommitmentTxid = nil
 	_, err = behavior.Receive(t.Context(), msg, exec).Unpack()
 	require.NoError(t, err)
 	require.Len(t, manager.captured(), 1)
 	require.Equal(t, VTXOStatusSpent, saver.saved[0].Status)
+	require.Equal(t, chainhash.Hash{1}, saver.saved[0].CommitmentTxID)
 }
 
 // TestIncomingVTXOCodecRoundTrip proves the complete push event survives the
@@ -410,9 +415,7 @@ func TestIncomingVTXOHandlerOwnedScript(t *testing.T) {
 				},
 				CreatedHeight: 799_500,
 				BatchExpiry:   800_000,
-				Ancestry: []Ancestry{
-					{},
-				},
+				Ancestry:      testReceiveAncestry(),
 			}, nil
 		},
 	})
@@ -534,6 +537,7 @@ func testIncomingVTXOCreationHeight(t *testing.T, createdHeight int32) {
 	require.NoError(t, err)
 	require.Len(t, saver.saved, 1)
 	desc := saver.saved[0]
+	require.Equal(t, commitment.TxHash(), desc.CommitmentTxID)
 	require.EqualValues(t, createdHeight, desc.CreatedHeight)
 	require.EqualValues(t, batchExpiry, desc.BatchExpiry)
 	expiryCfg := DefaultExpiryConfig()
@@ -598,6 +602,85 @@ func TestIncomingVTXOHandlerNonCreatedEvent(t *testing.T) {
 	require.Empty(t, saver.saved)
 }
 
+// TestIncomingVTXOHandlerRejectsOORTarget verifies that a round push cannot
+// materialize an OOR output. The indexed proof for such a target is valid, but
+// the round path stores no OOR packages, so the saved VTXO could not exit.
+func TestIncomingVTXOHandlerRejectsOORTarget(t *testing.T) {
+	t.Parallel()
+
+	candidate, commitments := expiryfixture.Merge(t, false)
+	pkScript := candidate.GetPkScript()
+	_, clientKey := btcec.PrivKeyFromBytes([]byte{18, 1})
+	_, operatorKey := btcec.PrivKeyFromBytes([]byte{18, 2})
+	lookup := &mockScriptLookup{scripts: map[string]*OwnedReceiveScript{
+		string(pkScript): {
+			ClientKey: keychain.KeyDescriptor{
+				PubKey: clientKey,
+			},
+			OperatorPubKey: operatorKey,
+			ExitDelay:      10,
+		},
+	}}
+	confirmations := map[chainhash.Hash]CommitmentConfirmation{
+		commitments[0].TxHash(): {
+			Tx:          commitments[0],
+			BlockHeight: 100,
+		},
+		commitments[1].TxHash(): {
+			Tx:          commitments[1],
+			BlockHeight: 120,
+		},
+	}
+	resolve := func(_ context.Context, txid chainhash.Hash, _ []byte,
+		_ uint32) (CommitmentConfirmation, error) {
+
+		return confirmations[txid], nil
+	}
+	query := newScriptedAncestryQuery(
+		testIncomingAncestryResponse(nil, candidate),
+	)
+	saver := &mockVTXOSaver{}
+	handler := NewIncomingVTXOHandler(IncomingVTXOHandlerConfig{
+		ScriptStore: lookup,
+		VTXOStore:   saver,
+		AncestryFetcher: func(ctx context.Context,
+			outpoint wire.OutPoint, script []byte,
+			_ keychain.KeyDescriptor) (IncomingVTXOExtras, error) {
+
+			extras, err := ResolveIncomingAncestry(
+				ctx, query.Query, outpoint, script, 128, 2,
+			)
+			if err != nil {
+				return IncomingVTXOExtras{}, err
+			}
+			require.EqualValues(t, 1, extras.ChainDepth)
+
+			evidence, err := AuthenticateBatchEvidence(
+				ctx, extras.Ancestry, resolve,
+			)
+			if err != nil {
+				return IncomingVTXOExtras{}, err
+			}
+			extras.BatchExpiry = evidence.BatchExpiry
+			extras.CreatedHeight =
+				evidence.EarliestCommitmentHeight
+
+			return extras, nil
+		},
+	})
+
+	var txid chainhash.Hash
+	copy(txid[:], candidate.GetOutpoint().GetTxid())
+	_, err := handler.Receive(t.Context(), &IncomingVTXOMsg{
+		Event: newTestEvent(
+			txid, 0, pkScript, candidate.GetValueSat(),
+			"round-oor",
+		),
+	}).Unpack()
+	require.ErrorIs(t, err, ErrInvalidBatchExpiryEvidence)
+	require.Empty(t, saver.saved)
+}
+
 // TestIncomingVTXOHandlerIgnoresEventBatchExpiry verifies that the thin push's
 // unauthenticated scalar is never copied onto the descriptor.
 func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {
@@ -633,6 +716,7 @@ func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {
 	var txid chainhash.Hash
 	txid[0] = 0x01
 
+	ancestry := testReceiveAncestry()
 	for _, expiry := range []int32{0, -1} {
 		t.Run(fmt.Sprintf("expiry %d", expiry), func(t *testing.T) {
 			t.Parallel()
@@ -648,10 +732,8 @@ func TestIncomingVTXOHandlerIgnoresEventBatchExpiry(t *testing.T) {
 						IncomingVTXOExtras, error) {
 
 						return IncomingVTXOExtras{
-							Output: output,
-							Ancestry: []Ancestry{
-								{},
-							},
+							Output:      output,
+							Ancestry:    ancestry,
 							BatchExpiry: 800_144,
 						}, nil
 					},

@@ -7,6 +7,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/lib/recovery"
+	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/vtxo"
 )
 
@@ -49,10 +50,10 @@ type DescriptorLineageResolver struct {
 //  2. Seed the lineage bundle with the CSV delay and the descriptor's
 //     round-birth tree path. Every VTXO has at least this ancestry.
 //
-//  3. If ChainDepth > 0 the VTXO was received via one or more OOR
-//     hops, so we delegate to resolveOORArtifacts to walk the artifact
-//     store. ChainDepth == 0 means the VTXO came straight from a
-//     round, no artifacts needed.
+//  3. If the target is absent from the round-birth trees, the VTXO was
+//     received via one or more OOR hops, so we delegate to
+//     resolveOORArtifacts to walk the artifact store. A target created by
+//     a round tree needs no artifacts. ChainDepth only sizes exit timing.
 //
 // The returned LineageMaterial is caller-owned but the transactions
 // inside are not deep-copied; BuildProofFromMaterial treats them as
@@ -141,11 +142,16 @@ func (r *DescriptorLineageResolver) resolveValidatedLineage(ctx context.Context,
 		mat.TreePaths = append(mat.TreePaths, a.TreePath)
 	}
 
-	// If the VTXO has any OOR hops, walk the artifact store to
-	// collect the checkpoint + ark transactions that stitch the
-	// chain together. ChainDepth is the authoritative count of hops,
-	// bumped each time the VTXO was received OOR.
-	if desc.ChainDepth > 0 {
+	// Tree membership, not the stored ChainDepth, selects the proof
+	// material. A round output is fully proven by its tree path. Any
+	// other target is an Ark transaction that only the locally stored
+	// OOR packages can connect to the tree.
+	inRoundTree, err := treePathsContainOutpoint(mat.TreePaths, target)
+	if err != nil {
+		return nil, err
+	}
+
+	if !inRoundTree {
 		if r.ArtifactStore == nil {
 			return nil, fmt.Errorf("%w: missing local OOR "+
 				"artifact resolver", ErrUnrollProofUnavailable)
@@ -160,6 +166,33 @@ func (r *DescriptorLineageResolver) resolveValidatedLineage(ctx context.Context,
 	}
 
 	return mat, nil
+}
+
+// treePathsContainOutpoint reports whether authenticated round-tree material
+// directly creates the target. An absent target needs the locally persisted
+// OOR package bridge whatever chain depth its descriptor records.
+func treePathsContainOutpoint(paths []*tree.Tree,
+	target wire.OutPoint) (bool, error) {
+
+	for _, path := range paths {
+		if path == nil || path.Root == nil {
+			continue
+		}
+
+		for node := range path.Root.NodesIter() {
+			tx, err := proofTxFromTreeNode(node)
+			if err != nil {
+				return false, err
+			}
+			if tx.TxHash() != target.Hash {
+				continue
+			}
+
+			return int(target.Index) < len(tx.TxOut), nil
+		}
+	}
+
+	return false, nil
 }
 
 // resolveOORArtifacts walks the OOR artifact store for one target and

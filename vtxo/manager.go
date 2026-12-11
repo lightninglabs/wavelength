@@ -3600,7 +3600,9 @@ func (m *Manager) customForfeitInputMatchesStored(ctx context.Context,
 // customForfeitInputStoredMatch reports whether the durable row for input's
 // outpoint matches the custom signer request, and whether that row looks like a
 // synthetic custom signer row recovered after a restart.
-// Creation height is derived metadata, not signer-request identity.
+// Creation height and chain depth are derived metadata, not signer-request
+// identity. Chain depth can become more conservative when authenticated package
+// evidence becomes available after the durable row was first written.
 func (m *Manager) customForfeitInputStoredMatch(ctx context.Context,
 	input CustomForfeitInput) (bool, bool, error) {
 
@@ -3641,9 +3643,6 @@ func (m *Manager) customForfeitInputStoredMatch(ctx context.Context,
 		return false, synthetic, nil
 	}
 	if desc.BatchExpiry != input.BatchExpiry {
-		return false, synthetic, nil
-	}
-	if desc.ChainDepth != input.ChainDepth {
 		return false, synthetic, nil
 	}
 

@@ -220,10 +220,12 @@ func TestRecoverIndexedVTXOsCoversOORReceiveScripts(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	live, _ := expiryfixture.Round(t, 28674, oorScript,
-		1008, 964273, 2)
+	live, commitment := expiryfixture.Round(
+		t, 28674, oorScript, 1008, 964273, 2,
+	)
 	live.BatchExpiryHeight = 965281
 	live.CreatedHeight = 965282
+	live.CommitmentTxid = nil
 	live.RelativeExpiry = recoveryTestExitDelay
 
 	// The VTXO-owner family alone never queries the OOR receive script.
@@ -260,13 +262,36 @@ func TestRecoverIndexedVTXOsCoversOORReceiveScripts(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, saved)
 	require.Equal(t, oorScript, saved.PkScript)
+	require.Equal(t, commitment.TxHash(), saved.CommitmentTxID)
 	require.Equal(t, int32(964273), saved.CreatedHeight)
 	require.True(t, vtxo.HasUsableBatchExpiry(saved))
+
+	// The indexer can still report live after the local wallet has spent
+	// the output. A repeated recovery must keep the durable lifecycle.
+	require.NoError(
+		t,
+		full.server.vtxoStore.UpdateVTXOStatus(
+			t.Context(), outpoint, vtxo.VTXOStatusSpent,
+		),
+	)
+	var repeated WalletRecoveryResult
+	require.NoError(
+		t,
+		full.recoverIndexedVTXOs(
+			t.Context(), terms, oorReceiveKeyFamily, 1, &repeated,
+		),
+	)
+	require.Zero(t, repeated.VTXOs)
+	saved, err = full.server.vtxoStore.GetVTXO(t.Context(), outpoint)
+	require.NoError(t, err)
+	require.Equal(t, vtxo.VTXOStatusSpent, saved.Status)
+	require.Equal(t, commitment.TxHash(), saved.CommitmentTxID)
+
 }
 
-// TestRecoveryContinuesAfterForgedTarget proves one unrelated ancestry response
-// leaves its target uncredited while later valid outputs remain recoverable.
-func TestRecoveryContinuesAfterForgedTarget(t *testing.T) {
+// TestRecoveryContinuesAfterConflictingEvidence verifies that one disputed
+// output cannot prevent the next key in the recovery window from being scanned.
+func TestRecoveryContinuesAfterConflictingEvidence(t *testing.T) {
 	t.Parallel()
 	operatorKey := testKeyDescriptor(t, 201)
 	terms := &libtypes.OperatorTerms{
@@ -294,27 +319,68 @@ func TestRecoveryContinuesAfterForgedTarget(t *testing.T) {
 		scripts = append(scripts, script)
 		entries = append(entries, entry)
 	}
-	// Keep the queried outpoint and script, but substitute a valid tree
-	// belonging to the other output.
-	entries[0].AncestryPaths = entries[1].AncestryPaths
-	rpc, stub := newRecoveryScanServer(t, scripts[0], entries[0])
-	stub.byScript[string(scripts[1])] = entries[1]
-	var result WalletRecoveryResult
-	err := rpc.recoverIndexedVTXOs(
-		t.Context(), terms, oorReceiveKeyFamily, 2, &result,
-	)
-	require.ErrorIs(t, err, vtxo.ErrInvalidBatchExpiryEvidence)
-	require.Equal(t, uint32(1), result.VTXOs)
-	for i, entry := range entries {
-		op, err := recoveryOutpoint(entry.Outpoint)
+
+	t.Run("stored commitment conflict", func(t *testing.T) {
+		rpc, stub := newRecoveryScanServer(t, scripts[0], entries[0])
+		stub.byScript[string(scripts[1])] = entries[1]
+		key, err := backend.DeriveKey(
+			t.Context(), keychain.KeyLocator{
+				Family: oorReceiveKeyFamily,
+			},
+		)
 		require.NoError(t, err)
-		saved, err := rpc.server.vtxoStore.GetVTXO(t.Context(), op)
-		if i == 0 {
-			require.Error(t, err)
-			require.Nil(t, saved)
-			continue
+		partial, ok, err := recoveryDescriptorFromIndexer(
+			entries[0], *key, terms,
+		)
+		require.NoError(t, err)
+		require.True(t, ok)
+		partial.Ancestry = nil
+		partial.CommitmentTxID[0]++
+		require.NoError(
+			t,
+			rpc.server.vtxoStore.SaveVTXO(
+				t.Context(), partial,
+			),
+		)
+
+		var result WalletRecoveryResult
+		err = rpc.recoverIndexedVTXOs(
+			t.Context(), terms, oorReceiveKeyFamily, 2, &result,
+		)
+		require.ErrorIs(t, err, db.ErrVTXOCommitmentConflict)
+		require.Equal(t, uint32(1), result.VTXOs)
+		stored, err := rpc.server.vtxoStore.GetVTXO(
+			t.Context(), partial.Outpoint,
+		)
+		require.NoError(t, err)
+		require.Equal(t, partial.CommitmentTxID, stored.CommitmentTxID)
+	})
+
+	t.Run("unrelated target proof", func(t *testing.T) {
+		// Keep the queried outpoint and script, but substitute a valid
+		// tree belonging to the other output.
+		entries[0].AncestryPaths = entries[1].AncestryPaths
+		rpc, stub := newRecoveryScanServer(t, scripts[0], entries[0])
+		stub.byScript[string(scripts[1])] = entries[1]
+		var result WalletRecoveryResult
+		err := rpc.recoverIndexedVTXOs(
+			t.Context(), terms, oorReceiveKeyFamily, 2, &result,
+		)
+		require.ErrorIs(t, err, vtxo.ErrInvalidBatchExpiryEvidence)
+		require.Equal(t, uint32(1), result.VTXOs)
+		for i, entry := range entries {
+			op, err := recoveryOutpoint(entry.Outpoint)
+			require.NoError(t, err)
+			saved, err := rpc.server.vtxoStore.GetVTXO(
+				t.Context(), op,
+			)
+			if i == 0 {
+				require.Error(t, err)
+				require.Nil(t, saved)
+				continue
+			}
+			require.NoError(t, err)
+			require.Equal(t, op, saved.Outpoint)
 		}
-		require.NoError(t, err)
-		require.Equal(t, op, saved.Outpoint)
-	}
+	})
 }

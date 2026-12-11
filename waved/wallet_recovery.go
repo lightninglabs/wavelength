@@ -3,7 +3,6 @@ package waved
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -316,7 +315,7 @@ func (r *RPCServer) recoverIndexedVTXOs(ctx context.Context,
 	terms *libtypes.OperatorTerms, family keychain.KeyFamily, window uint32,
 	result *WalletRecoveryResult) error {
 
-	var firstExpiryErr error
+	var firstEvidenceErr error
 	for i := uint32(0); i < window; i++ {
 		keyDesc, err := r.server.proofKeyBackend.DeriveKey(
 			ctx, keychain.KeyLocator{
@@ -391,8 +390,8 @@ func (r *RPCServer) recoverIndexedVTXOs(ctx context.Context,
 					indexed, *keyDesc, terms,
 				)
 				if err != nil {
-					if firstExpiryErr == nil {
-						firstExpiryErr = fmt.Errorf(
+					if firstEvidenceErr == nil {
+						firstEvidenceErr = fmt.Errorf(
 							"convert VTXO for key "+
 								"%d: %w",
 							i, err)
@@ -412,8 +411,8 @@ func (r *RPCServer) recoverIndexedVTXOs(ctx context.Context,
 					ctx, desc.Ancestry,
 				)
 				if err != nil {
-					if firstExpiryErr == nil {
-						firstExpiryErr = fmt.Errorf(
+					if firstEvidenceErr == nil {
+						firstEvidenceErr = fmt.Errorf(
 							"authenticate VTXO %s "+
 								"expiry: %w",
 							desc.Outpoint, err)
@@ -431,6 +430,16 @@ func (r *RPCServer) recoverIndexedVTXOs(ctx context.Context,
 					evidence.EarliestCommitmentHeight
 
 				saved, err := r.saveRecoveredVTXO(ctx, desc)
+				if errors.Is(
+					err, db.ErrVTXOCommitmentConflict,
+				) {
+
+					if firstEvidenceErr == nil {
+						firstEvidenceErr = err
+					}
+
+					continue
+				}
 				if err != nil {
 					return err
 				}
@@ -446,7 +455,7 @@ func (r *RPCServer) recoverIndexedVTXOs(ctx context.Context,
 		}
 	}
 
-	return firstExpiryErr
+	return firstEvidenceErr
 }
 
 // recoveryDescriptorFromIndexer binds the indexed output to signed ancestry
@@ -510,16 +519,17 @@ func recoveryDescriptorFromIndexer(indexed *arkrpc.VTXO,
 		return nil, false, fmt.Errorf("encode policy: %w", err)
 	}
 
-	ancestry, err := vtxo.IndexedAncestryFromRPC(indexed)
+	ancestry, chainDepth, err :=
+		vtxo.IndexedAncestryAndChainDepthFromRPC(indexed)
 	if err != nil {
 		return nil, false, fmt.Errorf("convert ancestry: %w", err)
 	}
 
-	commitmentTxID, err := chainhash.NewHash(
-		indexed.GetCommitmentTxid(),
+	commitmentTxID, err := vtxo.PrimaryCommitment(
+		ancestry, indexed.GetCommitmentTxid(),
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("parse commitment txid: %w", err)
+		return nil, false, err
 	}
 
 	return &vtxo.Descriptor{
@@ -532,10 +542,10 @@ func recoveryDescriptorFromIndexer(indexed *arkrpc.VTXO,
 		TapScript:      tapscript,
 		Ancestry:       ancestry,
 		RoundID:        indexed.GetRoundId(),
-		CommitmentTxID: *commitmentTxID,
+		CommitmentTxID: commitmentTxID,
 		BatchExpiry:    0,
 		RelativeExpiry: exitDelay,
-		ChainDepth:     int(indexed.GetChainDepth()),
+		ChainDepth:     int(chainDepth),
 		CreatedHeight:  indexed.GetCreatedHeight(),
 		Status:         status,
 
@@ -584,6 +594,8 @@ func recoveryVTXOStatus(status arkrpc.VTXOStatus) (vtxo.VTXOStatus, bool) {
 	}
 }
 
+// saveRecoveredVTXO publishes the durable descriptor after a successful save.
+// A previous write satisfies a failed retry only for the same commitment.
 func (r *RPCServer) saveRecoveredVTXO(ctx context.Context,
 	desc *vtxo.Descriptor) (bool, error) {
 
@@ -591,29 +603,29 @@ func (r *RPCServer) saveRecoveredVTXO(ctx context.Context,
 		return false, fmt.Errorf("VTXO store not initialized")
 	}
 
-	err := r.server.vtxoStore.SaveVTXO(ctx, desc)
-	if err == nil {
-		if err := r.notifyRecoveredVTXOs(
-			ctx, []*vtxo.Descriptor{desc},
-		); err != nil {
-			return false, err
-		}
-
-		return true, nil
+	saveErr := r.server.vtxoStore.SaveVTXO(ctx, desc)
+	if errors.Is(saveErr, db.ErrVTXOCommitmentConflict) {
+		return false, saveErr
+	}
+	stored, err := r.server.vtxoStore.GetVTXO(ctx, desc.Outpoint)
+	if err != nil {
+		return false, errors.Join(saveErr, err)
+	}
+	if stored == nil || stored.CommitmentTxID != desc.CommitmentTxID ||
+		stored.Amount != desc.Amount ||
+		!bytes.Equal(stored.PkScript, desc.PkScript) {
+		return false, errors.Join(
+			saveErr, fmt.Errorf("recovered VTXO %s differs from "+
+				"stored descriptor", desc.Outpoint),
+		)
 	}
 
-	existing, getErr := r.server.vtxoStore.GetVTXO(ctx, desc.Outpoint)
-	if getErr != nil {
-		if !errorsIsNoRows(getErr) {
-			return false, fmt.Errorf("check existing recovered "+
-				"VTXO: %w", getErr)
-		}
+	// A matching duplicate can satisfy a failed write. An output retired
+	// before this scan must not be announced to the manager as live.
+	if saveErr == nil && !stored.Status.IsTerminal() {
+		err := r.notifyRecoveredVTXOs(ctx, []*vtxo.Descriptor{stored})
 
-		return false, err
-	}
-	if existing == nil || existing.Amount != desc.Amount ||
-		!bytes.Equal(existing.PkScript, desc.PkScript) {
-		return false, err
+		return err == nil, err
 	}
 
 	return false, nil
@@ -972,8 +984,4 @@ func (r *RPCServer) materializeRecoveredOOREvent(ctx context.Context,
 	}
 
 	return nil
-}
-
-func errorsIsNoRows(err error) bool {
-	return errors.Is(err, sql.ErrNoRows)
 }

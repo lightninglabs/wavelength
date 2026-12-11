@@ -335,7 +335,8 @@ func authenticateIndexedExpiry(ctx context.Context, indexed *arkrpc.VTXO,
 	if err := ctx.Err(); err != nil {
 		return authenticatedIndexedExpiry{}, err
 	}
-	ancestry, err := vtxo.IndexedAncestryFromRPC(indexed)
+	ancestry, chainDepth, err :=
+		vtxo.IndexedAncestryAndChainDepthFromRPC(indexed)
 	if err != nil {
 		return authenticatedIndexedExpiry{}, fmt.Errorf("validate "+
 			"indexed ancestry: %w", err)
@@ -351,18 +352,7 @@ func authenticateIndexedExpiry(ctx context.Context, indexed *arkrpc.VTXO,
 			verified.treeDepth, fragment.TreeDepth,
 		)
 	}
-	// Each OOR package contributes at most one sequential checkpoint hop.
-	// Counting all packages may overstate parallel paths, which only
-	// shrinks the available payment window. The reported chain depth may
-	// increase this reserve but cannot decrease it.
-	verified.chainDepth = max(
-		indexed.GetChainDepth(),
-		uint32(
-			len(
-				indexed.GetAncestryPackages(),
-			),
-		),
-	)
+	verified.chainDepth = chainDepth
 
 	// An explicitly unconfirmed candidate needs no confirmation watch.
 	// A zero height hint alone can also describe a confirmed legacy output,

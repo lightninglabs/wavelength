@@ -1908,7 +1908,9 @@ func (s *RoundPersistenceStore) domainVTXOToInsertParams(ctx context.Context,
 		policyTemplate = encodedPolicy
 	}
 
-	assetDesc := &vtxo.Descriptor{
+	replayDesc := &vtxo.Descriptor{
+		CommitmentTxID:            cv.CommitmentTxID,
+		Ancestry:                  cv.Ancestry,
 		Outpoint:                  cv.Outpoint,
 		PolicyTemplate:            policyTemplate,
 		PkScript:                  cv.PkScript,
@@ -1917,11 +1919,11 @@ func (s *RoundPersistenceStore) domainVTXOToInsertParams(ctx context.Context,
 		TaprootAssetAmount:        cv.TaprootAssetAmount,
 		TaprootAssetSealedPackage: cv.TaprootAssetSealedPackage,
 	}
-	assetRef, assetAmount, err := encodeTaprootAssetMetadata(assetDesc)
+	assetRef, assetAmount, err := encodeTaprootAssetMetadata(replayDesc)
 	if err != nil {
 		return InsertVTXOParams{}, err
 	}
-	if err := validateAssetVTXOReplay(ctx, q, assetDesc); err != nil {
+	if err := validateVTXOReplay(ctx, q, replayDesc); err != nil {
 		return InsertVTXOParams{}, err
 	}
 	var assetRoot []byte
@@ -1942,7 +1944,7 @@ func (s *RoundPersistenceStore) domainVTXOToInsertParams(ctx context.Context,
 		BatchExpiry:    cv.BatchExpiry,
 		ChainDepth:     0,
 		CreatedHeight:  cv.CreatedHeight,
-		CommitmentTxid: cv.CommitmentTxID[:],
+		CommitmentTxid: commitmentBytes(cv.CommitmentTxID),
 		Spent:          false,
 		CreationTime:   nowUnix,
 		LastUpdateTime: nowUnix,
@@ -1967,10 +1969,7 @@ func (s *RoundPersistenceStore) domainVTXOToInsertParams(ctx context.Context,
 // run in the same transaction as the parent vtxos InsertVTXO call to
 // maintain referential integrity.
 //
-// VTXOs with an empty Ancestry (e.g. transient round-create rows that
-// have not yet had their finalized lineage filled in) clear any prior
-// side rows but write none — leaving the ancestry "unresolved" until
-// the manager fills in the descriptor.
+// A partial round descriptor leaves previously saved ancestry intact.
 func upsertRoundClientVTXOAncestry(ctx context.Context, q RoundStore,
 	clientVTXO *round.ClientVTXO) error {
 

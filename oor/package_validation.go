@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"fmt"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/lib/tx/arktx"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
+	"github.com/lightninglabs/wavelength/vtxo"
 )
 
-// validateIncomingPackage executes every finalized checkpoint spend before any
-// untrusted incoming artifact enters the receive state machine or recovery
-// store. Structural validation alone accepts correctly sized garbage
-// signatures, which would defer failure until unilateral exit.
+// validateIncomingPackage executes the supplied witnesses before a package
+// enters the receive state machine. Checkpoint execution uses the supplied
+// previous outputs here. Materialization binds them to authenticated ancestry
+// once the wallet has resolved the recipient metadata.
 func validateIncomingPackage(label string, sessionID SessionID,
 	ark *psbt.Packet, checkpoints []*psbt.Packet) error {
 
@@ -114,9 +117,7 @@ func walkPackageAncestors(pkg PackageArtifact,
 		}
 
 		// Finalized OOR checkpoints are single-input collab spends.
-		// oortx.ValidateFinalizePackageSigned enforces that invariant
-		// before this graph walk, so TxIn[0] is the only ancestry
-		// edge to follow.
+		// The sender builds one checkpoint per input VTXO.
 		prevOut := checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint
 		parentID := SessionID(prevOut.Hash)
 		ancestor, ok := ancestorBySession[parentID]
@@ -146,25 +147,82 @@ func validAncestorOutput(ark, checkpoint *psbt.Packet,
 	outputIndex uint32) bool {
 
 	if ark == nil || ark.UnsignedTx == nil || checkpoint == nil ||
-		len(checkpoint.Inputs) != 1 ||
-		checkpoint.Inputs[0].WitnessUtxo == nil {
+		len(checkpoint.Inputs) != 1 {
 		return false
 	}
 
-	tx := ark.UnsignedTx
-	if outputIndex >= uint32(len(tx.TxOut)) {
+	return matchesFundingOutput(
+		ark.UnsignedTx.TxOut, outputIndex,
+		checkpoint.Inputs[0].WitnessUtxo,
+	)
+}
+
+// matchesFundingOutput compares the script and value used by the script engine
+// with the non-anchor output at the referenced index of its parent transaction.
+func matchesFundingOutput(outputs []*wire.TxOut, index uint32,
+	claimed *wire.TxOut) bool {
+
+	if index >= uint32(len(outputs)) || claimed == nil {
 		return false
 	}
+	actual := outputs[index]
 
-	ancestorOutput := tx.TxOut[outputIndex]
-	if ancestorOutput == nil || arktx.IsAnchorOutput(ancestorOutput) {
-		return false
+	return actual != nil && !arktx.IsAnchorOutput(actual) &&
+		actual.Value == claimed.Value &&
+		bytes.Equal(actual.PkScript, claimed.PkScript)
+}
+
+// validateCheckpointFunding binds the checked package witnesses to the actual
+// funding outputs. Round inputs come from authenticated tree leaves. Chained
+// inputs come from ancestor Ark transactions, whose checkpoints must also
+// trace back to those trees.
+func validateCheckpointFunding(checkpoints []*psbt.Packet,
+	ancestors []PackageArtifact, ancestry []vtxo.Ancestry) error {
+
+	parents := make(map[chainhash.Hash][]*wire.TxOut)
+	for _, fragment := range ancestry {
+		if fragment.TreePath == nil || fragment.TreePath.Root == nil {
+			return fmt.Errorf("missing checkpoint funding tree")
+		}
+		for leaf := range fragment.TreePath.Root.LeavesIter() {
+			txid, err := leaf.TXID()
+			if err != nil {
+				return err
+			}
+			parents[txid] = leaf.Outputs
+		}
+	}
+	for _, ancestor := range ancestors {
+		tx := ancestor.ArkPSBT.UnsignedTx
+		parents[tx.TxHash()] = tx.TxOut
 	}
 
-	witnessUtxo := checkpoint.Inputs[0].WitnessUtxo
+	// The graph check executed each witness using WitnessUtxo. Match all
+	// inputs to their real parents before trusting that result.
+	check := func(packets []*psbt.Packet) error {
+		for _, packet := range packets {
+			for i, input := range packet.UnsignedTx.TxIn {
+				prev := input.PreviousOutPoint
+				claimed := packet.Inputs[i].WitnessUtxo
+				if !matchesFundingOutput(
+					parents[prev.Hash], prev.Index, claimed,
+				) {
+					return fmt.Errorf("checkpoint funding "+
+						"output %s does not match "+
+						"ancestry", prev)
+				}
+			}
+		}
 
-	return ancestorOutput.Value == witnessUtxo.Value &&
-		bytes.Equal(ancestorOutput.PkScript, witnessUtxo.PkScript)
+		return nil
+	}
+	for _, ancestor := range ancestors {
+		if err := check(ancestor.FinalCheckpointPSBTs); err != nil {
+			return err
+		}
+	}
+
+	return check(checkpoints)
 }
 
 // packageArtifactForValidation projects package fields into the common

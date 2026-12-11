@@ -96,7 +96,8 @@ func ResolveIncomingAncestry(ctx context.Context, query IncomingAncestryQuery,
 				continue
 			}
 
-			ancestry, err := IndexedAncestryFromRPC(candidate)
+			ancestry, chainDepth, err :=
+				IndexedAncestryAndChainDepthFromRPC(candidate)
 			if err != nil {
 				return IncomingVTXOExtras{}, fmt.Errorf(
 					"convert ancestry paths: %w", err)
@@ -111,6 +112,10 @@ func ResolveIncomingAncestry(ctx context.Context, query IncomingAncestryQuery,
 					),
 				},
 				CreatedHeight: candidate.GetCreatedHeight(),
+				IndexedCommitmentTxID: bytes.Clone(
+					candidate.GetCommitmentTxid(),
+				),
+				ChainDepth: chainDepth,
 			}, nil
 		}
 
@@ -169,4 +174,42 @@ func matchesIncomingAncestryOutpoint(candidate *arkrpc.VTXO,
 	copy(hash[:], op.GetTxid())
 
 	return hash == target.Hash
+}
+
+// PrimaryCommitment selects a commitment from the validated ancestry of an
+// indexed output. A single commitment is unambiguous even if several tree
+// fragments share it. For cross-round transfers the indexer designates one
+// of the contributing commitments as primary.
+func PrimaryCommitment(ancestry []Ancestry,
+	indexed []byte) (chainhash.Hash, error) {
+
+	if len(ancestry) == 0 {
+		return chainhash.Hash{}, invalidBatchExpiry(
+			"missing commitment ancestry",
+		)
+	}
+
+	primary := ancestry[0].CommitmentTxID
+	multiple, matched := false, false
+	for _, fragment := range ancestry {
+		id := fragment.CommitmentTxID
+		if id == (chainhash.Hash{}) {
+			return chainhash.Hash{}, invalidBatchExpiry(
+				"empty ancestry commitment",
+			)
+		}
+		multiple = multiple || id != primary
+		matched = matched || bytes.Equal(id[:], indexed)
+	}
+	if !multiple {
+		return primary, nil
+	}
+	if !matched {
+		return chainhash.Hash{}, invalidBatchExpiry(
+			"indexed primary commitment missing from " +
+				"cross-round ancestry",
+		)
+	}
+
+	return chainhash.Hash(indexed), nil
 }

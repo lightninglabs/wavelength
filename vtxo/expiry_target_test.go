@@ -113,6 +113,65 @@ func TestIndexedAncestryMultiParentExpiry(t *testing.T) {
 	require.ErrorContains(t, err, "no authenticated parent")
 }
 
+// TestIndexedAncestryChainDepthFloor verifies validated OOR packages can raise
+// an understated indexer depth while honest round-direct and deeper reports
+// retain their original values.
+func TestIndexedAncestryChainDepthFloor(t *testing.T) {
+	t.Parallel()
+
+	oorCandidate, _ := expiryfixture.Merge(t, false)
+	roundCandidate, _ := expiryfixture.Round(
+		t, 10000, []byte{0x51}, 50, 100, 12,
+	)
+
+	for _, test := range []struct {
+		name      string
+		candidate *arkrpc.VTXO
+		reported  uint32
+		expected  uint32
+	}{
+		{
+			name:      "understated OOR depth",
+			candidate: oorCandidate,
+			reported:  0,
+			expected:  1,
+		},
+		{
+			name:      "deeper reported depth",
+			candidate: oorCandidate,
+			reported:  3,
+			expected:  3,
+		},
+		{
+			name:      "round direct",
+			candidate: roundCandidate,
+			reported:  0,
+			expected:  0,
+		},
+		{
+			name:      "overstated round direct depth",
+			candidate: roundCandidate,
+			reported:  2,
+			expected:  0,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			candidate, ok := proto.Clone(
+				test.candidate,
+			).(*arkrpc.VTXO)
+			require.True(t, ok)
+			candidate.ChainDepth = test.reported
+
+			_, chainDepth, err :=
+				IndexedAncestryAndChainDepthFromRPC(candidate)
+			require.NoError(t, err)
+			require.Equal(t, test.expected, chainDepth)
+		})
+	}
+}
+
 // TestIndexedAncestryRejectsRepackedOORProof keeps the signed transactions
 // tied to their session packages. Otherwise an indexer could place an older
 // Ark transaction in a later package's checkpoint list and undercount hops.

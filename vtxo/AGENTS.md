@@ -379,7 +379,8 @@ when the local wallet owns the receive script.
 - `selectAndReserveVTXOs` is a shared helper parameterized by `reserveParams` that serves both the OOR spend and cooperative forfeit coin selection paths, avoiding code duplication.
 - `IncomingVTXOHandler` only handles `VTXO_EVENT_TYPE_CREATED` events. Other event kinds, missing/short outpoints, empty pkScripts, oversized values (`> int64` or `> MaxSatoshi`), and tapscript derivation failures all return success without persisting — they cannot crash the actor or block the indexer push stream. Real DB lookup/save errors are surfaced.
 - Incoming VTXOs are saved with `Status: VTXOStatusLive` only after the ancestry fetcher supplies the commitment-tree proof and chain-authenticated batch expiry. The thin push alone cannot create a live row.
-- The `CommitmentTxID` on a materialized incoming VTXO comes from `IncomingVTXOEvent.CommitmentTxid`, which is the round commitment txid — **not** the leaf txid in the outpoint.
+- A received output takes its commitment ID from validated ancestry. If several commitments back the output, the indexed primary ID must match one of them.
+- `IncomingVTXOHandler` materializes round tree outputs only. It rejects an indexed target that carries OOR packages, because only the OOR receive path persists the packages that target needs to exit.
 - Per-subsystem logging: `ManagerConfig.Log` provides an optional instance logger; falls back to `build.LoggerFromContext` (no global mutable loggers).
 
 ## Deep Docs

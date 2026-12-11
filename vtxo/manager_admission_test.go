@@ -663,9 +663,9 @@ func TestDropCustomForfeitInputsRestoresExistingActor(t *testing.T) {
 		RoundID:        desc.RoundID,
 		CommitmentTxID: desc.CommitmentTxID,
 		BatchExpiry:    desc.BatchExpiry,
-		ChainDepth:     desc.ChainDepth,
-		// A fresh lookup can authenticate an earlier height than the
-		// indexer value stored by an older binary.
+		// Fresh authenticated metadata can produce a more conservative
+		// chain depth and an earlier creation height than an older row.
+		ChainDepth:    3,
 		CreatedHeight: 100,
 		Ancestry:      desc.Ancestry,
 	}

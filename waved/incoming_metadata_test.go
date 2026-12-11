@@ -57,6 +57,20 @@ func TestResolveIncomingMetadataFromIndexerRejectsOversizedNextCursor(
 	require.Equal(t, 1, rpcClient.sendCount())
 }
 
+// TestIncomingMetadataFromRPCFloorsChainDepth verifies the direct receive
+// resolver cannot persist an OOR target as round-direct when the validated
+// package evidence proves an OOR hop.
+func TestIncomingMetadataFromRPCFloorsChainDepth(t *testing.T) {
+	t.Parallel()
+
+	candidate, _ := expiryfixture.Merge(t, false)
+	candidate.ChainDepth = 0
+
+	metadata, err := incomingMetadataFromRPC(candidate)
+	require.NoError(t, err)
+	require.Equal(t, 1, metadata.ChainDepth)
+}
+
 // TestResolveIncomingMetadataFromIndexerCapsScannedVTXOs verifies the direct
 // metadata resolver bounds pagination work even when a remote indexer keeps
 // returning non-matching VTXOs.

@@ -2695,3 +2695,116 @@ func TestVTXOPersistenceStoreListVTXOsByStatusesLight(t *testing.T) {
 		outpoints(live),
 	)
 }
+
+// TestCommitmentReplayAfterReopen checks the durable identity and proof
+// when round and wallet writers replay the same output after restart.
+func TestCommitmentReplayAfterReopen(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultSqliteConfig(t.TempDir())
+	first, err := NewSqliteStore(cfg, btclog.Disabled)
+	require.NoError(t, err)
+	stores := NewStore(
+		first.DB, first.Queries, first.Backend(), btclog.Disabled,
+	)
+	clk := clock.NewDefaultClock()
+	store := stores.NewVTXOStore(clk)
+	roundID := testRoundIDDB("commitment-replay")
+	desc := createTestVTXODescriptor(t, roundID, 31)
+	require.NoError(t, store.SaveVTXO(t.Context(), desc))
+	require.NoError(
+		t,
+		store.UpdateVTXOStatus(
+			t.Context(), desc.Outpoint, vtxo.VTXOStatusSpent,
+		),
+	)
+	require.NoError(t, first.Close())
+
+	second, err := NewSqliteStore(cfg, btclog.Disabled)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	stores = NewStore(
+		second.DB, second.Queries, second.Backend(), btclog.Disabled,
+	)
+	store = stores.NewVTXOStore(clk)
+	rounds := stores.NewRoundStore(&chaincfg.RegressionNetParams, clk)
+	partial := createTestClientVTXO(t, roundID, 31)
+	partial.Outpoint = desc.Outpoint
+	partial.Ancestry = nil
+	partial.CommitmentTxID = desc.CommitmentTxID
+	partial.PkScript = desc.PkScript
+	partial.OwnerKey = desc.ClientKey
+	partial.OperatorKey = desc.OperatorKey
+	partial.PolicyTemplate = desc.PolicyTemplate
+	require.NoError(
+		t,
+		rounds.SaveVTXOs(
+			t.Context(), []*round.ClientVTXO{partial},
+		),
+	)
+
+	conflict := *desc
+	conflict.CommitmentTxID[0]++
+	conflict.Ancestry = nil
+	conflict.BatchExpiry++
+	require.ErrorContains(
+		t,
+		store.SaveVTXO(
+			t.Context(), &conflict,
+		),
+		"commitment",
+	)
+	conflict.CommitmentTxID = desc.CommitmentTxID
+	conflict.Ancestry = []vtxo.Ancestry{
+		{
+			CommitmentTxID: chainhash.Hash{
+				99,
+			},
+		},
+	}
+	require.ErrorIs(
+		t,
+		store.SaveVTXO(
+			t.Context(), &conflict,
+		),
+		ErrVTXOCommitmentConflict,
+	)
+	partial.CommitmentTxID = chainhash.Hash{}
+	require.NoError(
+		t,
+		rounds.SaveVTXOs(
+			t.Context(), []*round.ClientVTXO{partial},
+		),
+	)
+
+	stored, err := store.GetVTXO(t.Context(), desc.Outpoint)
+	require.NoError(t, err)
+	require.Equal(t, desc.CommitmentTxID, stored.CommitmentTxID)
+	require.Equal(t, desc.BatchExpiry, stored.BatchExpiry)
+	require.Equal(t, vtxo.VTXOStatusSpent, stored.Status)
+	require.Len(t, stored.Ancestry, 1)
+	require.Equal(t, desc.CommitmentTxID, stored.Ancestry[0].CommitmentTxID)
+}
+
+// TestCommitmentReplayRepairsLegacyRow verifies that redelivery fills a
+// missing identity and repairs an old scalar contradicted by stored ancestry.
+func TestCommitmentReplayRepairsLegacyRow(t *testing.T) {
+	t.Parallel()
+	store, _, base := newVTXOStoreForTest(t)
+	for i, old := range []chainhash.Hash{{}, {99}} {
+		desc := createTestVTXODescriptor(
+			t, testRoundIDDB("legacy-repair"), i,
+		)
+		require.NoError(t, store.SaveVTXO(t.Context(), desc))
+		params, err := store.descriptorToInsertParams(
+			t.Context(), base.Queries, desc,
+		)
+		require.NoError(t, err)
+		params.CommitmentTxid = old[:]
+		require.NoError(t, base.Queries.InsertVTXO(t.Context(), params))
+
+		require.NoError(t, store.SaveVTXO(t.Context(), desc))
+		stored, err := store.GetVTXO(t.Context(), desc.Outpoint)
+		require.NoError(t, err)
+		require.Equal(t, desc.CommitmentTxID, stored.CommitmentTxID)
+	}
+}

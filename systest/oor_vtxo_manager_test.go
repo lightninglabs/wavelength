@@ -44,6 +44,7 @@ type oorVTXOManagerSystestFixture struct {
 	h             *SysTestHarness
 	clk           clock.Clock
 	roundStore    db.RoundStore
+	packageStore  *db.OORArtifactPersistenceStore
 	vtxoStore     vtxo.VTXOStore
 	deliveryStore actor.TxAwareDeliveryStore
 	managerRef    actor.ActorRef[vtxo.ManagerMsg, vtxo.ManagerResp]
@@ -111,6 +112,7 @@ func newOORVTXOManagerSystestFixture(t *testing.T, name string,
 		h:             h,
 		clk:           clk,
 		roundStore:    sqlDB.Queries,
+		packageStore:  dbStore.NewOORArtifactStore(clk),
 		vtxoStore:     vtxoStore,
 		deliveryStore: deliveryStore,
 		managerRef:    managerRef,
@@ -187,6 +189,7 @@ func TestOORIncomingMaterializationSpawnsVTXOActor(t *testing.T) {
 
 	handler := &oor.LocalPersistenceOutboxHandler{
 		Store:                      f.vtxoStore,
+		PackageStore:               f.packageStore,
 		OperatorKey:                operatorKey,
 		ExitDelay:                  10,
 		AuthenticateIncomingExpiry: authenticateSystemTestExpiry,
@@ -217,6 +220,35 @@ func TestOORIncomingMaterializationSpawnsVTXOActor(t *testing.T) {
 		},
 	}
 
+	outpoint := wire.OutPoint{
+		Hash:  arkPSBT.UnsignedTx.TxHash(),
+		Index: recipients[0].OutputIndex,
+	}
+
+	// A recovery replay supplies pre-authenticated metadata. An unrelated
+	// tree must leave the database empty, even outside an actor
+	// transaction.
+	recoveryMeta := metadata
+	recoveryMeta.ExpiryAuthenticated = true
+	recoveryMeta.CreatedHeight = 700
+	_, _, _, unrelated, _, _ := buildSystemTestIncomingMaterialization(t)
+	replay := &oor.MaterializeIncomingVTXOsRequest{
+		SessionID:            sessionID,
+		ArkPSBT:              arkPSBT,
+		FinalCheckpointPSBTs: finalCheckpoints,
+		Recipients:           recipients,
+		MetadataMatches: []oor.IncomingMetadataMatch{{
+			OutputIndex: expectedIndex, Metadata: recoveryMeta,
+		}},
+	}
+	replay.MetadataMatches[0].Metadata.Ancestry = unrelated.Ancestry
+	_, err = handler.Handle(ctx, sessionID, replay)
+	require.ErrorContains(t, err, "checkpoint funding output")
+	_, err = f.packageStore.GetPackage(ctx, outpoint.Hash)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	_, err = f.vtxoStore.GetVTXO(ctx, outpoint)
+	require.ErrorIs(t, err, vtxo.ErrVTXONotFound)
+
 	session, outbox, err := oor.DriveIncomingTransferWithCheckpoints(
 		ctx, sessionID, arkPSBT, finalCheckpoints, nil,
 	)
@@ -226,11 +258,6 @@ func TestOORIncomingMaterializationSpawnsVTXOActor(t *testing.T) {
 		ctx, session, handler, sessionID, f.managerRef, outbox,
 	)
 	require.NoError(t, err)
-
-	outpoint := wire.OutPoint{
-		Hash:  arkPSBT.UnsignedTx.TxHash(),
-		Index: recipients[0].OutputIndex,
-	}
 
 	require.Eventually(t, func() bool {
 		count, countErr := activeVTXOCount(ctx, f.managerRef)
@@ -261,6 +288,25 @@ func TestOORIncomingMaterializationSpawnsVTXOActor(t *testing.T) {
 		vtxo.DefaultExpiryConfig().CheckExpiry(desc, 750),
 	)
 	require.Equal(t, metadata.ChainDepth, desc.ChainDepth)
+
+	// Seed recovery can redeliver this receipt after the live actor
+	// commits. A second valid delivery reuses the stored graph. A different
+	// funding path must fail before any package or descriptor is
+	// overwritten.
+	replay.MetadataMatches[0].Metadata = recoveryMeta
+	_, err = handler.Handle(ctx, sessionID, replay)
+	require.NoError(t, err)
+	savedPackage, err := f.packageStore.GetPackage(ctx, outpoint.Hash)
+	require.NoError(t, err)
+	replay.MetadataMatches[0].Metadata.Ancestry = unrelated.Ancestry
+	_, err = handler.Handle(ctx, sessionID, replay)
+	require.ErrorContains(t, err, "checkpoint funding output")
+	afterReplay, err := f.packageStore.GetPackage(ctx, outpoint.Hash)
+	require.NoError(t, err)
+	require.Equal(t, savedPackage, afterReplay)
+	afterDescriptor, err := f.vtxoStore.GetVTXO(ctx, outpoint)
+	require.NoError(t, err)
+	require.Equal(t, desc, afterDescriptor)
 
 	state, err := session.FSM.CurrentState()
 	require.NoError(t, err)
@@ -582,16 +628,13 @@ func buildSystemTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
 	require.NoError(t, err)
 
 	inputValue := btcutil.Amount(10000)
-	checkpointInput, checkpoint, transferInput :=
+	leaf, checkpoint, transferInput :=
 		buildSystemTestSignedCheckpoint(
 			t, policy, operatorKey, inputOwnerKey, wire.OutPoint{
 				Hash:  [32]byte{0x11},
 				Index: 0,
 			}, inputValue,
 		)
-	inputs := []oortx.CheckpointInput{
-		checkpointInput,
-	}
 
 	vtxoTapKey, err := arkscript.VTXOTapKey(
 		recipientKey.PubKey(), policy.OperatorKey, 10,
@@ -630,7 +673,7 @@ func buildSystemTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
 	recipients, err := oor.ExtractArkRecipients(arkPSBT)
 	require.NoError(t, err)
 
-	commitmentTxID := inputs[0].SpentVTXO.Outpoint.Hash
+	commitmentTxID := leaf.Input.Hash
 	metadata := oor.IncomingVTXOMetadata{
 		RoundID:        "systest-round",
 		CommitmentTxID: commitmentTxID,
@@ -643,16 +686,7 @@ func buildSystemTestIncomingMaterialization(t *testing.T) (*psbt.Packet,
 					Hash:  commitmentTxID,
 					Index: 0,
 				},
-				Root: &tree.Node{
-					Input: inputs[0].SpentVTXO.Outpoint,
-					Outputs: []*wire.TxOut{
-						checkpoint.
-							PSBT.UnsignedTx.
-							TxOut[0],
-					},
-					CoSigners: []*btcec.PublicKey{},
-					Children:  make(map[uint32]*tree.Node),
-				},
+				Root: leaf,
 			},
 			CommitmentTxID: commitmentTxID,
 			InputIndices: []uint32{
@@ -695,16 +729,13 @@ func buildSystemTestChangeMaterialization(t *testing.T) (*psbt.Packet,
 		changeValue   btcutil.Amount = 4_000
 	)
 	inputValue := externalValue + changeValue
-	checkpointInput, checkpoint, transferInput :=
+	leaf, checkpoint, transferInput :=
 		buildSystemTestSignedCheckpoint(
 			t, policy, operatorKey, inputOwnerKey, wire.OutPoint{
 				Hash:  [32]byte{0x22},
 				Index: 0,
 			}, inputValue,
 		)
-	inputs := []oortx.CheckpointInput{
-		checkpointInput,
-	}
 
 	externalPkScript := systemTestVTXOPkScript(
 		t, externalKey.PubKey(), policy.OperatorKey, 10,
@@ -756,7 +787,7 @@ func buildSystemTestChangeMaterialization(t *testing.T) (*psbt.Packet,
 	require.NotZero(t, changeRecipient.Value)
 	require.Equal(t, changeValue, changeRecipient.Value)
 
-	commitmentTxID := inputs[0].SpentVTXO.Outpoint.Hash
+	commitmentTxID := leaf.Input.Hash
 	metadata := oor.IncomingVTXOMetadata{
 		RoundID:        "systest-change-round",
 		CommitmentTxID: commitmentTxID,
@@ -769,16 +800,7 @@ func buildSystemTestChangeMaterialization(t *testing.T) (*psbt.Packet,
 					Hash:  commitmentTxID,
 					Index: 0,
 				},
-				Root: &tree.Node{
-					Input: inputs[0].SpentVTXO.Outpoint,
-					Outputs: []*wire.TxOut{
-						checkpoint.
-							PSBT.UnsignedTx.
-							TxOut[0],
-					},
-					CoSigners: []*btcec.PublicKey{},
-					Children:  make(map[uint32]*tree.Node),
-				},
+				Root: leaf,
 			},
 			CommitmentTxID: commitmentTxID,
 			InputIndices: []uint32{
@@ -798,8 +820,8 @@ func buildSystemTestChangeMaterialization(t *testing.T) (*psbt.Packet,
 func buildSystemTestSignedCheckpoint(t *testing.T,
 	policy arkscript.CheckpointPolicy,
 	operatorKey, inputOwnerKey *btcec.PrivateKey,
-	spentOutpoint wire.OutPoint, amount btcutil.Amount) (
-	oortx.CheckpointInput, *oortx.CheckpointArtifact, oor.TransferInput) {
+	batchOutpoint wire.OutPoint, amount btcutil.Amount) (*tree.Node,
+	*oortx.CheckpointArtifact, oor.TransferInput) {
 
 	t.Helper()
 
@@ -820,6 +842,17 @@ func buildSystemTestSignedCheckpoint(t *testing.T,
 		inputOwnerKey.PubKey(), operatorKey.PubKey(),
 	)
 	require.NoError(t, err)
+
+	leaf := &tree.Node{
+		Input: batchOutpoint,
+		Outputs: []*wire.TxOut{
+			wire.NewTxOut(int64(amount), inputPkScript),
+			arkscript.AnchorOutput(),
+		},
+	}
+	leafOutput, err := leaf.GetNonAnchorOutpoint()
+	require.NoError(t, err)
+	spentOutpoint := *leafOutput
 
 	checkpointInput := oortx.CheckpointInput{
 		SpentVTXO: oortx.SpentVTXORef{
@@ -898,7 +931,7 @@ func buildSystemTestSignedCheckpoint(t *testing.T,
 	)
 	require.NoError(t, err)
 
-	return checkpointInput, checkpoint, transferInput
+	return leaf, checkpoint, transferInput
 }
 
 // signSystemTestArkPSBT completes the collaborative Ark input witness in
