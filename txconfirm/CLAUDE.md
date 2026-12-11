@@ -206,7 +206,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
 - **A live child's fee input survives a restart.** With
   `BroadcasterConfig.FeeInputJournal` set (waved uses the
   `txconfirm_fee_inputs` table), every confirmed reservation is recorded and
-  removed on release, eviction, or consumption by a fee split. A parent's
+  removed on release, consumption by a fee split, or `Evict` (terminal state
+  or the last cancel). Shutdown and an unwound setup call `Release` instead,
+  which keeps the records for the next process. A parent's
   records are loaded once per process, before its first fee-input selection,
   so a replacement child can double-spend an input the wallet no longer
   lists. A recorded input another parent now holds is skipped, and a

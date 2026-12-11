@@ -7,6 +7,7 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/chainbackends"
 	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/stretchr/testify/require"
@@ -238,5 +239,57 @@ func TestCPFPBroadcasterReleasesRestoredInputSpentElsewhere(t *testing.T) {
 	chain.mu.Unlock()
 	require.Equal(
 		t, fresh.Outpoint, childFeeOutpoint(t, last.Child, parentTxid),
+	)
+}
+
+// TestOnStopKeepsRecordedFeeInputs verifies that stopping the actor while a
+// child is live keeps the parent's recorded fee input, so the restarted actor
+// replaces the child by spending the same input.
+func TestOnStopKeepsRecordedFeeInputs(t *testing.T) {
+	t.Parallel()
+
+	tx := makeTestTx(true)
+	parentTxid := tx.TxHash()
+	utxo := makeWalletUTXOWithAmount(10_000_000, 0xf7)
+	wallet := &fakeWallet{utxos: []*walletcore.Utxo{utxo}}
+	chain := newFakeChainSourceRef(100)
+	journal := newMemFeeInputJournal()
+	cfg := Config{
+		ChainSource:           chain,
+		Wallet:                wallet,
+		FeeInputJournal:       journal,
+		FeeBumpIntervalBlocks: 1,
+	}
+
+	ref, behavior := newTestActor(t, cfg)
+	mustEnsure(t, ref.Ref(), &EnsureConfirmedReq{
+		Tx:         tx,
+		Subscriber: actor.NewChannelTellOnlyRef[Notification]("a", 4),
+	})
+	require.Equal(
+		t, []wire.OutPoint{utxo.Outpoint}, journal.recorded(parentTxid),
+	)
+
+	require.NoError(t, behavior.OnStop(t.Context()))
+	require.Equal(
+		t, []wire.OutPoint{utxo.Outpoint}, journal.recorded(parentTxid),
+	)
+
+	// The live child spends the coin, so the restarted wallet hides it.
+	wallet.mu.Lock()
+	wallet.utxos = nil
+	wallet.mu.Unlock()
+
+	restarted, _ := newTestActor(t, cfg)
+	mustEnsure(t, restarted.Ref(), &EnsureConfirmedReq{
+		Tx:         tx,
+		Subscriber: actor.NewChannelTellOnlyRef[Notification]("b", 4),
+	})
+
+	chain.mu.Lock()
+	last := chain.packageCalls[len(chain.packageCalls)-1]
+	chain.mu.Unlock()
+	require.Equal(
+		t, utxo.Outpoint, childFeeOutpoint(t, last.Child, parentTxid),
 	)
 }

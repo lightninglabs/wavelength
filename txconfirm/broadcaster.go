@@ -455,11 +455,18 @@ func NewCPFPBroadcaster(cfg BroadcasterConfig) *CPFPBroadcaster {
 // authoritative source for this actor, so terminal progress must not wait on a
 // best-effort backend cleanup that also has a lease-expiry backstop.
 func (b *CPFPBroadcaster) Evict(ctx context.Context, txid chainhash.Hash) {
-	delete(b.changeScripts, txid)
-
 	// A parent evicted after a restart can have recorded inputs that this
 	// process never loaded.
 	b.forgetJournaledParent(ctx, txid)
+	b.Release(ctx, txid)
+}
+
+// Release drops a parent's in-memory state and wallet leases like Evict, but
+// keeps its recorded fee inputs. Shutdown and an unwound setup use it, because
+// the parent's child can still be live and a later process must restore it.
+func (b *CPFPBroadcaster) Release(ctx context.Context, txid chainhash.Hash) {
+	delete(b.changeScripts, txid)
+	delete(b.journalLoaded, txid)
 
 	state, ok := b.parentStates[txid]
 	if !ok {
