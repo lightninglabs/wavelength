@@ -5,11 +5,13 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -146,4 +148,85 @@ func decodeFinalScriptWitness(t *testing.T, raw []byte) wire.TxWitness {
 	require.Zero(t, reader.Len())
 
 	return witness
+}
+
+// TestSubmitCheckpointPSBTsCarriesCosignerSignatures verifies that a submitted
+// custom-spend checkpoint carries its selected leaf and the co-signer
+// signatures, while the session's own packet and standard checkpoints stay
+// unchanged.
+func TestSubmitCheckpointPSBTsCarriesCosignerSignatures(t *testing.T) {
+	t.Parallel()
+
+	_, cosigner := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{0x01}, 32))
+	witnessScript := []byte{0x51}
+	controlBlock := []byte{0xc0}
+	signature := bytes.Repeat([]byte{0x07}, 64)
+
+	checkpoint := func(seed byte) (*psbt.Packet, wire.OutPoint) {
+		op := wire.OutPoint{Hash: [32]byte{seed}}
+		packet, err := psbt.New(
+			[]*wire.OutPoint{&op}, []*wire.TxOut{{
+				Value:    1_000,
+				PkScript: []byte{0x51, 0x20, seed},
+			}}, 3, 0, []uint32{0},
+		)
+		require.NoError(t, err)
+
+		return packet, op
+	}
+	customCheckpoint, customOutpoint := checkpoint(0xa1)
+	standardCheckpoint, standardOutpoint := checkpoint(0xa2)
+
+	inputs := []TransferInput{
+		{
+			VTXO: &vtxo.Descriptor{
+				Outpoint: customOutpoint,
+			},
+			CustomSpend: &arkscript.SpendPath{
+				SpendInfo: &arkscript.SpendInfo{
+					WitnessScript: witnessScript,
+					ControlBlock:  controlBlock,
+				},
+			},
+			CustomSpendKeys: []*btcec.PublicKey{
+				cosigner,
+			},
+			ExternalSignatures: []ExternalTaprootScriptSignature{{
+				PubKey:        cosigner,
+				WitnessScript: witnessScript,
+				Signature:     signature,
+			}},
+		},
+		{
+			VTXO: &vtxo.Descriptor{
+				Outpoint: standardOutpoint,
+			},
+		},
+	}
+
+	submitted, err := submitCheckpointPSBTs(
+		[]*psbt.Packet{customCheckpoint, standardCheckpoint}, inputs,
+	)
+	require.NoError(t, err)
+	require.Len(t, submitted, 2)
+	require.Same(t, standardCheckpoint, submitted[1])
+	require.NotSame(t, customCheckpoint, submitted[0])
+
+	in := submitted[0].Inputs[0]
+	require.Len(t, in.TaprootLeafScript, 1)
+	require.Equal(t, witnessScript, in.TaprootLeafScript[0].Script)
+	require.Equal(t, controlBlock, in.TaprootLeafScript[0].ControlBlock)
+	require.Len(t, in.TaprootScriptSpendSig, 1)
+	require.Equal(
+		t, schnorr.SerializePubKey(cosigner),
+		in.TaprootScriptSpendSig[0].XOnlyPubKey,
+	)
+	require.Equal(t, signature, in.TaprootScriptSpendSig[0].Signature)
+
+	require.Empty(t, customCheckpoint.Inputs[0].TaprootLeafScript)
+	require.Empty(t, customCheckpoint.Inputs[0].TaprootScriptSpendSig)
+	require.Equal(
+		t, customCheckpoint.UnsignedTx.TxHash(),
+		submitted[0].UnsignedTx.TxHash(),
+	)
 }

@@ -180,8 +180,15 @@ func (m *SendSubmitPackageRequest) ToProto() fn.Result[proto.Message] {
 		descs = append(descs, desc)
 	}
 
+	checkpoints, err := submitCheckpointPSBTs(
+		m.CheckpointPSBTs, m.TransferInputs,
+	)
+	if err != nil {
+		return fn.Err[proto.Message](err)
+	}
+
 	req, err := oorpb.NewSubmitPackageRequestWithAssets(
-		m.ArkPSBT, m.CheckpointPSBTs, descs, m.Recipients,
+		m.ArkPSBT, checkpoints, descs, m.Recipients,
 		m.TaprootAssetTransfer,
 	)
 	if err != nil {
