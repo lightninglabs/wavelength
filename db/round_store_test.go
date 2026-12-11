@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
 	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/tree"
@@ -92,6 +93,61 @@ func TestHasForfeitRoundCheckpoint(t *testing.T) {
 	exists, err = store.HasForfeitRoundCheckpoint(ctx, roundID.String())
 	require.NoError(t, err)
 	require.True(t, exists)
+}
+
+// TestHasForfeitRoundCheckpointIgnoresFailedRound verifies that a checkpoint
+// retired as failed no longer holds its forfeit signatures, while a confirmed
+// one still does.
+func TestHasForfeitRoundCheckpointIgnoresFailedRound(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newRoundStoreForTest(t)
+	ctx := t.Context()
+
+	failed := commitInputSigSentRound(t, store, "failed-forfeit-checkpoint")
+	require.NoError(t, store.FailRound(ctx, failed))
+	exists, err := store.HasForfeitRoundCheckpoint(ctx, failed.String())
+	require.NoError(t, err)
+	require.False(t, exists, "failed round still holds its forfeits")
+
+	confirmed := commitInputSigSentRound(
+		t, store, "confirmed-forfeit-checkpoint",
+	)
+	require.NoError(
+		t,
+		store.FinalizeRound(
+			ctx, confirmed, chainhash.Hash{1}, round.ConfInfo{
+				Height:    123,
+				BlockHash: chainhash.Hash{2},
+			},
+			nil,
+		),
+	)
+	exists, err = store.HasForfeitRoundCheckpoint(ctx, confirmed.String())
+	require.NoError(t, err)
+	require.True(t, exists, "confirmed round must keep its forfeits")
+}
+
+// commitInputSigSentRound checkpoints a minimal round at InputSigSent, the
+// point at which its forfeit signatures may reach the operator.
+func commitInputSigSentRound(t *testing.T, store *RoundPersistenceStore,
+	label string) round.RoundID {
+
+	t.Helper()
+
+	id := testRoundIDDB(label)
+	state := &round.InputSigSentState{
+		RoundID:     id,
+		ClientTrees: make(map[round.SignerKey]*tree.Tree),
+	}
+	require.NoError(
+		t,
+		store.CommitState(
+			t.Context(), createTestRound(t, id), state,
+		),
+	)
+
+	return id
 }
 
 // createTestRound creates a test round with minimal data.
@@ -2568,4 +2624,75 @@ func TestConsumedExpiredVTXORestart(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, reserved)
 	}
+}
+
+// TestStartupReleasesForfeitOfFailedRound drives the VTXO manager's startup
+// sweep against the real round store. A Forfeiting VTXO bound to a round
+// retired as failed returns to Live; one bound to a live checkpoint is kept.
+func TestStartupReleasesForfeitOfFailedRound(t *testing.T) {
+	t.Parallel()
+
+	vs, rs, _ := newVTXOStoreForTest(t)
+	ctx := t.Context()
+	created := commitInputSigSentRound(t, rs, "startup-forfeit-created")
+	retired := commitInputSigSentRound(t, rs, "startup-forfeit-retired")
+	live := commitInputSigSentRound(t, rs, "startup-forfeit-live")
+	require.NoError(t, rs.FailRound(ctx, retired))
+
+	stranded := createTestVTXODescriptor(t, created, 1)
+	retained := createTestVTXODescriptor(t, created, 2)
+	for desc, owner := range map[*vtxo.Descriptor]round.RoundID{
+		stranded: retired,
+		retained: live,
+	} {
+		require.NoError(t, vs.SaveVTXO(ctx, desc))
+		require.NoError(
+			t,
+			vs.MarkForfeiting(
+				ctx, desc.Outpoint, owner.String(), nil,
+			),
+		)
+	}
+
+	// Recovered actors only subscribe to block epochs before the sweep.
+	type (
+		chainMsg  = chainsource.ChainSourceMsg
+		chainResp = chainsource.ChainSourceResp
+	)
+	subscribeOnly := func(_ context.Context,
+		msg chainMsg) fn.Result[chainResp] {
+
+		if _, ok := msg.(*chainsource.SubscribeBlocksRequest); !ok {
+			return fn.Err[chainResp](errors.New("unsupported"))
+		}
+
+		return fn.Ok[chainResp](&chainsource.SubscribeBlocksResponse{})
+	}
+	system := actor.NewActorSystem()
+	t.Cleanup(func() {
+		require.NoError(t, system.Shutdown(context.Background()))
+	})
+	chain := actor.NewServiceKey[chainMsg, chainResp]("chain").Spawn(
+		system, "chain", actor.NewFunctionBehavior(subscribeOnly),
+	)
+	mgr := vtxo.NewManager(&vtxo.ManagerConfig{
+		Store:                     vs,
+		ActorSystem:               system,
+		ChainSource:               chain,
+		ChainParams:               &chaincfg.RegressionNetParams,
+		ExpiryConfig:              vtxo.DefaultExpiryConfig(),
+		HasForfeitRoundCheckpoint: rs.HasForfeitRoundCheckpoint,
+	})
+	require.NoError(t, mgr.Start(ctx, nil))
+
+	got, err := vs.GetVTXO(ctx, stranded.Outpoint)
+	require.NoError(t, err)
+	require.Equal(
+		t, vtxo.VTXOStatusLive, got.Status,
+		"coin bound to a failed round stays locked",
+	)
+
+	got, err = vs.GetVTXO(ctx, retained.Outpoint)
+	require.NoError(t, err)
+	require.Equal(t, vtxo.VTXOStatusForfeiting, got.Status)
 }

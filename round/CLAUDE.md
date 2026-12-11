@@ -557,7 +557,9 @@ recorded claim.
 
 ## Bounded survivor replacements
 
-Joins advertise `supports_round_retry`. An authenticated replacement failure
+Joins advertise `supports_round_retry`. Durable owners never advertise it,
+because their checkpoint cannot carry replacement lineage, and apply any offer
+as a plain abort. An authenticated replacement failure
 names a fresh round ID and the next bounded ordinal. `survivor_retry.go` retires
 any old checkpoint, cleans sessions, preserves the original admission budget,
 and starts with original intents awaiting a fresh quote. Forfeit reservations

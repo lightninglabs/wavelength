@@ -356,12 +356,15 @@ func NewRoundPersistenceStore(
 	}
 }
 
-// HasForfeitRoundCheckpoint reports whether roundID has a durable round row.
-// CommitState creates that row at InputSigSent, before any collected VTXO
-// forfeit signatures are submitted to the operator. Consequently, absence is
-// positive proof that a recovered Forfeiting VTXO never crossed the signature
-// handoff boundary and may safely be released. Malformed IDs and query errors
-// are returned so callers can fail closed.
+// HasForfeitRoundCheckpoint reports whether roundID has a durable round row
+// that may still own its forfeit signatures. CommitState creates that row at
+// InputSigSent, before any collected VTXO forfeit signatures are submitted to
+// the operator. Consequently, absence is positive proof that a recovered
+// Forfeiting VTXO never crossed the signature handoff boundary and may safely
+// be released. A row retired as failed carries the operator's dead verdict,
+// the same authority under which the round itself releases its forfeits, so
+// it no longer holds them either. Malformed IDs and query errors are returned
+// so callers can fail closed.
 func (s *RoundPersistenceStore) HasForfeitRoundCheckpoint(ctx context.Context,
 	roundID string) (bool, error) {
 
@@ -372,10 +375,10 @@ func (s *RoundPersistenceStore) HasForfeitRoundCheckpoint(ctx context.Context,
 	readTxOpts := ReadTxOption()
 	var exists bool
 	err := s.db.ExecTx(ctx, readTxOpts, func(q RoundStore) error {
-		_, err := q.GetRound(ctx, roundID)
+		row, err := q.GetRound(ctx, roundID)
 		switch {
 		case err == nil:
-			exists = true
+			exists = row.Status != "failed"
 
 			return nil
 

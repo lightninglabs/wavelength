@@ -180,6 +180,16 @@ func (a *RoundClientActor) replacedRoundStrings(id string) []string {
 func (a *RoundClientActor) handleRoundReplacement(ctx context.Context,
 	failed *BoardingFailed) fn.Result[actormsg.RoundActorResp] {
 
+	// A durable owner never advertises retry support: its checkpoint
+	// cannot carry the lineage a successor needs to take over or release
+	// this round's forfeit reservations. Refusing applies the plain abort.
+	if a.durable {
+		return fn.Err[actormsg.RoundActorResp](
+			fmt.Errorf("durable owner does not accept round " +
+				"replacements"),
+		)
+	}
+
 	success := fn.Ok[actormsg.RoundActorResp](
 		&ServerMessageResponse{
 			Success: true,

@@ -1098,7 +1098,22 @@ func (s *IntentSentState) processEvent(ctx context.Context, event ClientEvent,
 	case *BoardingFailed:
 		// Server rejected the registration or the request timed out.
 		// Roll back any reserved forfeits because no signatures have
-		// been produced at this phase.
+		// been produced at this phase. A replacement attempt starts
+		// here already admitted, and its inputs may still be reserved
+		// by the round it replaced. Only a release fenced to the
+		// admitted ID carries that lineage, so name it when known.
+		admitted := fn.None[RoundID]()
+		if s.AdmittedRoundID != (RoundID{}) {
+			admitted = fn.Some(s.AdmittedRoundID)
+		}
+		outbox := failureOutbox(
+			evt.Reason, evt.Error, evt.Recoverable,
+			fn.None[RoundID](), nil,
+		)
+		outbox = append(
+			outbox, rollbackOutbox(admitted, s.Intents.Forfeits)...,
+		)
+
 		return &ClientStateTransition{
 			NextState: &ClientFailedState{
 				Reason:      evt.Reason,
@@ -1107,10 +1122,7 @@ func (s *IntentSentState) processEvent(ctx context.Context, event ClientEvent,
 				FailureCode: evt.FailureCode,
 			},
 			NewEvents: fn.Some(ClientEmittedEvent{
-				Outbox: failureOutbox(
-					evt.Reason, evt.Error, evt.Recoverable,
-					fn.None[RoundID](), s.Intents.Forfeits,
-				),
+				Outbox: outbox,
 			}),
 		}, nil
 
