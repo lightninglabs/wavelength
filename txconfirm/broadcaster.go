@@ -903,7 +903,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	changePkScript, err := b.parentChangePkScript(ctx, txid)
 	if err != nil {
 		return b.fallbackDirectBroadcast(
-			ctx, req, txid, wire.OutPoint{},
+			ctx, req, txid, wire.OutPoint{}, false,
 			"derive_change_pkscript", err,
 		)
 	}
@@ -991,7 +991,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	// only release inputs freshly selected this submission: a carried-over
 	// input must stay reserved because TRUC package RBF requires the
 	// replacement child to double-spend the previous child's fee input.
-	feeInputCarriedOver := b.feeOutpointReserved(txid, feeInput.Outpoint)
+	carriedOver := b.feeOutpointReserved(txid, feeInput.Outpoint)
 
 	b.reserveFeeInput(ctx, txid, feeInput)
 
@@ -1031,8 +1031,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			)
 			if selErr != nil {
 				return b.feeInputReselectFailed(
-					ctx, req, txid, feeInput,
-					feeInputCarriedOver, selErr,
+					ctx, req, txid, feeInput, carriedOver,
+					selErr,
 				)
 			}
 
@@ -1050,12 +1050,11 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 				// input reserved, so releasing it would drop an
 				// input the replacement must double-spend.
 				b.releaseNewFeeInput(
-					ctx, txid, feeInput,
-					feeInputCarriedOver,
+					ctx, txid, feeInput, carriedOver,
 				)
 
 				feeInput = reselected
-				feeInputCarriedOver = reselectedCarriedOver
+				carriedOver = reselectedCarriedOver
 				b.reserveFeeInput(ctx, txid, feeInput)
 			}
 		}
@@ -1068,7 +1067,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 		req.Tx, max(childVSize, preciseChildVSize), feeRate, totalFee,
 	)
 	if err != nil {
-		b.releaseNewFeeInput(ctx, txid, feeInput, feeInputCarriedOver)
+		b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
 
 		return nil, err
 	}
@@ -1079,8 +1078,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	)
 	if err != nil {
 		return b.fallbackDirectBroadcast(
-			ctx, req, txid, feeInput.Outpoint, "build_cpfp_child",
-			err,
+			ctx, req, txid, feeInput.Outpoint, carriedOver,
+			"build_cpfp_child", err,
 		)
 	}
 
@@ -1089,8 +1088,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	)
 	if err != nil {
 		return b.fallbackDirectBroadcast(
-			ctx, req, txid, feeInput.Outpoint, stageSignCPFPChild,
-			err,
+			ctx, req, txid, feeInput.Outpoint, carriedOver,
+			stageSignCPFPChild, err,
 		)
 	}
 
@@ -1102,10 +1101,10 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	// policy before asking the backend to relay it. A rejection here is
 	// treated as a hard failure because the caller has already paid to
 	// sign the child and we'd otherwise submit a package we know the
-	// mempool will reject. Release the reservation so the next retry
-	// (after the caller decides what to do) can re-select freely.
+	// mempool will reject. Release a freshly selected input so the next
+	// retry can re-select freely.
 	if err := b.preflightIfEnabled(ctx, req.Tx, child); err != nil {
-		b.releaseFeeOutpoint(ctx, txid, feeInput.Outpoint)
+		b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
 
 		return nil, fmt.Errorf("preflight package: %w", err)
 	}
@@ -1138,8 +1137,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 				ctx, req.Tx, child, req.Label,
 			); err != nil {
 
-				b.releaseFeeOutpoint(
-					ctx, txid, feeInput.Outpoint,
+				b.releaseNewFeeInput(
+					ctx, txid, feeInput, carriedOver,
 				)
 
 				return nil, fmt.Errorf("broadcast fallback: %w",
@@ -1153,9 +1152,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// input so the next retry constructs a bounded
 			// replacement instead of repeating the same underpriced
 			// package.
-			b.releaseNewFeeInput(
-				ctx, txid, feeInput, feeInputCarriedOver,
-			)
+			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
 
 			return nil, fmt.Errorf("%w: %w",
 				ErrConflictingChildRejected, pkgErr)
@@ -1165,20 +1162,20 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// another CPFP attempt, but our child was rejected
 			// (RBF replacement of a higher-fee child, or its
 			// anchor input was already spent). The parent will
-			// confirm via the existing path, so release our fee
-			// reservation and surface a distinct sentinel — the
-			// caller keeps the conf watch live rather than
-			// failing the broadcast.
-			b.releaseFeeOutpoint(ctx, txid, feeInput.Outpoint)
+			// confirm via the existing path, so surface a distinct
+			// sentinel — the caller keeps the conf watch live
+			// rather than failing the broadcast. Our earlier child
+			// may be the live one, so keep a carried-over input.
+			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
 
 			return nil, fmt.Errorf("%w: %w",
 				ErrParentAlreadyBroadcast, pkgErr)
 
 		default:
-			// The package was rejected wholesale: the child
-			// did not land in the mempool, so the fee input
-			// is a stale reservation that should be released.
-			b.releaseFeeOutpoint(ctx, txid, feeInput.Outpoint)
+			// The new child did not land in the mempool. An
+			// earlier accepted child may still spend a
+			// carried-over input, so only a fresh one is stale.
+			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
 
 			return nil, fmt.Errorf("submit package: %w", pkgErr)
 		}
@@ -1202,7 +1199,8 @@ func (b *CPFPBroadcaster) feeInputReselectFailed(ctx context.Context,
 	}
 
 	return b.fallbackDirectBroadcast(
-		ctx, req, txid, feeInput.Outpoint, "reselect_fee_input", err,
+		ctx, req, txid, feeInput.Outpoint, carriedOver,
+		"reselect_fee_input", err,
 	)
 }
 
@@ -1456,16 +1454,19 @@ const stageSignCPFPChild = "sign_cpfp_child"
 // broadcasting the parent transaction directly.
 //
 // releaseOutpoint is the wallet outpoint that was tentatively reserved
-// for the CPFP child before the setup failure. Because the child never
-// reaches the mempool on this path, the reservation is stale and would
-// otherwise starve concurrent parents of UTXOs until the tracked tx
-// terminally evicts.
+// for the CPFP child before the setup failure. Because the new child never
+// reaches the mempool on this path, a freshly selected reservation is stale
+// and would otherwise starve concurrent parents of UTXOs until the tracked tx
+// terminally evicts. A carried-over input stays reserved: an earlier accepted
+// child may still spend it, and the next replacement must double-spend it.
 func (b *CPFPBroadcaster) fallbackDirectBroadcast(ctx context.Context,
 	req *BroadcastRequest, txid chainhash.Hash,
-	releaseOutpoint wire.OutPoint, stage string, err error) (
-	*BroadcastResult, error) {
+	releaseOutpoint wire.OutPoint, carriedOver bool, stage string,
+	err error) (*BroadcastResult, error) {
 
-	b.releaseFeeOutpoint(ctx, txid, releaseOutpoint)
+	if !carriedOver {
+		b.releaseFeeOutpoint(ctx, txid, releaseOutpoint)
+	}
 
 	// A signing failure means the wallet refused this specific input;
 	// deprioritize it so the next selection prefers a coin with a clean

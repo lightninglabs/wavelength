@@ -195,7 +195,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
   the CPFP child never reaches the mempool (fallback / preflight
   reject / package error). A parent IS allowed to re-pick UTXOs from
   its own reserved set — TRUC package RBF requires the new child to
-  double-spend the previous child's fee input.
+  double-spend the previous child's fee input. Every failure arm after
+  selection releases only a freshly selected input: an input carried over
+  from an accepted package stays reserved, because the wallet stops
+  listing it while the earlier child spends it in the mempool.
 - **An abandoned fee input is released, unless it was carried over.**
   When script-class reselection inside `broadcastWithCPFP` picks a
   different outpoint than the one first reserved, the original is

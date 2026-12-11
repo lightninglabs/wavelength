@@ -2937,6 +2937,223 @@ func TestCPFPBroadcasterPreservesLiveChildInputOnForeignConflict(t *testing.T) {
 	require.NotContains(t, releaseCalls, utxo.Outpoint)
 }
 
+// signFailWallet fails child signing while failSign is set.
+type signFailWallet struct {
+	*fakeWallet
+
+	failSign bool
+}
+
+// FinalizePsbt fails while failSign is set and signs otherwise.
+func (w *signFailWallet) FinalizePsbt(ctx context.Context, packetBytes []byte) (
+	*wire.MsgTx, error) {
+
+	if w.failSign {
+		return nil, errors.New("wallet signer unavailable")
+	}
+
+	return w.fakeWallet.FinalizePsbt(ctx, packetBytes)
+}
+
+// childFeeOutpoint returns the wallet input of a CPFP child: the input that
+// does not spend the parent's anchor.
+func childFeeOutpoint(t *testing.T, child *wire.MsgTx,
+	parentTxid chainhash.Hash) wire.OutPoint {
+
+	t.Helper()
+
+	for _, txIn := range child.TxIn {
+		if txIn.PreviousOutPoint.Hash != parentTxid {
+			return txIn.PreviousOutPoint
+		}
+	}
+	t.Fatalf("child %v spends no wallet input", child.TxHash())
+
+	return wire.OutPoint{}
+}
+
+// TestCPFPBroadcasterKeepsLiveChildInputOnFailedBump verifies that every
+// failed replacement keeps the fee input spent by our accepted child. The
+// wallet stops listing that input while the child is in the mempool, so the
+// reservation is the only way a later replacement can double-spend it.
+func TestCPFPBroadcasterKeepsLiveChildInputOnFailedBump(t *testing.T) {
+	t.Parallel()
+
+	transportErr := errors.New("rpc: connection reset by peer")
+	preflightErr := func([]*wire.MsgTx) ([]chainsource.MempoolAcceptResult,
+		error) {
+
+		return nil, transportErr
+	}
+
+	tests := []struct {
+		name string
+
+		// fail configures the failure for one replacement attempt
+		// and returns a function that removes it.
+		fail func(chain *fakeChainSourceRef, parent chainhash.Hash,
+			wallet *signFailWallet) func()
+
+		// wantErr is the expected error of the failed attempt; nil
+		// means the attempt falls back to a direct parent broadcast.
+		wantErr error
+	}{
+		{
+			name: "preflight failure",
+			fail: func(chain *fakeChainSourceRef, _ chainhash.Hash,
+				_ *signFailWallet) func() {
+
+				chain.mempoolAcceptFn = preflightErr
+
+				return func() {
+					chain.mempoolAcceptFn = nil
+				}
+			},
+			wantErr: transportErr,
+		},
+		{
+			name: "individual broadcast failure",
+			fail: func(chain *fakeChainSourceRef, _ chainhash.Hash,
+				_ *signFailWallet) func() {
+
+				chain.packageErr = errors.New("submitpackage " +
+					"not supported")
+				chain.broadcastErr = transportErr
+
+				return func() {
+					chain.packageErr = nil
+					chain.broadcastErr = nil
+				}
+			},
+			wantErr: transportErr,
+		},
+		{
+			name: "known parent without fee floor",
+			fail: func(chain *fakeChainSourceRef,
+				parent chainhash.Hash,
+				_ *signFailWallet) func() {
+
+				chain.packageErr = errors.Join(
+					chainbackends.NewPackageTxError(
+						"parent", parent,
+						"txn-already-known",
+					),
+					chainbackends.NewPackageTxError(
+						"child", chainhash.Hash{0xf3},
+						"txn-mempool-conflict",
+					),
+				)
+
+				return func() {
+					chain.packageErr = nil
+				}
+			},
+			wantErr: ErrParentAlreadyBroadcast,
+		},
+		{
+			name: "package transport error",
+			fail: func(chain *fakeChainSourceRef, _ chainhash.Hash,
+				_ *signFailWallet) func() {
+
+				chain.packageErr = transportErr
+
+				return func() {
+					chain.packageErr = nil
+				}
+			},
+			wantErr: transportErr,
+		},
+		{
+			name: "child signing failure",
+			fail: func(_ *fakeChainSourceRef, _ chainhash.Hash,
+				wallet *signFailWallet) func() {
+
+				wallet.failSign = true
+
+				return func() {
+					wallet.failSign = false
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			parent := makeTestTx(true)
+			parentTxid := parent.TxHash()
+			utxo := makeWalletUTXOWithAmount(10_000_000, 0xf3)
+			wallet := &signFailWallet{
+				fakeWallet: &fakeWallet{
+					utxos: []*walletcore.Utxo{
+						utxo,
+					},
+				},
+			}
+			chain := newFakeChainSourceRef(100)
+			b := NewCPFPBroadcaster(BroadcasterConfig{
+				ChainSource:                chain,
+				Wallet:                     wallet,
+				PreSubmitTestMempoolAccept: true,
+			})
+			bump := func(height int32, rate int64) (
+				*BroadcastResult, error) {
+
+				req := &BroadcastRequest{
+					Tx:                       parent,
+					IsFeeBump:                true,
+					TargetFeeRateSatPerVByte: rate,
+				}
+
+				return b.Submit(t.Context(), height, req)
+			}
+
+			_, err := b.Submit(t.Context(), 100, &BroadcastRequest{
+				Tx: parent,
+			})
+			require.NoError(t, err)
+
+			// The accepted child spends the coin, so the wallet
+			// no longer lists it.
+			wallet.utxos = nil
+
+			restore := tc.fail(chain, parentTxid, wallet)
+			_, err = bump(101, 10)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			state := b.parentStates[parentTxid]
+			require.NotNil(t, state)
+			require.Contains(
+				t, state.UsedFeeOutpoints, utxo.Outpoint,
+			)
+			require.Contains(t, state.UsedFeeInputs, utxo.Outpoint)
+			releases, _ := wallet.releaseSnapshot()
+			require.NotContains(t, releases, utxo.Outpoint)
+
+			// Once the failure clears, the next replacement
+			// double-spends the live child's input.
+			restore()
+			result, err := bump(102, 20)
+			require.NoError(t, err)
+			require.NotNil(t, result.ChildTxid)
+
+			chain.mu.Lock()
+			last := chain.packageCalls[len(chain.packageCalls)-1]
+			chain.mu.Unlock()
+			require.Equal(t, *result.ChildTxid, last.Child.TxHash())
+			require.Equal(
+				t, utxo.Outpoint,
+				childFeeOutpoint(t, last.Child, parentTxid),
+			)
+		})
+	}
+}
+
 // TestCPFPBroadcasterDoesNotLearnFromFatalParent verifies that a child fee
 // diagnostic is ignored unless Core also proves the parent is already known.
 func TestCPFPBroadcasterDoesNotLearnFromFatalParent(t *testing.T) {
@@ -3837,7 +4054,7 @@ func TestFallbackDirectBroadcastMarksSuspects(t *testing.T) {
 		})
 
 		_, err := b.fallbackDirectBroadcast(
-			t.Context(), req, txid, op, stageSignCPFPChild,
+			t.Context(), req, txid, op, false, stageSignCPFPChild,
 			fmt.Errorf("PSBT is not finalizable"),
 		)
 		require.NoError(t, err)
@@ -3850,7 +4067,7 @@ func TestFallbackDirectBroadcastMarksSuspects(t *testing.T) {
 		})
 
 		_, err := b.fallbackDirectBroadcast(
-			t.Context(), req, txid, op, "build_cpfp_child",
+			t.Context(), req, txid, op, false, "build_cpfp_child",
 			fmt.Errorf("boom"),
 		)
 		require.NoError(t, err)
@@ -3863,7 +4080,7 @@ func TestFallbackDirectBroadcastMarksSuspects(t *testing.T) {
 		})
 
 		_, err := b.fallbackDirectBroadcast(
-			t.Context(), req, txid, wire.OutPoint{},
+			t.Context(), req, txid, wire.OutPoint{}, false,
 			stageSignCPFPChild, fmt.Errorf("boom"),
 		)
 		require.NoError(t, err)
