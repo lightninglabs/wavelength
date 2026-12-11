@@ -1133,6 +1133,11 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	).Await(ctx).Unpack()
 	if pkgErr != nil {
 		parentKnown := isParentKnownChildFailed(txid, pkgErr)
+
+		// A coin our own live child spends draws a replacement error,
+		// so a missing or spent input means the coin is gone and a
+		// carried-over reservation would fail every later bump.
+		keepCarried := carriedOver && !childInputsMissing(txid, pkgErr)
 		learnedFloor := false
 		if parentKnown {
 			learnedFloor = learnReplacementFloor(
@@ -1182,7 +1187,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// sentinel — the caller keeps the conf watch live
 			// rather than failing the broadcast. Our earlier child
 			// may be the live one, so keep a carried-over input.
-			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
+			b.releaseNewFeeInput(ctx, txid, feeInput, keepCarried)
 
 			return nil, fmt.Errorf("%w: %w",
 				ErrParentAlreadyBroadcast, pkgErr)
@@ -1191,7 +1196,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// The new child did not land in the mempool. An
 			// earlier accepted child may still spend a
 			// carried-over input, so only a fresh one is stale.
-			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
+			b.releaseNewFeeInput(ctx, txid, feeInput, keepCarried)
 
 			return nil, fmt.Errorf("submit package: %w", pkgErr)
 		}
@@ -2354,6 +2359,27 @@ var childFailureSentinels = []error{
 var parentLikelyConfirmedSentinels = []error{
 	rpcclient.ErrMissingInputsOrSpent,
 	rpcclient.ErrMissingInputs,
+}
+
+// childInputsMissing reports whether the backend rejected the CPFP child of
+// parentTxid because one of its inputs is missing or already spent.
+func childInputsMissing(parentTxid chainhash.Hash, err error) bool {
+	missing := false
+	chainbackends.WalkPackageTxErrors(
+		err, func(packageErr *chainbackends.PackageTxError) {
+			if packageErr.Txid == parentTxid {
+				return
+			}
+			if isAnySentinel(
+				packageErr, parentLikelyConfirmedSentinels,
+			) {
+
+				missing = true
+			}
+		},
+	)
+
+	return missing
 }
 
 // isAnySentinel reports whether `err` matches any of `sentinels` via

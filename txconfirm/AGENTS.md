@@ -199,15 +199,19 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
   double-spend the previous child's fee input. Every failure arm after
   selection releases only a freshly selected input: an input carried over
   from an accepted package stays reserved, because the wallet stops
-  listing it while the earlier child spends it in the mempool.
+  listing it while the earlier child spends it in the mempool. The
+  exception is a child rejected for missing or spent inputs: our own live
+  child would draw a replacement error instead, so the input is gone and is
+  released.
 - **A live child's fee input survives a restart.** With
   `BroadcasterConfig.FeeInputJournal` set (waved uses the
   `txconfirm_fee_inputs` table), every confirmed reservation is recorded and
   removed on release, eviction, or consumption by a fee split. A parent's
   records are loaded once per process, before its first fee-input selection,
   so a replacement child can double-spend an input the wallet no longer
-  lists. A recorded input another parent now holds is skipped. Journal
-  errors are logged; the in-memory reservation stays authoritative.
+  lists. A recorded input another parent now holds is skipped, and a
+  restored input is leased again. Journal errors are logged; the in-memory
+  reservation stays authoritative.
 - **An abandoned fee input is released, unless it was carried over.**
   When script-class reselection inside `broadcastWithCPFP` picks a
   different outpoint than the one first reserved, the original is

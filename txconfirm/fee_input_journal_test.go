@@ -7,6 +7,7 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/wavelength/chainbackends"
 	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/stretchr/testify/require"
 )
@@ -180,5 +181,62 @@ func TestCPFPBroadcasterSkipsRecordedInputHeldElsewhere(t *testing.T) {
 	require.Contains(
 		t, b.parentStates[second.TxHash()].UsedFeeOutpoints,
 		utxo.Outpoint,
+	)
+}
+
+// TestCPFPBroadcasterReleasesRestoredInputSpentElsewhere verifies that a
+// restored input the chain reports spent is released, so the next bump selects
+// a fresh coin instead of failing on the same input forever.
+func TestCPFPBroadcasterReleasesRestoredInputSpentElsewhere(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	parent := makeTestTx(true)
+	parentTxid := parent.TxHash()
+	spent := makeWalletUTXOWithAmount(10_000_000, 0xf5)
+	fresh := makeWalletUTXOWithAmount(20_000_000, 0xf6)
+	journal := newMemFeeInputJournal()
+	require.NoError(
+		t,
+		journal.SaveFeeInput(
+			ctx, parentTxid, feeInputFromWalletUTXO(spent),
+		),
+	)
+
+	wallet := &fakeWallet{utxos: []*walletcore.Utxo{fresh}}
+	chain := newFakeChainSourceRef(100)
+	chain.packageErr = chainbackends.NewPackageTxError(
+		"child", chainhash.Hash{0xf5}, "bad-txns-inputs-missingorspent",
+	)
+	b := NewCPFPBroadcaster(BroadcasterConfig{
+		ChainSource:     chain,
+		Wallet:          wallet,
+		FeeInputJournal: journal,
+	})
+	bump := func(height int32) (*BroadcastResult, error) {
+		return b.Submit(ctx, height, &BroadcastRequest{
+			Tx:                       parent,
+			IsFeeBump:                true,
+			TargetFeeRateSatPerVByte: 20,
+		})
+	}
+
+	_, err := bump(101)
+	require.Error(t, err)
+	leases, _, _ := wallet.leaseSnapshot()
+	require.Contains(t, leases, spent.Outpoint)
+	require.False(t, b.feeOutpointReserved(parentTxid, spent.Outpoint))
+	require.Empty(t, journal.recorded(parentTxid))
+
+	chain.packageErr = nil
+	result, err := bump(102)
+	require.NoError(t, err)
+	require.NotNil(t, result.ChildTxid)
+
+	chain.mu.Lock()
+	last := chain.packageCalls[len(chain.packageCalls)-1]
+	chain.mu.Unlock()
+	require.Equal(
+		t, fresh.Outpoint, childFeeOutpoint(t, last.Child, parentTxid),
 	)
 }

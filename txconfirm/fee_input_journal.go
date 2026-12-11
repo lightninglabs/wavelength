@@ -81,6 +81,27 @@ func (b *CPFPBroadcaster) forgetJournaledParent(ctx context.Context,
 	}
 }
 
+// leaseRestoredFeeInput leases a restored input again, so no other wallet
+// operation spends it if its child has left the mempool. The wallet does not
+// know an input that the live child still spends, so that error is expected.
+func (b *CPFPBroadcaster) leaseRestoredFeeInput(ctx context.Context,
+	op wire.OutPoint) {
+
+	if b.cfg.Wallet == nil {
+		return
+	}
+
+	_, err := b.cfg.Wallet.LeaseOutput(
+		ctx, txconfirmLockID, op, DefaultFeeInputLeaseExpiry,
+	)
+	if err != nil && !isUnknownWalletOutput(err) {
+		b.log.DebugS(ctx, "Unable to lease restored CPFP fee input",
+			"err", err,
+			"outpoint", op,
+		)
+	}
+}
+
 // loadJournaledFeeInputs restores a parent's recorded reservations once per
 // process, before its first fee-input selection. An input another parent now
 // holds is skipped: its earlier child left the mempool and the wallet handed
@@ -126,6 +147,7 @@ func (b *CPFPBroadcaster) loadJournaledFeeInputs(ctx context.Context,
 		restored.Confirmed = true
 		state.UsedFeeOutpoints[input.Outpoint] = struct{}{}
 		state.UsedFeeInputs[input.Outpoint] = restored
+		b.leaseRestoredFeeInput(ctx, input.Outpoint)
 
 		b.log.DebugS(ctx, "Restored recorded CPFP fee input",
 			"parent", parentTxid,
