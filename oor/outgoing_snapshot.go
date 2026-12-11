@@ -1,6 +1,7 @@
 package oor
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
@@ -18,6 +19,10 @@ import (
 type OutgoingPhase string
 
 const (
+	// OutgoingPhasePrepared indicates the deterministic package and input
+	// reservations are durable, but no signature has been released.
+	OutgoingPhasePrepared OutgoingPhase = "prepared"
+
 	// OutgoingPhaseArkSignRequested indicates the submit package has been
 	// built and the client must attach Ark signatures before submit can be
 	// sent.
@@ -121,9 +126,51 @@ type OutgoingSnapshot struct {
 	FirstRejectUnixNanos int64
 }
 
+// OutgoingSnapshotRecipients extracts the canonical Ark recipients from one
+// durable outgoing snapshot. Callers use this to recover response metadata for
+// an idempotent replay without rebuilding the transfer or selecting new wallet
+// inputs.
+func OutgoingSnapshotRecipients(raw []byte) ([]ArkRecipientOutput, error) {
+	snapshot, err := decodeOutgoingSnapshot(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode outgoing snapshot: %w", err)
+	}
+
+	ark, err := psbtutil.Parse(snapshot.ArkPSBT)
+	if err != nil {
+		return nil, fmt.Errorf("parse outgoing Ark PSBT: %w", err)
+	}
+
+	recipients, err := ExtractArkRecipients(ark)
+	if err != nil {
+		return nil, fmt.Errorf("extract outgoing recipients: %w", err)
+	}
+
+	for i := range recipients {
+		for j := range snapshot.RecipientOutputs {
+			output := snapshot.RecipientOutputs[j]
+			if output.Value != recipients[i].Value ||
+				!bytes.Equal(
+					output.PkScript, recipients[i].PkScript,
+				) {
+
+				continue
+			}
+
+			recipients[i].VTXOPolicyTemplate = append(
+				[]byte(nil), output.VTXOPolicyTemplate...,
+			)
+
+			break
+		}
+	}
+
+	return recipients, nil
+}
+
 // outgoingSnapshotVersion is the highest outgoing snapshot format version
 // produced and understood by this build.
-const outgoingSnapshotVersion uint8 = 7
+const outgoingSnapshotVersion uint8 = 9
 
 // NewOutgoingSnapshot exports an outgoing transfer FSM state into a snapshot.
 func NewOutgoingSnapshot(sessionID SessionID,
@@ -151,6 +198,22 @@ func NewOutgoingSnapshot(sessionID SessionID,
 	}
 
 	switch s := state.(type) {
+	case *Prepared:
+		snap.Phase = OutgoingPhasePrepared
+		snap.IdempotencyKey = s.IdempotencyKey
+		snap.RecipientOutputs = cloneRecipientOutputs(
+			s.RecipientOutputs,
+		)
+		snap.DispatchRequestData = append(
+			[]byte(nil), s.DispatchRequestData...,
+		)
+
+		if err := assignPSBTArtifacts(
+			snap, s.ArkPSBT, s.CheckpointPSBTs, s.TransferInputs,
+		); err != nil {
+			return nil, err
+		}
+
 	case *AwaitingArkSignatures:
 		// Snapshot deterministic submit artifacts before submit.
 		// This lets resume re-drive Ark signing without rebuilding.
@@ -366,6 +429,31 @@ func OutgoingStateFromSnapshot(snapshot *OutgoingSnapshot) (State, error) {
 	}
 
 	switch snapshot.Phase {
+	case OutgoingPhasePrepared:
+		ark, cps, inputs, err := restorePSBTPhaseArtifacts(
+			snapshot, snapshot.RecipientOutputs, assetTransfer,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if assetTransfer != nil {
+			return nil, fmt.Errorf("prepared channel transfer " +
+				"must be bitcoin-only")
+		}
+
+		return &Prepared{
+			ArkPSBT:         ark,
+			CheckpointPSBTs: cps,
+			TransferInputs:  inputs,
+			RecipientOutputs: cloneRecipientOutputs(
+				snapshot.RecipientOutputs,
+			),
+			IdempotencyKey: snapshot.IdempotencyKey,
+			DispatchRequestData: append(
+				[]byte(nil), snapshot.DispatchRequestData...,
+			),
+		}, nil
+
 	case OutgoingPhaseArkSignRequested:
 		ark, cps, inputs, err := restorePSBTPhaseArtifacts(
 			snapshot, snapshot.RecipientOutputs, assetTransfer,
