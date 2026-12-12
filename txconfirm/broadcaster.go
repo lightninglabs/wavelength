@@ -309,6 +309,11 @@ type BroadcasterConfig struct {
 	// this flag is safe to leave enabled across heterogeneous
 	// deployments.
 	PreSubmitTestMempoolAccept bool
+
+	// FeeInputJournal optionally records each parent's confirmed fee
+	// inputs, so a replacement child can still spend a live child's input
+	// after a restart, when the wallet no longer lists it.
+	FeeInputJournal FeeInputJournal
 }
 
 // parentBumpState records everything the broadcaster needs to enforce
@@ -411,6 +416,10 @@ type CPFPBroadcaster struct {
 	// permanently starve fee bumping, and the mark is cleared the moment
 	// the input finalizes successfully.
 	suspectFeeInputs map[wire.OutPoint]struct{}
+
+	// journalLoaded holds the parents whose recorded fee inputs this
+	// process already restored.
+	journalLoaded map[chainhash.Hash]struct{}
 }
 
 // NewCPFPBroadcaster creates a new generic CPFP broadcaster helper.
@@ -429,6 +438,7 @@ func NewCPFPBroadcaster(cfg BroadcasterConfig) *CPFPBroadcaster {
 		parentStates:     make(map[chainhash.Hash]*parentBumpState),
 		changeScripts:    make(map[chainhash.Hash][]byte),
 		suspectFeeInputs: make(map[wire.OutPoint]struct{}),
+		journalLoaded:    make(map[chainhash.Hash]struct{}),
 	}
 }
 
@@ -445,7 +455,18 @@ func NewCPFPBroadcaster(cfg BroadcasterConfig) *CPFPBroadcaster {
 // authoritative source for this actor, so terminal progress must not wait on a
 // best-effort backend cleanup that also has a lease-expiry backstop.
 func (b *CPFPBroadcaster) Evict(ctx context.Context, txid chainhash.Hash) {
+	// A parent evicted after a restart can have recorded inputs that this
+	// process never loaded.
+	b.forgetJournaledParent(ctx, txid)
+	b.Release(ctx, txid)
+}
+
+// Release drops a parent's in-memory state and wallet leases like Evict, but
+// keeps its recorded fee inputs. Shutdown and an unwound setup use it, because
+// the parent's child can still be live and a later process must restore it.
+func (b *CPFPBroadcaster) Release(ctx context.Context, txid chainhash.Hash) {
 	delete(b.changeScripts, txid)
+	delete(b.journalLoaded, txid)
 
 	state, ok := b.parentStates[txid]
 	if !ok {
@@ -513,6 +534,7 @@ func (b *CPFPBroadcaster) reserveFeeInput(ctx context.Context,
 	// does not prove the wallet can renew that lease.
 	state.UsedFeeOutpoints[op] = struct{}{}
 	state.UsedFeeInputs[op] = cloneFeeInput(feeInput)
+	b.journalFeeInput(ctx, parentTxid, feeInput)
 
 	if b.cfg.Wallet == nil {
 		return
@@ -653,6 +675,7 @@ func (b *CPFPBroadcaster) releaseFeeOutpoint(ctx context.Context,
 	delete(state.UsedFeeOutpoints, op)
 	delete(state.UsedFeeInputs, op)
 	delete(state.PredictedFeeInputs, op)
+	b.forgetJournaledFeeInput(ctx, parentTxid, op)
 
 	b.releaseWalletLeasesAsync(ctx, []wire.OutPoint{op})
 
@@ -1117,6 +1140,11 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	).Await(ctx).Unpack()
 	if pkgErr != nil {
 		parentKnown := isParentKnownChildFailed(txid, pkgErr)
+
+		// A coin our own live child spends draws a replacement error,
+		// so a missing or spent input means the coin is gone and a
+		// carried-over reservation would fail every later bump.
+		keepCarried := carriedOver && !childInputsMissing(txid, pkgErr)
 		learnedFloor := false
 		if parentKnown {
 			learnedFloor = learnReplacementFloor(
@@ -1166,7 +1194,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// sentinel — the caller keeps the conf watch live
 			// rather than failing the broadcast. Our earlier child
 			// may be the live one, so keep a carried-over input.
-			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
+			b.releaseNewFeeInput(ctx, txid, feeInput, keepCarried)
 
 			return nil, fmt.Errorf("%w: %w",
 				ErrParentAlreadyBroadcast, pkgErr)
@@ -1175,7 +1203,7 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			// The new child did not land in the mempool. An
 			// earlier accepted child may still spend a
 			// carried-over input, so only a fresh one is stale.
-			b.releaseNewFeeInput(ctx, txid, feeInput, carriedOver)
+			b.releaseNewFeeInput(ctx, txid, feeInput, keepCarried)
 
 			return nil, fmt.Errorf("submit package: %w", pkgErr)
 		}
@@ -1620,6 +1648,8 @@ func (b *CPFPBroadcaster) selectFeeInput(ctx context.Context,
 	if b.cfg.Wallet == nil {
 		return nil, fmt.Errorf("wallet must be provided")
 	}
+
+	b.loadJournaledFeeInputs(ctx, parentTxid)
 
 	stale := make(map[wire.OutPoint]struct{})
 	for {
@@ -2336,6 +2366,27 @@ var childFailureSentinels = []error{
 var parentLikelyConfirmedSentinels = []error{
 	rpcclient.ErrMissingInputsOrSpent,
 	rpcclient.ErrMissingInputs,
+}
+
+// childInputsMissing reports whether the backend rejected the CPFP child of
+// parentTxid because one of its inputs is missing or already spent.
+func childInputsMissing(parentTxid chainhash.Hash, err error) bool {
+	missing := false
+	chainbackends.WalkPackageTxErrors(
+		err, func(packageErr *chainbackends.PackageTxError) {
+			if packageErr.Txid == parentTxid {
+				return
+			}
+			if isAnySentinel(
+				packageErr, parentLikelyConfirmedSentinels,
+			) {
+
+				missing = true
+			}
+		},
+	)
+
+	return missing
 }
 
 // isAnySentinel reports whether `err` matches any of `sentinels` via

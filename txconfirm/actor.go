@@ -84,6 +84,9 @@ type Config struct {
 	// FeeSplitJournal persists signed wallet splits before publication.
 	FeeSplitJournal FeeSplitJournal
 
+	// FeeInputJournal records each parent's confirmed CPFP fee inputs.
+	FeeInputJournal FeeInputJournal
+
 	// FeeSplitInputScript looks up the original wallet output, including
 	// after it was spent. The chain notifier needs its script to find a
 	// competing spend that confirmed while the broadcaster was offline.
@@ -423,6 +426,7 @@ func NewTxBroadcasterActor(cfg Config) *TxBroadcasterActor {
 		IncrementalRelayFeeSatPerVByte: cfg.
 			IncrementalRelayFeeSatPerVByte,
 		PreSubmitTestMempoolAccept: cfg.PreSubmitTestMempoolAccept,
+		FeeInputJournal:            cfg.FeeInputJournal,
 	})
 
 	log := cfg.Log.UnwrapOr(btclog.Disabled)
@@ -635,8 +639,9 @@ func (a *TxBroadcasterActor) OnStop(ctx context.Context) error {
 		// daemon restart leaves lease rows in backends that persist
 		// them across restarts (btcwallet, lndclient WalletKit) until
 		// their configured expiry fires, blocking unrelated wallet
-		// coin selection after restart.
-		a.broadcaster.Evict(ctx, entry.data.Txid)
+		// coin selection after restart. The recorded fee inputs stay:
+		// the next process needs them to replace a live child.
+		a.broadcaster.Release(ctx, entry.data.Txid)
 		a.driveFeeBump(ctx, &feeBumpParentEvicted{
 			parentTxid: entry.data.Txid,
 		})
@@ -782,7 +787,9 @@ func (a *TxBroadcasterActor) discardIncompleteTrackedTx(ctx context.Context,
 		entry.fsm.Stop()
 	}
 
-	a.broadcaster.Evict(ctx, entry.data.Txid)
+	// The caller retries, and the parent can still have a live child
+	// from an earlier process, so keep its recorded fee inputs.
+	a.broadcaster.Release(ctx, entry.data.Txid)
 	a.driveFeeBump(ctx, &feeBumpParentEvicted{
 		parentTxid: entry.data.Txid,
 	})

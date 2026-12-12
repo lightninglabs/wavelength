@@ -1657,6 +1657,15 @@ CREATE TABLE spending_reservations (
     PRIMARY KEY (outpoint_hash, outpoint_index)
 );
 
+CREATE TABLE txconfirm_fee_inputs (
+    parent_txid BLOB NOT NULL,
+    outpoint_hash BLOB NOT NULL,
+    outpoint_index INTEGER NOT NULL,
+    amount_sat BIGINT NOT NULL,
+    pk_script BLOB NOT NULL,
+    PRIMARY KEY (parent_txid, outpoint_hash, outpoint_index)
+);
+
 CREATE TABLE unilateral_exit_jobs (
     -- target_outpoint_hash identifies the target transaction.
     target_outpoint_hash BLOB NOT NULL,

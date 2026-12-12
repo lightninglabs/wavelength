@@ -543,6 +543,14 @@ type SpendingReservation struct {
 	CreatedAt     int64
 }
 
+type TxconfirmFeeInput struct {
+	ParentTxid    []byte
+	OutpointHash  []byte
+	OutpointIndex int32
+	AmountSat     int64
+	PkScript      []byte
+}
+
 type UnilateralExitJob struct {
 	TargetOutpointHash  []byte
 	TargetOutpointIndex int32
