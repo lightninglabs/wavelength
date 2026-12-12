@@ -561,3 +561,74 @@ func TestBuildComposedTaprootTapLeafScript(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "leaf not found")
 }
+
+// TestBuildTaprootWitnessRejectsOversizedCount verifies that a final witness
+// whose item count exceeds its remaining bytes is rejected before anything is
+// allocated, while a well-formed witness still parses.
+func TestBuildTaprootWitnessRejectsOversizedCount(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		count   uint64
+		wantErr bool
+	}{
+		{
+			name:    "beyond slice limit",
+			count:   1 << 55,
+			wantErr: true,
+		},
+		{
+			name:    "beyond memory",
+			count:   1 << 40,
+			wantErr: true,
+		},
+		{
+			name:    "one more than bytes",
+			count:   5,
+			wantErr: true,
+		},
+		{
+			name:    "well formed",
+			count:   2,
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf bytes.Buffer
+			require.NoError(t, wire.WriteVarInt(&buf, 0, tc.count))
+			require.NoError(
+				t,
+				wire.WriteVarBytes(
+					&buf, 0, []byte{1},
+				),
+			)
+			require.NoError(
+				t,
+				wire.WriteVarBytes(
+					&buf, 0, []byte{2},
+				),
+			)
+
+			witness, err := BuildTaprootWitness(psbt.PInput{
+				FinalScriptWitness: buf.Bytes(),
+			})
+			if tc.wantErr {
+				require.ErrorContains(
+					t, err, "exceeds remaining",
+				)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(
+				t, wire.TxWitness{{1}, {2}}, witness,
+			)
+		})
+	}
+}
