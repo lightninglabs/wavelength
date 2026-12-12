@@ -632,6 +632,34 @@ func TestForfeitReleaseRestoresExpired(t *testing.T) {
 		requireStatusUpdate(t, h, VTXOStatusLive)
 	})
 
+	t.Run("manual reservation released after expiry", func(t *testing.T) {
+		t.Parallel()
+
+		// A manual reservation records no request height, so the
+		// release must rely on the heights the reservation observed
+		// while it waited.
+		h := newVTXOTestHarness(t)
+		vtxo := h.newTestDescriptor()
+		vtxo.BatchExpiry = batchExpiry
+
+		h.withState(&LiveState{VTXO: vtxo, LastCheckedHeight: 100})
+
+		_, err := h.sendEvent(&PendingForfeitEvent{})
+		require.NoError(t, err)
+		assertState[*PendingForfeitState](h)
+
+		_, err = h.sendEvent(h.newBlockEpochEvent(pastExpiry))
+		require.NoError(t, err)
+		assertState[*PendingForfeitState](h)
+
+		h.outboxMessages = nil
+		_, err = h.sendEvent(&ForfeitReleasedEvent{})
+		require.NoError(t, err)
+
+		assertState[*ExpiredState](h)
+		requireStatusUpdate(t, h, VTXOStatusExpired)
+	})
+
 	t.Run("unknown height returns to live", func(t *testing.T) {
 		t.Parallel()
 
