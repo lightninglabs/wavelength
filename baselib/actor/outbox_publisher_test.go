@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -325,6 +326,88 @@ func TestOutboxPublisherLogsExecTxFailure(t *testing.T) {
 	status := baseStore.outbox["outbox-tx-fail"].Status
 	baseStore.mu.Unlock()
 	require.Equal(t, "completed", status)
+}
+
+// claimErrStore fails every ClaimOutboxBatch call with a fixed error.
+type claimErrStore struct {
+	*mockDeliveryStore
+
+	err error
+}
+
+// ClaimOutboxBatch returns the configured error without claiming anything.
+func (s *claimErrStore) ClaimOutboxBatch(_ context.Context,
+	_ OutboxClaimParams) ([]OutboxMessage, error) {
+
+	return nil, s.err
+}
+
+// TestOutboxPublisherClaimErrorLogLevel verifies that a claim aborted by
+// shutdown is demoted below Warn, while a real claim failure still warns.
+func TestOutboxPublisherClaimErrorLogLevel(t *testing.T) {
+	t.Parallel()
+
+	errClaim := errors.New("claim query failed")
+
+	tests := []struct {
+		name     string
+		err      error
+		wantWarn bool
+	}{
+		{
+			name: "context canceled",
+			err: fmt.Errorf("claim outbox: %w",
+				context.Canceled),
+			wantWarn: false,
+		},
+		{
+			name:     "database closed",
+			err:      errors.New("sql: database is closed"),
+			wantWarn: false,
+		},
+		{
+			name:     "store failure",
+			err:      errClaim,
+			wantWarn: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &claimErrStore{
+				mockDeliveryStore: newMockDeliveryStore(),
+				err:               tc.err,
+			}
+			cfg := DefaultOutboxPublisherConfig(
+				store, newOutboxTestCodec(), newMockSystem(),
+			)
+			cfg.PollInterval = time.Hour
+			publisher := NewOutboxPublisher(cfg)
+
+			var logBuf bytes.Buffer
+			handler := btclog.NewDefaultHandler(&logBuf)
+			log := btclog.NewSLogger(handler.SubSystem("TEST"))
+			log.SetLevel(btclog.LevelWarn)
+			publisher.ctx = build.ContextWithLogger(
+				publisher.ctx, log,
+			)
+
+			publisher.PublishPending()
+
+			if !tc.wantWarn {
+				require.Empty(t, logBuf.String())
+
+				return
+			}
+			require.Contains(
+				t, logBuf.String(),
+				"Failed to claim outbox batch",
+			)
+			require.Contains(t, logBuf.String(), errClaim.Error())
+		})
+	}
 }
 
 // TestOutboxPublisherDecodeError tests poison pill handling.
