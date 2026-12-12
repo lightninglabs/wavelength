@@ -108,6 +108,7 @@ func NewActorSystemWithConfig(config SystemConfig) *ActorSystem {
 		DLO:         nil,
 		MailboxSize: config.MailboxCapacity,
 		Wg:          &system.actorWg,
+		Log:         config.Log,
 	}
 	deadLetterRawActor := NewActor[Message, any](deadLetterActorCfg)
 	deadLetterRawActor.Start()
@@ -161,6 +162,7 @@ func RegisterWithSystem[M Message, R any](as *ActorSystem, id string,
 		DLO:         as.deadLetterActor,
 		MailboxSize: as.config.MailboxCapacity,
 		Wg:          &as.actorWg,
+		Log:         as.config.Log,
 	}
 	actorInstance := NewActor(actorCfg)
 	if starter, ok := behavior.(selfStartingBehavior[M]); ok {
