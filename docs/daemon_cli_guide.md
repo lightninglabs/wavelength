@@ -444,130 +444,76 @@ wavecli recv --offchain --amt 5000 --memo coffee
 wavecli dev daemon NewAddress
 ```
 
-### `dev daemon ListOwnedAssets` / `NewAssetFundingAddress`
+### `dev daemon new-asset-boarding-address` / `list-asset-boarding-addresses` / `sync-asset-deposits` / `list-asset-deposits`
 
-`ListOwnedAssets` lists the Taproot Assets the daemon's asset wallet holds on
-chain, each with the name and the decimal display that its issuance declares.
-An amount is in units: an asset with decimal display 2 shows 1050 units as
-10.50. The wallet receives assets at an address, described below.
+Board a Taproot Asset directly from an external Taproot Assets wallet (such as
+`tapd` or `litd`) in a single on-chain transaction, without holding an L1 asset
+wallet inside `waved`. Requires `--assets.enabled` and a proof courier set with
+`--assets.courier.addr`.
 
-An asset deposit spends the daemon wallet's Bitcoin.
-`NewAssetFundingAddress` returns a backing-wallet address to send that
-Bitcoin to.
+`new-asset-boarding-address` derives a deterministic, reusable version 2 Taproot
+Asset boarding address for `asset_ref` (an asset ID or group key) whose
+tapscript tree commits to the cooperative Ark boarding script and the owner's
+unilateral CSV exit path. The first call creates the address, and later calls
+return the same one. `list-asset-boarding-addresses` lists the wallet's
+boarding addresses.
 
-```bash
-wavecli dev daemon NewAssetFundingAddress
-wavecli dev daemon ListOwnedAssets
-```
-
-### `dev daemon NewAssetAddress` / `ListAssetAddresses` / `ListAssetReceives` / `SyncAssetReceives`
-
-Receive a Taproot Asset at an address. `NewAssetAddress` returns the wallet's
-address for the asset named in `asset_ref`. The first call creates the
-address, and later calls return the same one. The address names no amount, so
-a sender pays it any number of times and chooses each amount.
-`ListAssetAddresses` lists the wallet's addresses.
-
-The daemon needs a proof courier for this, set with `--assets.courier.addr`.
-A sender uploads the proofs of a transfer to the courier and announces the
-transfer in the courier's mailbox. The daemon reads that mailbox while it
-runs, fetches the proofs and verifies them back to the issuance.
-`SyncAssetReceives` reads the mailboxes once on demand.
-
-`ListAssetReceives` lists what each anchor output paid: `detected` once the
-sender announced the transfer, `confirmed` once the wallet holds its assets,
-with one entry per asset ID and its amount, and `failed` when the wallet took
-nothing from it. A confirmed entry also carries the asset's name and decimal
-display and the time of the block that confirms the output.
-
-The daemon follows a confirmed transfer through chain reorganizations until
-its confirmation is final. When the confirming block leaves the chain, the
-receive lists as `detected` and its units leave the wallet. When the anchor
-transaction confirms again, the daemon writes the new block into the proof
-and the units return. It rewrites only the block of the received output's own
-transaction: if a reorganization also removes the block of an earlier
-transfer in the proof file, the receive stays `detected` with nothing owned.
+When an external wallet sends units to a boarding address, it uploads the
+transfer proofs to the courier and announces the transfer in the courier's
+mailbox. The daemon polls those mailboxes while running, fetches and verifies
+the proofs back to issuance, pre-signs the `SIGHASH_NONE` boarding intent once
+confirmed, and records each confirmed receive as a deposit. `sync-asset-deposits`
+reads the mailboxes once on demand and returns the updated deposit list;
+`list-asset-deposits` lists all recorded deposits and their status
+(`confirmed`, `boarded`, `claiming`, `claimed`).
 
 ```bash
-wavecli dev daemon NewAssetAddress --asset_ref <asset id or group key>
-wavecli dev daemon ListAssetAddresses
-wavecli dev daemon SyncAssetReceives
-wavecli dev daemon ListAssetReceives
-```
-
-### `dev daemon EstimateAssetSend` / `SendAsset` / `ListAssetSends`
-
-Pay a version 2 Taproot Asset address from the daemon's asset wallet. The units
-can come from every issuance of the asset. The daemon wallet pays the miner fee
-of the anchor transaction and the satoshis that the recipient's anchor output
-holds.
-
-`EstimateAssetSend` reports both before anything is sent. When the daemon
-wallet holds too little, it reports the shortfall instead, with a daemon wallet
-address to fund. `SendAsset` pays the address once per `request_id`: a retry
-with the same ID returns the first send, and another address or amount under
-it fails. An address of the daemon's own asset wallet is refused.
-Once the anchor transaction confirms, the daemon hands the proofs to the proof
-courier the address names. `ListAssetSends` lists the sends with the units sent
-and the height of the confirming block.
-
-```bash
-wavecli dev daemon EstimateAssetSend --address <address> --amount 25
-wavecli dev daemon SendAsset --request_id pay-1 --address <address> --amount 25
-wavecli dev daemon ListAssetSends
-```
-
-### `dev daemon deposit-asset` / `dev daemon list-asset-deposits`
-
-Fund a boarding output holding a Taproot Asset from the asset wallet, and list
-those deposits. Requires `--assets.enabled`. The daemon signs its
-asset inputs with keys from its seed. The units may come from one or more
-issuances of the asset group, and any surplus returns to the asset wallet as
-change. The daemon's own wallet pays and signs for the network fee, bounded by
-`--max-fee-sat`, and the Bitcoin value of
-the deposit output (`value_sat`) beyond what the spent asset outputs carry. The
-daemon sizes the deposit value from the operator's terms: the asset carrier
-floor plus one minimum BTC VTXO plus twice the quoted round fee. When the
-deposit boards, the value pays the round fee and
-the asset VTXO's satoshis, and the rest becomes a BTC VTXO. Retrying with the
-same `--request-id` resumes the deposit instead of funding it again. A
-deposit is `published` once the daemon broadcasts it and `confirmed` once it has the
-confirmations the operator requires of a boarding input.
-
-```bash
-wavecli dev daemon deposit-asset --request-id alice-1 \
-    --asset-ref <asset id or group key> --asset-amount 500 \
-    --max-fee-sat 5000
+wavecli dev daemon new-asset-boarding-address --asset_ref <asset id or group key>
+wavecli dev daemon list-asset-boarding-addresses
+wavecli dev daemon sync-asset-deposits
 wavecli dev daemon list-asset-deposits
 ```
 
 ### `dev daemon board-asset-deposit`
 
-Join the next round with a confirmed asset deposit. The round creates an asset
-VTXO holding the deposited units and the operator's asset carrier floor, and a
-BTC VTXO with the rest of the deposit's value after the round fee. Once the
-round checkpoints, `list-asset-deposits` shows its `round_id`. A deposit that a
-round already spends is refused; a failed round frees it to board again.
+Join the next round with a confirmed direct asset deposit. The round creates an
+asset VTXO holding the deposited units and the operator's asset carrier floor
+(plus a BTC VTXO if the boarding output carried excess satoshis above the
+carrier floor, minimum BTC VTXO floor, and round fee). Once the round
+checkpoints, `list-asset-deposits` shows its `round_id`. A deposit that a round
+already spends is refused; a failed round frees it to board again.
 
 ```bash
-wavecli dev daemon board-asset-deposit --request-id alice-1
+wavecli dev daemon board-asset-deposit --request-id <request-id>
 ```
 
 ### `dev daemon claim-asset-deposit`
 
-Take back a confirmed asset deposit that no round holds. The claim spends the
-deposit through the owner's exit path, so it is accepted only once the
-boarding exit delay has passed since the deposit confirmed, and it moves the
-units and the deposit's full Bitcoin value to new keys of the asset wallet.
-The claim pays no fee itself; the daemon wallet pays it through a CPFP child
-and bumps it until it confirms. `list-asset-deposits` shows the `claim_txid`,
-and `claimed` once the claim is six blocks deep. A deposit that is claimed, or
-being claimed, can no longer board, and a deposit that a round holds cannot be
-claimed. Retrying returns the same claim.
+Take back a confirmed asset deposit that no round holds by sweeping it directly
+to an external Taproot Assets V2 address (`--destination-address`). The claim
+spends the deposit through the owner's exit path once the boarding exit delay
+has passed, delivers proofs to the destination address's courier, and pays the
+miner fee via CPFP from the daemon's Bitcoin wallet. `list-asset-deposits` shows
+the `claim_txid`, and `claimed` once the claim is six blocks deep. A deposit
+that is claimed, or being claimed, can no longer board, and a deposit that a
+round holds cannot be claimed. Retrying returns the same claim.
 
 ```bash
-wavecli dev daemon claim-asset-deposit --request-id alice-1
+wavecli dev daemon claim-asset-deposit --request-id <request-id> \
+    --destination-address <tap-v2-address>
 ```
+
+Unilateral asset VTXO exits follow the same model: pass an external Taproot
+Assets V2 address via `dev daemon Unroll --outpoint <txid:vout>
+--asset_destination_address <tap-v2-address>` (or via `wavewalletrpc.Exit`
+with `sweep_address` set alongside `force_unroll_ack`). For autonomous exits
+(critical expiry, fraud watcher, vHTLC recovery), configure reusable
+`amount=0` fallback destinations with repeatable `--assets.defaultexitaddress`.
+For standard VTXO exits without a configured default, the daemon still unrolls
+the branch onto L1 and holds the claim in a waiting state until you supply a
+destination address via `Unroll` or `wavewalletrpc.Exit`. Asset vHTLC recovery
+requires a destination to be configured before arming, because a vHTLC claim
+races the counterparty's refund locktime.
 
 ### `ark board` / `dev daemon Board`
 

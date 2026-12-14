@@ -95,11 +95,11 @@ func walletCall(_ js.Value, args []js.Value) any {
 	case "status":
 		return promise(jsonNoArg(mobile.Status))
 
-	case "newAssetFundingAddress":
-		return promise(jsonNoArg(mobile.NewAssetFundingAddress))
+	case "listAssetBoardingAddresses":
+		return promise(jsonNoArg(mobile.ListAssetBoardingAddresses))
 
-	case "listOwnedAssets":
-		return promise(jsonNoArg(mobile.ListOwnedAssets))
+	case "syncAssetDeposits":
+		return promise(jsonNoArg(mobile.SyncAssetDeposits))
 
 	case "listAssetDeposits":
 		return promise(jsonNoArg(mobile.ListAssetDeposits))
@@ -117,11 +117,14 @@ func walletCall(_ js.Value, args []js.Value) any {
 	case "deposit":
 		return promise(jsonVerb(req, mobile.Deposit))
 
-	case "depositAsset":
-		return promise(jsonVerb(req, mobile.DepositAsset))
+	case "newAssetBoardingAddress":
+		return promise(jsonVerb(req, mobile.NewAssetBoardingAddress))
 
 	case "boardAssetDeposit":
 		return promise(jsonVerb(req, mobile.BoardAssetDeposit))
+
+	case "claimAssetDeposit":
+		return promise(jsonVerb(req, mobile.ClaimAssetDeposit))
 
 	case "receive":
 		return promise(jsonVerb(req, mobile.Receive))

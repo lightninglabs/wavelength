@@ -16,7 +16,7 @@ func (s *Server) assetReceiveConfig(*db.AssetEngineStore, *assetKeyRing) (
 }
 
 // assetSendConfig returns nil: a browser opens no gRPC connection to a proof
-// courier, so the asset engine pays no address there.
+// courier, so the asset engine delivers no exit proofs there.
 func (s *Server) assetSendConfig() (*embedded.SendConfig, error) {
 	return nil, nil
 }

@@ -112,7 +112,30 @@ func (r *RPCServer) stampExitSweepAddress(ctx context.Context,
 		return status.Errorf(codes.Unavailable, "read exit payout: %v",
 			err)
 	}
-	if desc == nil || desc.ManualExitOptions == nil ||
+	if desc == nil {
+		return nil
+	}
+	if desc.TaprootAssetRef != "" {
+		if r.server.assetJournal != nil {
+			raw, err := r.server.assetJournal.Load(
+				ctx, vtxoClaimDestPrefix+outpoint.String(),
+			)
+			if err == nil && len(raw) != 0 {
+				resp.SweepAddress = string(raw)
+
+				return nil
+			}
+		}
+		if fallback, err := r.server.resolveDefaultAssetExitAddress(
+			ctx, desc.TaprootAssetRef,
+		); err == nil && fallback != "" {
+
+			resp.SweepAddress = fallback
+		}
+
+		return nil
+	}
+	if desc.ManualExitOptions == nil ||
 		len(desc.ManualExitOptions.SweepScript) == 0 {
 		return nil
 	}

@@ -67,6 +67,12 @@ type ClaimRequest struct {
 	// AssetRef is the asset the output holds.
 	AssetRef tapsdk.AssetRef
 
+	// DestinationAddress is an optional external Taproot Assets V2 address
+	// that receives the claimed asset directly with automatic courier proof
+	// delivery. When empty, the asset is claimed to keys derived from the
+	// local asset backend wallet.
+	DestinationAddress string
+
 	// Inputs are the asset pieces the output holds, one per issuance.
 	// Only a grouped asset holds more than one.
 	Inputs []ClaimInput
@@ -83,8 +89,13 @@ type ClaimInput struct {
 	ProofFile []byte
 
 	// OPTrueWitness authorizes the spend of the piece under its OP_TRUE
-	// script key.
+	// script key. Ignored when UseBackendSigner is true.
 	OPTrueWitness [][]byte
+
+	// UseBackendSigner asks the asset backend to sign the piece's script
+	// key directly (used for direct V2 boarding deposits whose asset leaves
+	// sit under wallet-derived V2 script keys rather than OP_TRUE).
+	UseBackendSigner bool
 }
 
 // amount returns the units of every piece of the claimed output.
@@ -149,10 +160,10 @@ type claimDriver interface {
 	ReconcileOnboarding(context.Context, []byte) error
 }
 
-// Claimer builds, signs, and records asset claims.
+// Claimer builds, signs, and records asset claims to external Taproot Assets
+// V2 destination addresses.
 type Claimer struct {
 	driver claimDriver
-	keys   onboardingKeyClient
 	store  Store
 	signer ClaimSigner
 
@@ -160,14 +171,13 @@ type Claimer struct {
 	mu sync.Mutex
 }
 
-// claimState is the journal of one claim. The wallet keys are pinned before
-// the commit, so every retry seals the same transaction.
+// claimState is the journal of one claim. The destination address is pinned
+// before the commit, so every retry seals the same transaction.
 type claimState struct {
-	Version           uint16             `json:"version"`
-	RequestDigest     tapsdk.Hash        `json:"request_digest"`
-	Attempt           string             `json:"attempt,omitempty"`
-	ScriptKey         tapsdk.ScriptKey   `json:"script_key"`
-	AnchorInternalKey tapsdk.InternalKey `json:"anchor_internal_key"`
+	Version            uint16      `json:"version"`
+	RequestDigest      tapsdk.Hash `json:"request_digest"`
+	Attempt            string      `json:"attempt,omitempty"`
+	DestinationAddress string      `json:"destination_address"`
 
 	TransferPackage []byte `json:"transfer_package,omitempty"`
 	FinalAnchorPSBT []byte `json:"final_anchor_psbt,omitempty"`
@@ -191,10 +201,25 @@ func NewClaimer(cfg ClaimerConfig) (*Claimer, error) {
 		driver: &sdkDriver{
 			wallet: cfg.Wallet,
 		},
-		keys:   cfg.Wallet.Client(),
 		store:  cfg.Store,
 		signer: cfg.Signer,
 	}, nil
+}
+
+// HasJournal reports whether requestID already has a persisted claim journal
+// entry. Once a claim is journaled its destination address is pinned.
+func (c *Claimer) HasJournal(ctx context.Context, requestID string) (bool,
+	error) {
+
+	_, err := c.store.Load(ctx, claimStorePrefix+requestID)
+	if errors.Is(err, ErrStoreNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // Prepare commits and signs one claim, or returns the journaled claim, without
@@ -319,43 +344,48 @@ func (c *Claimer) commit(ctx context.Context, request *ClaimRequest,
 
 	inputs := make([]customanchor.AssetInput, len(request.Inputs))
 	for idx, claimInput := range request.Inputs {
+		witnessPlan := customanchor.AssetWitnessPlan{
+			Mode: customanchor.AssetWitnessCallerProvided,
+			Stack: cloneByteSlices(
+				claimInput.OPTrueWitness,
+			),
+		}
+		if claimInput.UseBackendSigner {
+			witnessPlan = customanchor.AssetWitnessPlan{
+				Mode: customanchor.AssetWitnessBackendSigner,
+			}
+		}
 		inputs[idx] = customanchor.AssetInput{
 			ID:        fmt.Sprintf("%s-%d", claimInputID, idx),
 			AssetRef:  request.AssetRef,
 			Amount:    claimInput.Amount,
 			ProofFile: bytes.Clone(claimInput.ProofFile),
-			Witness: customanchor.AssetWitnessPlan{
-				Mode: customanchor.AssetWitnessCallerProvided,
-				Stack: cloneByteSlices(
-					claimInput.OPTrueWitness,
-				),
-			},
+			Witness:   witnessPlan,
 		}
 	}
 
-	// The claimed asset goes to keys the asset wallet derived, so the
-	// wallet holds it as its own once the claim confirms. tap-sdk splits
-	// the output into one asset per issuance, each under a script key
-	// unique to its issuance.
+	// Build the claimed asset output: either directly to an external
+	// Taproot Assets V2 address (with automatic courier delivery) or to
+	// locally derived keys of the asset backend.
+	assetOut := customanchor.AssetOutput{
+		ID:                claimOutputID,
+		AssetRef:          request.AssetRef,
+		Amount:            amount,
+		AnchorOutputIndex: 0,
+		AnchorValueSat:    uint64(request.Output.Value),
+		Script: customanchor.AssetScriptPlan{
+			Mode: customanchor.AssetScriptV2Address,
+			V2Address: &customanchor.AssetV2AddressScriptPlan{
+				Address: state.DestinationAddress,
+			},
+		},
+	}
+
 	requestDTO := &customanchor.Request{
 		Inputs: inputs,
-		Outputs: []customanchor.AssetOutput{{
-			ID:                claimOutputID,
-			AssetRef:          request.AssetRef,
-			Amount:            amount,
-			AnchorOutputIndex: 0,
-			AnchorValueSat:    uint64(request.Output.Value),
-			Script: customanchor.AssetScriptPlan{
-				Mode: scriptExternal,
-				External: &customanchor.
-					AssetExternalScriptPlan{
-					ScriptKey: state.ScriptKey,
-				},
-			},
-			Anchor: customanchor.OutputPlan{
-				InternalKey: state.AnchorInternalKey,
-			},
-		}},
+		Outputs: []customanchor.AssetOutput{
+			assetOut,
+		},
 		AnchorPSBT: anchorPSBT,
 		Funding:    callerFundedExact(),
 		PassiveAssets: customanchor.PassiveAssets{
@@ -602,25 +632,10 @@ func (c *Claimer) loadState(ctx context.Context, request *ClaimRequest) (
 		return nil, err
 	}
 
-	scriptKey, err := c.keys.DeriveScriptKey(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("derive claim script key: %w", err)
-	}
-	internalKey, err := c.keys.DeriveInternalKey(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("derive claim anchor internal key: %w",
-			err)
-	}
-	if scriptKey == nil || internalKey == nil {
-		return nil, fmt.Errorf("asset backend returned an empty " +
-			"claim key")
-	}
-
 	state := &claimState{
-		Version:           claimStateVersion,
-		RequestDigest:     digest,
-		ScriptKey:         *scriptKey,
-		AnchorInternalKey: *internalKey,
+		Version:            claimStateVersion,
+		RequestDigest:      digest,
+		DestinationAddress: request.DestinationAddress,
 	}
 	if err := c.storeState(ctx, request.RequestID, state); err != nil {
 		return nil, err
@@ -679,6 +694,9 @@ func validateClaimRequest(request *ClaimRequest) error {
 	case request.AssetRef == "":
 		return fmt.Errorf("claimed asset ref is required")
 
+	case request.DestinationAddress == "":
+		return fmt.Errorf("claim destination address is required")
+
 	case len(request.Inputs) == 0:
 		return fmt.Errorf("claimed asset inputs are required")
 	}
@@ -692,7 +710,8 @@ func validateClaimRequest(request *ClaimRequest) error {
 			return fmt.Errorf("claimed asset input %d has no "+
 				"proof file", idx)
 
-		case len(claimInput.OPTrueWitness) == 0:
+		case !claimInput.UseBackendSigner &&
+			len(claimInput.OPTrueWitness) == 0:
 			return fmt.Errorf("claimed asset input %d has "+
 				"no witness", idx)
 		}
@@ -749,9 +768,15 @@ func claimRequestDigest(request *ClaimRequest) tapsdk.Hash {
 	}
 	writeBytes(request.OwnerKey.PubKey.SerializeCompressed())
 	writeBytes([]byte(request.AssetRef))
+	if request.DestinationAddress != "" {
+		writeBytes([]byte("dest:" + request.DestinationAddress))
+	}
 	writeUint(uint64(len(request.Inputs)))
 	for _, claimInput := range request.Inputs {
 		writeUint(claimInput.Amount)
+		if claimInput.UseBackendSigner {
+			writeBytes([]byte("backend-signer"))
+		}
 		writeUint(uint64(len(claimInput.OPTrueWitness)))
 		for _, item := range claimInput.OPTrueWitness {
 			writeBytes(item)

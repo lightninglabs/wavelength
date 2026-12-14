@@ -51,15 +51,17 @@ type assetDepositClaimStore interface {
 	MarkAssetDepositClaimed(context.Context, string) error
 }
 
-// assetClaimer claims a composed output back into the asset wallet of the
-// asset backend. Prepare signs the claim without recording it in the
-// backend, and Claim records it.
+// assetClaimer claims a composed output to an external Taproot Assets V2
+// address. Prepare signs the claim without recording it in the backend, Claim
+// records it, and HasJournal reports whether a claim journal already exists.
 type assetClaimer interface {
 	Prepare(context.Context,
 		*tapassets.ClaimRequest) (*tapassets.ClaimResult, error)
 
 	Claim(context.Context,
 		*tapassets.ClaimRequest) (*tapassets.ClaimResult, error)
+
+	HasJournal(context.Context, string) (bool, error)
 }
 
 // claimReserver reserves a deposit for a claim with the round actor, which
@@ -76,14 +78,21 @@ type claimBroadcaster func(context.Context, *wire.MsgTx, uint32) error
 type blockHashReader func(context.Context, uint32) (chainhash.Hash, error)
 
 // Claim spends a confirmed deposit that no round holds through its owner's
-// exit leaf, once the exit delay has passed, and returns the asset to the
-// asset wallet. A retry resumes the journaled claim.
-func (d *assetDepositService) Claim(ctx context.Context, requestID string) (
-	*db.AssetDeposit, error) {
+// exit leaf, once the exit delay has passed, directly to destinationAddress
+// (an external Taproot Assets V2 address with automatic courier delivery).
+// A retry resumes the journaled claim.
+func (d *assetDepositService) Claim(ctx context.Context, requestID,
+	destinationAddress string) (*db.AssetDeposit, error) {
 
 	if requestID == "" {
 		return nil, status.Error(
 			codes.InvalidArgument, "request_id is required",
+		)
+	}
+	if destinationAddress == "" {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"destination_address is required",
 		)
 	}
 	if d.claims == nil || d.claimer == nil || d.broadcastClaim == nil ||
@@ -93,6 +102,9 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID string) (
 			"asset deposit claims are not available",
 		)
 	}
+
+	d.claimMu.Lock()
+	defer d.claimMu.Unlock()
 
 	deposit, err := d.store.GetAssetDeposit(ctx, requestID)
 	if errors.Is(err, db.ErrAssetDepositNotFound) {
@@ -108,6 +120,17 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID string) (
 		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
 			"deposit %s is %s, not confirmed", requestID,
 			deposit.Status)
+	}
+	ownAddrs, err := loadBoardingAddrStrings(ctx, d.journal)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "load boarding "+
+			"addresses: %v", err)
+	}
+	if err := validateExternalV2Destination(
+		ctx, d.backend, destinationAddress, deposit.Request.AssetRef,
+		deposit.Request.AssetAmount, ownAddrs...,
+	); err != nil {
+		return nil, err
 	}
 
 	claim, err := d.ClaimOf(ctx, requestID)
@@ -136,16 +159,27 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID string) (
 		return nil, err
 	}
 
+	// Pin the destination address only after eligibility checks pass and
+	// right before recording/resuming the claim, so an early or refused
+	// attempt never locks the deposit to an unintended address.
+	if err := d.pinDepositClaimDestination(
+		ctx, requestID, destinationAddress, claim != nil,
+	); err != nil {
+		return nil, err
+	}
+
 	// The claim is recorded before the asset backend learns of it, so
 	// the watcher resumes every claim the backend may hold after a
 	// restart.
 	if claim == nil {
-		if err := d.recordClaim(ctx, deposit); err != nil {
+		if err := d.recordClaim(
+			ctx, deposit, destinationAddress,
+		); err != nil {
 			return nil, err
 		}
 	}
 
-	result, err := d.resumeClaim(ctx, deposit)
+	result, err := d.resumeClaim(ctx, deposit, destinationAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -153,33 +187,111 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID string) (
 	return deposit, d.trackClaim(ctx, deposit, result.Tx)
 }
 
-// withCurrentProof returns the deposit with the proof and confirmation height
-// the asset backend holds now. A reorganization deeper than the boarding
-// depth moves the deposit to another block after its row is written, and
-// both the exit delay and the claim's proof count from the block on the best
-// chain.
+func (d *assetDepositService) pinDepositClaimDestination(ctx context.Context,
+	requestID, destAddr string, alreadyRecorded bool) error {
+
+	if d.journal == nil {
+		return nil
+	}
+	key := depositClaimDestPrefix + requestID
+	if alreadyRecorded {
+		existing, err := d.journal.Load(ctx, key)
+		if err == nil && len(existing) != 0 {
+			if string(existing) == destAddr {
+				return nil
+			}
+
+			return status.Errorf(codes.AlreadyExists, "asset "+
+				"deposit %s claim already recorded for "+
+				"another destination", requestID)
+		}
+		if err != nil && !errors.Is(err, tapassets.ErrStoreNotFound) {
+			return status.Errorf(codes.Internal, "load deposit "+
+				"claim destination: %v", err)
+		}
+	}
+	if err := d.journal.Store(ctx, key, []byte(destAddr)); err != nil {
+		return status.Errorf(codes.Internal, "store deposit claim "+
+			"destination: %v", err)
+	}
+
+	return nil
+}
+
+func (d *assetDepositService) loadDepositClaimDestination(ctx context.Context,
+	requestID string) (string, error) {
+
+	if d.journal == nil {
+		return "", nil
+	}
+	raw, err := d.journal.Load(ctx, depositClaimDestPrefix+requestID)
+	if errors.Is(err, tapassets.ErrStoreNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	return string(raw), nil
+}
+
+// withCurrentProof refreshes the confirmed proof files and confirmation height
+// for a direct V2 boarding deposit from the asset backend's current UTXO
+// inventory and address receive events. If the UTXO was already spent by an
+// in-flight claim broadcast, it returns the stored confirmed deposit so the
+// journaled claim can be retracked.
 func (d *assetDepositService) withCurrentProof(ctx context.Context,
 	deposit *db.AssetDeposit) (*db.AssetDeposit, error) {
 
-	requestID := deposit.Request.RequestID
-	proofs, height, err := tapassets.ExportOnboardedProofs(
-		ctx, d.backend, deposit.Output.Outpoint,
-	)
-	switch {
-	case errors.Is(err, tapassets.ErrOnboardedProofPending):
-		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
-			"deposit %s is not confirmed on the best chain",
-			requestID)
-
-	case err != nil:
-		return nil, status.Errorf(codes.Unavailable, "read asset "+
-			"deposit %s proof: %v", requestID, err)
+	utxos, err := d.backend.ListUtxos(ctx, &tapsdk.ListUtxosRequest{
+		ScriptKeyType: &tapsdk.ScriptKeyTypeQuery{AllTypes: true},
+	})
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "list asset "+
+			"UTXOs: %v", err)
+	}
+	utxo := findManagedUtxo(utxos, deposit.Output.Outpoint)
+	if utxo == nil {
+		return deposit, nil
 	}
 
+	sdkOp := tapsdk.Outpoint{
+		Txid:  deposit.Output.Outpoint.Hash,
+		Index: deposit.Output.Outpoint.Index,
+	}
+	proofs := make([]exportedLeafProof, 0, len(utxo.Assets))
+	for _, held := range utxo.Assets {
+		if held == nil {
+			continue
+		}
+		exported, err := d.backend.ExportProof(
+			ctx, tapsdk.AssetRefFromAssetID(
+				held.Genesis.IssuanceID,
+			),
+			held.ScriptKey.PubKey,
+			&sdkOp,
+		)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "export "+
+				"direct deposit %s proof: %v",
+				deposit.Request.RequestID, err)
+		}
+		if exported == nil || len(exported.RawProofFile) == 0 {
+			return nil, status.Errorf(codes.Internal, "direct "+
+				"deposit %s exported an empty proof",
+				deposit.Request.RequestID)
+		}
+		proofs = append(proofs, exportedLeafProof{
+			IssuanceID: held.Genesis.IssuanceID,
+			ScriptKey:  held.ScriptKey.PubKey,
+			Amount:     held.Amount,
+			ProofFile:  exported.RawProofFile,
+		})
+	}
 	leaves, err := attachConfirmedLeafProofs(deposit, proofs)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "match asset "+
-			"deposit %s proofs: %v", requestID, err)
+		return nil, status.Errorf(codes.Internal, "match direct "+
+			"deposit %s proofs: %v", deposit.Request.RequestID, err)
 	}
 
 	current := *deposit
@@ -187,7 +299,34 @@ func (d *assetDepositService) withCurrentProof(ctx context.Context,
 	output.Leaves = leaves
 	current.Output = &output
 	current.ProofFile = leaves[0].ProofFile
-	current.ConfirmedHeight = height
+
+	// Refresh ConfirmedHeight from the backend's current receive events so
+	// a reorganization that moved the deposit to another block updates the
+	// exit-delay maturity check.
+	if events, err := d.backend.AddrReceives(
+		ctx, &tapsdk.AddressReceivesQuery{
+			Direction: tapsdk.SortAscending,
+		},
+	); err == nil {
+
+		var latestHeight uint32
+		completed := tapsdk.AddressEventStatusCompleted
+		for _, ev := range events {
+			if ev == nil || ev.Status != completed {
+				continue
+			}
+			evOp, err := parseOutpointString(ev.Outpoint)
+			if err != nil || evOp != deposit.Output.Outpoint {
+				continue
+			}
+			if ev.ConfirmationHeight > latestHeight {
+				latestHeight = ev.ConfirmationHeight
+			}
+		}
+		if latestHeight > 0 {
+			current.ConfirmedHeight = latestHeight
+		}
+	}
 
 	return &current, nil
 }
@@ -218,10 +357,10 @@ func (d *assetDepositService) checkClaimable(ctx context.Context,
 // recordClaim signs a deposit's claim, reserves the deposit against round
 // boarding, and records the claim.
 func (d *assetDepositService) recordClaim(ctx context.Context,
-	deposit *db.AssetDeposit) error {
+	deposit *db.AssetDeposit, destinationAddress string) error {
 
 	requestID := deposit.Request.RequestID
-	request, err := depositClaimRequest(deposit)
+	request, err := depositClaimRequest(deposit, destinationAddress)
 	if err != nil {
 		return status.Errorf(codes.Internal, "build asset deposit "+
 			"claim: %v", err)
@@ -271,9 +410,10 @@ func (d *assetDepositService) ClaimOf(ctx context.Context, requestID string) (
 // resumeClaim signs and records the deposit's claim in the asset backend, or
 // returns the journaled claim.
 func (d *assetDepositService) resumeClaim(ctx context.Context,
-	deposit *db.AssetDeposit) (*tapassets.ClaimResult, error) {
+	deposit *db.AssetDeposit, destinationAddress string) (
+	*tapassets.ClaimResult, error) {
 
-	request, err := depositClaimRequest(deposit)
+	request, err := depositClaimRequest(deposit, destinationAddress)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "build asset "+
 			"deposit claim: %v", err)
@@ -411,7 +551,11 @@ func (d *assetDepositService) retrackClaim(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	result, err := d.resumeClaim(ctx, deposit)
+	destAddr, err := d.loadDepositClaimDestination(ctx, claim.RequestID)
+	if err != nil {
+		return err
+	}
+	result, err := d.resumeClaim(ctx, deposit, destAddr)
 	if err != nil {
 		return err
 	}
@@ -475,9 +619,11 @@ func (d *assetDepositService) claimFinal(ctx context.Context,
 
 // depositClaimRequest spends a deposit output through its owner's exit leaf.
 // The asset commitment is the exit leaf's top-level sibling, so the spend
-// binds to the composed output.
-func depositClaimRequest(deposit *db.AssetDeposit) (*tapassets.ClaimRequest,
-	error) {
+// binds to the composed output. Direct V2 boarding deposits sit under the
+// embedded wallet's UniquePedersen script keys and use the backend signer;
+// legacy OP_TRUE deposits supply their OP_TRUE witness stack.
+func depositClaimRequest(deposit *db.AssetDeposit,
+	destinationAddress string) (*tapassets.ClaimRequest, error) {
 
 	output := deposit.Output
 	exitSpend, err := arkscript.ComposedBoardingExitSpend(
@@ -496,9 +642,9 @@ func depositClaimRequest(deposit *db.AssetDeposit) (*tapassets.ClaimRequest,
 	inputs := make([]tapassets.ClaimInput, len(leaves))
 	for idx, leaf := range leaves {
 		inputs[idx] = tapassets.ClaimInput{
-			Amount:        leaf.Amount,
-			ProofFile:     leaf.ProofFile,
-			OPTrueWitness: leaf.OPTrueWitness,
+			Amount:           leaf.Amount,
+			ProofFile:        leaf.ProofFile,
+			UseBackendSigner: true,
 		}
 	}
 
@@ -508,10 +654,11 @@ func depositClaimRequest(deposit *db.AssetDeposit) (*tapassets.ClaimRequest,
 		Output: wire.NewTxOut(
 			output.ValueSat, output.PkScript,
 		),
-		ExitSpend: exitSpend,
-		OwnerKey:  output.OwnerKey,
-		AssetRef:  tapsdk.AssetRef(deposit.Request.AssetRef),
-		Inputs:    inputs,
+		ExitSpend:          exitSpend,
+		OwnerKey:           output.OwnerKey,
+		AssetRef:           tapsdk.AssetRef(deposit.Request.AssetRef),
+		DestinationAddress: destinationAddress,
+		Inputs:             inputs,
 	}, nil
 }
 

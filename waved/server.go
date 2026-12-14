@@ -59,6 +59,7 @@ import (
 	"github.com/lightninglabs/wavelength/rpc/roundpb"
 	"github.com/lightninglabs/wavelength/rpcauth"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/timeout"
 	"github.com/lightninglabs/wavelength/txconfirm"
 	"github.com/lightninglabs/wavelength/unroll"
@@ -231,20 +232,20 @@ type Server struct {
 	// embeddedAssets is the asset engine, nil when assets are disabled.
 	embeddedAssets *embedded.Client
 
-	// assetAddresses is set when the asset engine creates Taproot Asset
-	// addresses and receives at them.
+	// assetAddresses is set when the asset engine creates direct Taproot
+	// Asset boarding addresses and watches their proof courier mailboxes.
 	assetAddresses bool
 
-	// assetSender pays Taproot Asset addresses from the asset engine,
-	// with the daemon wallet paying for the anchor transactions. It is nil
-	// unless the engine has a send configuration.
-	assetSender assetSender
+	// assetJournal persists asset claim journals, direct boarding address
+	// metadata, and external unilateral claim destination addresses.
+	assetJournal tapassets.Store
 
-	// assetClaimer claims asset deposits and asset VTXOs back to the
-	// asset wallet of the asset backend, nil when assets are disabled.
+	// assetClaimer claims asset deposits and asset VTXOs to external
+	// Taproot Asset V2 addresses, nil when assets are disabled.
 	assetClaimer assetClaimer
 
-	// assetDeposits funds asset deposits, nil when assets are disabled.
+	// assetDeposits tracks direct asset deposits, nil when assets are
+	// disabled.
 	assetDeposits *assetDepositService
 
 	// assetClaimSubscriber receives txconfirm notifications for asset
@@ -5840,23 +5841,6 @@ func (w *lndUnrollWallet) FinalizePsbt(ctx context.Context,
 	return finalTx, nil
 }
 
-// SignInputs signs and finalizes the inputs whose derivation info lnd can
-// derive, and leaves every other input as it is.
-func (w *lndUnrollWallet) SignInputs(ctx context.Context,
-	packet *psbt.Packet) error {
-
-	signed, err := w.boardingBackend.WalletKit().SignPsbt(ctx, packet)
-	if err != nil {
-		return fmt.Errorf("LND SignPsbt: %w", err)
-	}
-	if err := finalizeSignedInputs(signed); err != nil {
-		return err
-	}
-	*packet = *signed
-
-	return nil
-}
-
 // FundPsbt funds and finalizes a fanout transaction through LND WalletKit.
 func (w *lndUnrollWallet) FundPsbt(ctx context.Context, packetBytes []byte,
 	feeRateSatPerVByte int64, lockID wallet.LockID,
@@ -6054,18 +6038,6 @@ func (w *lwUnrollWallet) FinalizePsbt(_ context.Context, packetBytes []byte) (
 	return finalTx, nil
 }
 
-// SignInputs signs and finalizes the inputs whose derivation info btcwallet
-// can derive, and leaves every other input as it is.
-func (w *lwUnrollWallet) SignInputs(_ context.Context,
-	packet *psbt.Packet) error {
-
-	if _, err := w.Wallet.BtcWallet.SignPsbt(packet); err != nil {
-		return fmt.Errorf("btcwallet SignPsbt: %w", err)
-	}
-
-	return finalizeSignedInputs(packet)
-}
-
 // FundPsbt funds and finalizes a fanout transaction through btcwallet.
 func (w *lwUnrollWallet) FundPsbt(ctx context.Context, packetBytes []byte,
 	feeRateSatPerVByte int64, lockID wallet.LockID,
@@ -6220,18 +6192,6 @@ func (w *btcwUnrollWallet) FinalizePsbt(_ context.Context, packetBytes []byte) (
 	return finalTx, nil
 }
 
-// SignInputs signs and finalizes the inputs whose derivation info btcwallet
-// can derive, and leaves every other input as it is.
-func (w *btcwUnrollWallet) SignInputs(_ context.Context,
-	packet *psbt.Packet) error {
-
-	if _, err := w.Wallet.BtcWallet.SignPsbt(packet); err != nil {
-		return fmt.Errorf("btcwallet SignPsbt: %w", err)
-	}
-
-	return finalizeSignedInputs(packet)
-}
-
 // FundPsbt funds and finalizes a fanout transaction through btcwallet.
 func (w *btcwUnrollWallet) FundPsbt(ctx context.Context, packetBytes []byte,
 	feeRateSatPerVByte int64, lockID wallet.LockID,
@@ -6299,29 +6259,6 @@ func (w *btcwUnrollWallet) ReleaseOutput(_ context.Context, id wallet.LockID,
 	op wire.OutPoint) error {
 
 	return w.Wallet.BtcWallet.ReleaseOutput(wtxmgr.LockID(id), op)
-}
-
-// finalizeSignedInputs finalizes every input a wallet signed and that is not
-// final yet.
-func finalizeSignedInputs(packet *psbt.Packet) error {
-	for idx := range packet.Inputs {
-		input := &packet.Inputs[idx]
-		if len(input.FinalScriptWitness) != 0 ||
-			(len(input.TaprootKeySpendSig) == 0 &&
-				len(input.PartialSigs) == 0) {
-
-			continue
-		}
-		ok, err := psbt.MaybeFinalize(packet, idx)
-		if err != nil {
-			return fmt.Errorf("finalize input %d: %w", idx, err)
-		}
-		if !ok {
-			return fmt.Errorf("input %d is not finalizable", idx)
-		}
-	}
-
-	return nil
 }
 
 // leaseFundedInputs leases every input of a funded template, or none of them:

@@ -137,16 +137,16 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/db.<Symb
   still exist. A nil cursor starts at the newest session; direction zero and
   status `-1` disable their respective filters; a non-positive limit is an
   error.
-- `AssetDepositStore` / `AssetDeposit` — asset deposits funded from the
-  asset wallet:
-  the stored request (replayed verbatim on retry), the published output and
-  boarding claim, and the confirmed proof. Reusing a request ID for a
-  different request fails with `ErrAssetDepositMismatch`; repeating a
-  lifecycle update is a no-op. `AssetDeposit.RoundBoarding` turns a confirmed
-  deposit into a round boarding input, and `AssetDepositRound` names the round
-  that spends it. `AssetDepositClaim` is a deposit's one claim back to the
-  asset wallet: `claiming` once signed, `claimed` once the asset backend
-  confirms it.
+- `AssetDepositStore` / `AssetDeposit` — direct Taproot Assets V2 boarding
+  deposits: the stored deposit metadata, the published composed output and
+  pre-signed `SIGHASH_NONE` boarding witness(es), and the confirmed proofs.
+  Reusing a request ID for a different request fails with
+  `ErrAssetDepositMismatch`; repeating a lifecycle update is a no-op.
+  `AssetDeposit.RoundBoarding` turns a confirmed deposit into a round boarding
+  input, and `AssetDepositRound` names the round that spends it.
+  `AssetDepositClaim` is a deposit's one claim to an external Taproot Assets
+  V2 destination address: `claiming` once signed, `claimed` once the asset
+  backend confirms it.
   Recording a different claim transaction fails with
   `ErrAssetDepositMismatch`.
 - `AssetEngineStore` — the store of tap-sdk's embedded asset engine
@@ -540,7 +540,8 @@ when adding one.
   round that took it reads `failed`.
 
 - `000030_asset_deposit_claims` — `asset_deposit_claims`, one claim per
-  deposit that returns it to the asset wallet through the owner's exit path.
+  deposit that exits it to an external Taproot Assets V2 address through the
+  owner's exit path.
   It is a separate table so the deposit's own status constraint is untouched.
 
 - `000031_asset_engine` — the embedded asset engine's tables:

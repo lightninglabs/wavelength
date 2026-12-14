@@ -202,7 +202,8 @@ func TestOORTransferVHTLCAndCustomSpend(t *testing.T) {
 func TestClaimRequestDigestBackwardsCompatible(t *testing.T) {
 	t.Parallel()
 
-	_, _, _, req := newClaimTest(t)
+	_, _, req := newClaimTest(t)
+	req.DestinationAddress = ""
 	require.Zero(t, req.ExitSpend.RequiredLockTime)
 	require.Empty(t, req.ExitSpend.Conditions)
 
@@ -269,7 +270,6 @@ func TestClaimComposedVHTLC(t *testing.T) {
 		driver := &fakeClaimDriver{}
 		claimer := &Claimer{
 			driver: driver,
-			keys:   &fakeInventory{},
 			store:  newMemoryStore(),
 			signer: fakeClaimSigner{
 				priv: receiverPriv,
@@ -287,7 +287,8 @@ func TestClaimComposedVHTLC(t *testing.T) {
 			OwnerKey: keychain.KeyDescriptor{
 				PubKey: receiverPriv.PubKey(),
 			},
-			AssetRef: tapsdk.AssetRef("asset-vhtlc"),
+			AssetRef:           tapsdk.AssetRef("asset-vhtlc"),
+			DestinationAddress: "taprt1qvhtlcclaimdestv2",
 			Inputs: []ClaimInput{{
 				Amount:    400,
 				ProofFile: []byte("proof"),
@@ -321,7 +322,6 @@ func TestClaimComposedVHTLC(t *testing.T) {
 		badStore := newMemoryStore()
 		badClaimer := &Claimer{
 			driver: badDriver,
-			keys:   &fakeInventory{},
 			store:  badStore,
 			signer: fakeClaimSigner{
 				priv: senderPriv,
@@ -361,7 +361,6 @@ func TestClaimComposedVHTLC(t *testing.T) {
 			driver := &fakeClaimDriver{}
 			claimer := &Claimer{
 				driver: driver,
-				keys:   &fakeInventory{},
 				store:  newMemoryStore(),
 				signer: fakeClaimSigner{
 					priv: senderPriv,
@@ -379,7 +378,10 @@ func TestClaimComposedVHTLC(t *testing.T) {
 				OwnerKey: keychain.KeyDescriptor{
 					PubKey: senderPriv.PubKey(),
 				},
-				AssetRef: tapsdk.AssetRef("asset-vhtlc"),
+				AssetRef: tapsdk.AssetRef(
+					"asset-vhtlc",
+				),
+				DestinationAddress: "taprt1qvhtlcrefunddestv2",
 				Inputs: []ClaimInput{{
 					Amount:    400,
 					ProofFile: []byte("proof"),

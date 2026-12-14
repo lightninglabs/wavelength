@@ -436,6 +436,12 @@ func registerAssetFlags(f *pflag.FlagSet, cfg *waved.Config) {
 			"their own TLS certificate, each as "+
 			"host:port=target or host:port=target=tlscertpath",
 	)
+	f.StringSlice(
+		"assets.defaultexitaddress", cfg.Assets.DefaultExitAddresses,
+		"optional reusable Taproot Assets V2 destination "+
+			"address(es) (amount=0) for automatic unilateral "+
+			"asset exits",
+	)
 }
 
 // registerArkServerFlags registers the daemon's outbound Ark operator flags.
