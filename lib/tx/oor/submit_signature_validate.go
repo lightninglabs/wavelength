@@ -478,6 +478,14 @@ func parseFinalWitness(raw []byte) (wire.TxWitness, error) {
 		return nil, fmt.Errorf("read witness count: %w", err)
 	}
 
+	// Every item carries at least a one-byte length, so a count above the
+	// remaining bytes is malformed. Checking before allocating keeps the
+	// allocation bounded by the input size.
+	if witCount > uint64(witnessReader.Len()) {
+		return nil, fmt.Errorf("witness count %d exceeds remaining "+
+			"%d bytes", witCount, witnessReader.Len())
+	}
+
 	witness := make(wire.TxWitness, witCount)
 	for i := uint64(0); i < witCount; i++ {
 		item, err := wire.ReadVarBytes(
