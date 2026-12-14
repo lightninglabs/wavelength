@@ -33,6 +33,15 @@ type SpendActorConfig struct {
 	// does not survive the lndclient gRPC transport, so consumers
 	// that gate eviction on Done would otherwise leak per-spend state.
 	FinalityDepth uint32
+
+	// ReconnectBackoff is the first delay before an actor-mode watch
+	// re-registers a backend spend stream that closed. Zero uses
+	// defaultWatchReconnectBackoff.
+	ReconnectBackoff time.Duration
+
+	// MaxReconnectBackoff caps the re-registration delay. Zero uses
+	// defaultWatchMaxReconnectBackoff.
+	MaxReconnectBackoff time.Duration
 }
 
 // WithLogger returns a new config with the given logger set.
@@ -48,7 +57,9 @@ func (c SpendActorConfig) WithLogger(log btclog.Logger) SpendActorConfig {
 //
 // The actor supports dual-mode operation: Future mode for blocking await
 // (exits after first event), and Actor mode for asynchronous event delivery
-// (continues monitoring for re-orgs).
+// (continues monitoring for re-orgs). A closed backend stream fails the
+// Future, while an Actor-mode watch re-registers it with capped backoff until
+// the watch is stopped.
 type SpendActor struct {
 	// cfg holds all actor configuration including backend and optional
 	// logger.
@@ -79,6 +90,10 @@ type SpendActor struct {
 
 	// registration is the backend registration for this watch.
 	registration *SpendRegistration
+
+	// reconnect paces re-registration after the backend closes the
+	// stream. Only the monitor goroutine touches it.
+	reconnect *watchReconnect
 
 	// blockReg is the block-epoch subscription used by height-based
 	// finality synthesis. Allocated lazily after the first Spend
@@ -118,7 +133,10 @@ func NewSpendActor(cfg SpendActorConfig) *SpendActor {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &SpendActor{
-		cfg:    cfg,
+		cfg: cfg,
+		reconnect: newWatchReconnect(
+			cfg.ReconnectBackoff, cfg.MaxReconnectBackoff,
+		),
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -277,15 +295,27 @@ func (a *SpendActor) monitorSpend() {
 	var arming bool
 
 	for {
+		if a.needsReregister() {
+			if !a.reregister(log) {
+				return
+			}
+
+			// The replacement restarts its sequence and replays the
+			// spend if it still stands, so the lifecycle restarts.
+			lastSeq, lastEvent = 0, nil
+			doneOrder = PositiveDoneOrder{}
+		}
+
 		select {
 		case spend, ok := <-a.registration.Spend:
 			if !ok || spend == nil {
-				a.failSpend(
-					errors.New("spend subscription closed"),
-				)
+				if a.closeStream() {
+					return
+				}
 
-				return
+				continue
 			}
+			a.reconnect.reset()
 
 			// Discard a spend that lost a cross-channel race to a
 			// newer reorg: an event whose sequence does not exceed
@@ -485,6 +515,60 @@ func (a *SpendActor) monitorSpend() {
 	}
 }
 
+// closeStream handles a closed backend spend stream and reports whether the
+// watch ends. A Future caller gets the error and decides whether to register
+// again. An actor-mode subscriber has no error path, so its watch parks the
+// stream for needsReregister instead of going quiet.
+func (a *SpendActor) closeStream() bool {
+	if a.promise.IsSome() {
+		a.failSpend(errors.New("spend subscription closed"))
+
+		return true
+	}
+
+	a.registration.Spend = nil
+
+	return false
+}
+
+// needsReregister reports whether the spend stream closed and every reorg or
+// Done signal it queued before closing has been applied, so a replacement
+// cannot mask them.
+func (a *SpendActor) needsReregister() bool {
+	return a.registration.Spend == nil && !hasBufferedSignals(
+		a.registration.Reorged, a.registration.Done,
+	)
+}
+
+// reregister replaces a registration whose backend stream closed with a new
+// one for the same outpoint, script and height hint. It runs on the monitor
+// goroutine, never in an actor turn. False means the watch was stopped or
+// unregistered, and any registration made meanwhile is left in
+// a.registration for the deferred cleanup to cancel.
+func (a *SpendActor) reregister(log btclog.Logger) bool {
+	a.registration.Cancel()
+	a.registration = nil
+
+	// Nothing proves the old spend survived the gap, so finality must
+	// not count from it until the replacement replays it.
+	a.spendHeight = 0
+
+	reg, ok := reregisterWatch(
+		a.ctx, log, a.reconnect, "spend",
+		func(ctx context.Context) (*SpendRegistration, error) {
+			return a.cfg.Backend.RegisterSpend(
+				ctx, a.outpoint, a.pkScript, a.heightHint,
+			)
+		},
+	)
+	if !ok {
+		return false
+	}
+	a.registration = reg
+
+	return a.ctx.Err() == nil
+}
+
 // rearmFinalityAfterClose cancels an invalid block stream and refreshes
 // the live tip off-loop before height-based finality can resume.
 func (a *SpendActor) rearmFinalityAfterClose(regCh chan<- finalityArmResult,
@@ -624,7 +708,8 @@ func (a *SpendActor) deliverSpendDone(lastEvent *SpendEvent) {
 }
 
 // failSpend completes the promise with an error (Future mode) or does nothing
-// (Actor mode - errors are not delivered in async mode).
+// (Actor mode - errors are not delivered in async mode, and a closed stream
+// is re-registered instead).
 func (a *SpendActor) failSpend(err error) {
 	a.promise.WhenSome(func(p actor.Promise[SpendEvent]) {
 		p.Complete(fn.Err[SpendEvent](err))
