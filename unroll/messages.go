@@ -706,6 +706,12 @@ type ExitProgress struct {
 	// real timing depends on fee market and inclusion latency.
 	BestCaseBlocksRemaining int32
 
+	// AwaitingAssetDestination is true when an asset VTXO's exit leaf has
+	// matured on-chain and the job is parked waiting for an external
+	// Taproot Assets V2 destination address (via Unroll/Exit or
+	// assets.defaultexitaddress) to complete the final claim.
+	AwaitingAssetDestination bool
+
 	// ActualSweepFeeSat is the real fee the final sweep pays, derived from
 	// the built sweep transaction as target value minus swept output value.
 	// It is populated only once the sweep transaction has been built.

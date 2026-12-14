@@ -230,10 +230,11 @@ type behavior struct {
 	// if an older durable notification reaches the actor first.
 	restoredCheckpointPending bool
 
-	blockSubActive       bool
-	spendWatchActive     bool
-	proofSpendWatches    map[wire.OutPoint]struct{}
-	proofNodeFloorWarned bool
+	blockSubActive           bool
+	spendWatchActive         bool
+	proofSpendWatches        map[wire.OutPoint]struct{}
+	proofNodeFloorWarned     bool
+	awaitingAssetDestination bool
 
 	// sourceSpendWatches tracks the external (non-proof) funding outpoints
 	// the recovery roots hang off of — the round batch/commitment outputs.
@@ -899,8 +900,23 @@ func (b *behavior) claimAsset(ctx context.Context) (bool, error) {
 	)
 	if err != nil {
 		if errors.Is(err, ErrAssetClaimPermanent) {
+			b.awaitingAssetDestination = false
+
 			return false, err
 		}
+		if errors.Is(err, ErrAssetDestinationRequired) {
+			b.awaitingAssetDestination = true
+			b.log.InfoS(
+				ctx,
+				"Asset VTXO exit waiting for destination "+
+					"address",
+				slog.String("target_outpoint", target.String()),
+				slog.String("err", err.Error()),
+			)
+
+			return false, nil
+		}
+		b.awaitingAssetDestination = false
 		if errors.Is(err, ErrExitSpendNotMatured) {
 			b.log.DebugS(
 				ctx,
@@ -919,6 +935,7 @@ func (b *behavior) claimAsset(ctx context.Context) (bool, error) {
 
 		return false, nil
 	}
+	b.awaitingAssetDestination = false
 	b.sweepTx = claimTx
 
 	return true, nil
@@ -1427,6 +1444,7 @@ func (b *behavior) exitProgress(ctx context.Context, state State,
 			snapshot, b.proof.CSVDelay(), currentLayer, totalLayers,
 			lockTimeBlocks,
 		),
+		AwaitingAssetDestination: b.awaitingAssetDestination,
 	}
 
 	// The exact sweep fee is the value of the target output the sweep
