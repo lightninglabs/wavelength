@@ -31,11 +31,10 @@ import (
 // lineage and the recipient would receive nothing.
 //
 // lastHeight is the most recent chain height the releasing state observed.
-// Zero means "unknown" and resolves to live, which is the pre-existing
-// behaviour: without a height there is no evidence of expiry, and wrongly
-// quarantining an ordinary refresh would drop live value out of the wallet's
-// balance. That case only arises on the restart path, where the first block
-// epoch arrives almost immediately and reclassifies before anything can spend.
+// Zero means "unknown" and resolves to live: without a height there is no
+// evidence of expiry, and wrongly quarantining an ordinary refresh would drop
+// live value out of the wallet's balance. That case only arises after a
+// restart, before the first block epoch reaches the reservation.
 func stateAfterForfeitRelease(cfg *ExpiryConfig, vtxo *Descriptor,
 	lastHeight int32) VTXOState {
 
@@ -212,6 +211,7 @@ func (s *LiveState) handlePendingForfeit(_ context.Context,
 		NextState: &PendingForfeitState{
 			VTXO:              s.VTXO,
 			RequestedAtHeight: 0,
+			LastCheckedHeight: s.LastCheckedHeight,
 		},
 		NewEvents: fn.Some(VTXOEmittedEvent{
 			Outbox: []VTXOOutMsg{
@@ -905,7 +905,7 @@ func (s *PendingForfeitState) ProcessEvent(ctx context.Context, event VTXOEvent,
 			NextState: &UnilateralExitState{
 				VTXO:              s.VTXO,
 				Reason:            reason,
-				LastCheckedHeight: s.RequestedAtHeight,
+				LastCheckedHeight: s.observedHeight(),
 			},
 			NewEvents: fn.Some(VTXOEmittedEvent{
 				Outbox: outbox,
@@ -970,7 +970,7 @@ func (s *PendingForfeitState) ProcessEvent(ctx context.Context, event VTXOEvent,
 		return &VTXOStateTransition{
 			NextState: &ForfeitingState{
 				VTXO:              s.VTXO,
-				LastCheckedHeight: s.RequestedAtHeight,
+				LastCheckedHeight: s.observedHeight(),
 				NewRoundID:        evt.RoundID,
 				ConnectorOutpoint: evt.ConnectorOutpoint,
 				ForfeitTxID:       forfeitTxID,
@@ -1020,14 +1020,13 @@ func (s *PendingForfeitState) ProcessEvent(ctx context.Context, event VTXOEvent,
 
 	case *ForfeitReleasedEvent:
 		// Release this VTXO. This happens when cooperative round
-		// registration fails after admission. RequestedAtHeight is the
-		// most recent height this state observed, so expiry checking
-		// resumes from where it left off rather than re-evaluating
-		// from zero — and a released reclaim returns to Expired rather
-		// than re-entering the spendable set.
+		// registration fails after admission. Expiry checking resumes
+		// from the most recent height this state observed, so a
+		// released reclaim, or a manual reservation that outlived its
+		// batch, returns to Expired rather than the spendable set.
 		return forfeitReleaseTransition(
 			stateAfterForfeitRelease(
-				env.ExpiryConfig, s.VTXO, s.RequestedAtHeight,
+				env.ExpiryConfig, s.VTXO, s.observedHeight(),
 			),
 			s.VTXO.Outpoint,
 		), nil
@@ -1069,7 +1068,10 @@ func (s *PendingForfeitState) handleBlockEpoch(evt *BlockEpochEvent,
 
 	expiryStatus := env.ExpiryConfig.CheckExpiry(s.VTXO, evt.Height)
 	if expiryStatus != ExpiryStatusCritical {
-		return &VTXOStateTransition{NextState: s}
+		next := *s
+		next.LastCheckedHeight = evt.Height
+
+		return &VTXOStateTransition{NextState: &next}
 	}
 
 	blocksRemaining := BlocksUntilExpiry(s.VTXO, evt.Height)

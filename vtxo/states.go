@@ -56,6 +56,17 @@ type PendingForfeitState struct {
 	// RequestedAtHeight is the block height when the forfeit was
 	// requested. Zero if triggered manually rather than by expiry.
 	RequestedAtHeight int32
+
+	// LastCheckedHeight is the most recent chain height this reservation
+	// observed. It lets a manual reservation, whose RequestedAtHeight is
+	// zero, still be classified by expiry when it is released.
+	LastCheckedHeight int32
+}
+
+// observedHeight returns the most recent chain height known to this
+// reservation, or zero when it has seen none.
+func (s *PendingForfeitState) observedHeight() int32 {
+	return max(s.RequestedAtHeight, s.LastCheckedHeight)
 }
 
 // String returns a human-readable state name.
