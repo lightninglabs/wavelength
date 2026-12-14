@@ -120,7 +120,8 @@ func (s *assetSpendSource) customInput(id string, assetRef tapsdk.AssetRef) (
 }
 
 func (s *assetSpendSource) appendTransition(output commitOutput,
-	anchorTx []byte) (*assetSpendSource, error) {
+	anchorTx []byte, coSources ...*assetSpendSource) (*assetSpendSource,
+	error) {
 
 	if s == nil || len(output.proofBlob) == 0 {
 		return nil, fmt.Errorf("asset transition proof is required")
@@ -142,17 +143,51 @@ func (s *assetSpendSource) appendTransition(output commitOutput,
 			"transition slot")
 	}
 	baseDepth := uint16(len(path.Steps))
-	path.Steps = append(path.Steps, customanchor.ProofPathStep{
+	step := customanchor.ProofPathStep{
 		TransitionProof: append([]byte(nil), output.proofBlob...),
-	})
+	}
+	previousOutpoints := make(
+		[]tapsdk.Outpoint, 0, 1+len(coSources),
+	)
+	previousOutpoints = append(previousOutpoints, s.anchorOutpoint)
+
+	baseVerifier := s.verifier
+	if len(coSources) > 0 {
+		allSources := make(
+			[]*assetSpendSource, 0, 1+len(coSources),
+		)
+		allSources = append(allSources, s)
+		for _, co := range coSources {
+			if co == nil {
+				return nil, fmt.Errorf("co-input asset " +
+					"source is required")
+			}
+			var coPath *customanchor.ProofPath
+			if co.proofPath != nil {
+				coPath = co.proofPath.Clone()
+			} else {
+				coPath = &customanchor.ProofPath{
+					ConfirmedBaseProof: append(
+						[]byte(nil), co.proofFile...,
+					),
+				}
+			}
+			step.CoInputPaths = append(step.CoInputPaths, coPath)
+			previousOutpoints = append(
+				previousOutpoints, co.anchorOutpoint,
+			)
+			allSources = append(allSources, co)
+		}
+		baseVerifier = &assetSourceVerifier{sources: allSources}
+	}
+
+	path.Steps = append(path.Steps, step)
 
 	expected := &expectedUnconfirmedAnchor{
-		previousOutpoint: s.anchorOutpoint,
-		previousOutpoints: []tapsdk.Outpoint{
-			s.anchorOutpoint,
-		},
-		anchorOutpoint: output.anchorOutpoint,
-		transaction:    append([]byte(nil), anchorTx...),
+		previousOutpoint:  s.anchorOutpoint,
+		previousOutpoints: previousOutpoints,
+		anchorOutpoint:    output.anchorOutpoint,
+		transaction:       append([]byte(nil), anchorTx...),
 	}
 
 	return &assetSpendSource{
@@ -162,7 +197,7 @@ func (s *assetSpendSource) appendTransition(output commitOutput,
 			Stack: cloneByteSlices(output.opTrueWitness),
 		},
 		verifier: &treePathVerifier{
-			base:      s.verifier,
+			base:      baseVerifier,
 			baseDepth: baseDepth,
 			steps: []*expectedUnconfirmedAnchor{
 				expected,

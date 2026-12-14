@@ -767,7 +767,6 @@ func (m *treeMaterializer) validateCommitInputs(input wire.OutPoint,
 		byID[assetInput.logicalInputID] = assetInput
 	}
 
-	issuances := make(map[tapsdk.AssetID]struct{}, len(sources))
 	for idx, source := range sources {
 		id := fmt.Sprintf("wavelength-tree-input-%d", idx)
 		assetInput, ok := byID[id]
@@ -795,14 +794,6 @@ func (m *treeMaterializer) validateCommitInputs(input wire.OutPoint,
 			return fmt.Errorf("asset input %d amount %d, want %d",
 				idx, assetInput.amount, source.amount)
 		}
-
-		// A child extends one source per issuance, so a node cannot
-		// merge two inputs of one issuance.
-		if _, ok := issuances[source.issuanceID]; ok {
-			return fmt.Errorf("asset input %d repeats an issuance",
-				idx)
-		}
-		issuances[source.issuanceID] = struct{}{}
 	}
 
 	return nil
@@ -889,11 +880,12 @@ func (m *treeMaterializer) prepareChildren(node *tree.Node,
 			byIndex[out.anchorOutputIndex], out,
 		)
 	}
-	sourceByIssuance := make(
-		map[tapsdk.AssetID]*assetSpendSource, len(sources),
+	sourceByID := make(
+		map[string]*assetSpendSource, len(sources),
 	)
-	for _, source := range sources {
-		sourceByIssuance[source.issuanceID] = source
+	for idx, source := range sources {
+		sourceByID[fmt.Sprintf("wavelength-tree-input-%d", idx)] =
+			source
 	}
 
 	serializedTx := serializeTx(committedTx)
@@ -911,13 +903,14 @@ func (m *treeMaterializer) prepareChildren(node *tree.Node,
 		var childAmount uint64
 		for outputIdx := range outputs {
 			output := outputs[outputIdx]
-			source := sourceByIssuance[output.issuanceID]
-			if source == nil {
-				return nil, fmt.Errorf("child %d has unknown "+
-					"issuance", idx)
+			packetSources, err := resolveOutputSources(
+				output, committed.inputs, sourceByID,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("child %d: %w", idx, err)
 			}
-			childSource, err := source.appendTransition(
-				output, serializedTx,
+			childSource, err := packetSources[0].appendTransition(
+				output, serializedTx, packetSources[1:]...,
 			)
 			if err != nil {
 				return nil, fmt.Errorf("child %d: %w", idx, err)
@@ -942,6 +935,49 @@ func (m *treeMaterializer) prepareChildren(node *tree.Node,
 	}
 
 	return childParams, nil
+}
+
+// resolveOutputSources returns the asset spend sources consumed by output's
+// virtual packet, ordered by virtual input index. When a root node merges
+// isolated batch leaves of the same issuance, every merged source is returned
+// so the spine and co-input paths are carried into child handoffs.
+func resolveOutputSources(output commitOutput, inputs []commitInput,
+	sourceByID map[string]*assetSpendSource) ([]*assetSpendSource, error) {
+
+	var matched []commitInput
+	for idx := range inputs {
+		in := inputs[idx]
+		if in.packetRole == output.packetRole &&
+			in.packetIndex == output.packetIndex &&
+			in.issuanceID == output.issuanceID {
+
+			matched = append(matched, in)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("unknown issuance %x",
+			output.issuanceID[:])
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		return matched[i].virtualInputIndex <
+			matched[j].virtualInputIndex
+	})
+
+	result := make([]*assetSpendSource, len(matched))
+	for idx, in := range matched {
+		if len(matched) > 1 && in.virtualInputIndex != uint32(idx) {
+			return nil, fmt.Errorf("packet input indexes are not " +
+				"contiguous")
+		}
+		source := sourceByID[in.logicalInputID]
+		if source == nil {
+			return nil, fmt.Errorf("unknown committed input %q",
+				in.logicalInputID)
+		}
+		result[idx] = source
+	}
+
+	return result, nil
 }
 
 // boundFinalKey checks the node keys against the output being spent.
