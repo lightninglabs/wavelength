@@ -441,6 +441,10 @@ type RequestChannelIdRequest struct {
 	// involving the wallet. Send it only over an authenticated transport.
 	// This key does not authorize Ark operations or derive the preimage.
 	InvoiceRoutingKey []byte `protobuf:"bytes,9,opt,name=invoice_routing_key,json=invoiceRoutingKey,proto3" json:"invoice_routing_key,omitempty"`
+	// min_final_cltv_delta is the final hop delta in blocks that the
+	// invoice creator will require. Zero means unknown. Send only when
+	// the server advertises supports_min_final_cltv_delta.
+	MinFinalCltvDelta uint32 `protobuf:"varint,10,opt,name=min_final_cltv_delta,json=minFinalCltvDelta,proto3" json:"min_final_cltv_delta,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -536,6 +540,13 @@ func (x *RequestChannelIdRequest) GetInvoiceRoutingKey() []byte {
 		return x.InvoiceRoutingKey
 	}
 	return nil
+}
+
+func (x *RequestChannelIdRequest) GetMinFinalCltvDelta() uint32 {
+	if x != nil {
+		return x.MinFinalCltvDelta
+	}
+	return 0
 }
 
 // RequestChannelIdResponse returns the route hint paths for one receive
@@ -1675,8 +1686,11 @@ type GetSwapRecoveryInfoResponse struct {
 	// cooperative refund package. Absent or false keeps the legacy
 	// checkpoint-only request.
 	SupportsRefundPayout bool `protobuf:"varint,4,opt,name=supports_refund_payout,json=supportsRefundPayout,proto3" json:"supports_refund_payout,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// supports_min_final_cltv_delta allows the wallet to include the
+	// invoice creator's final hop delta in the signed receive request.
+	SupportsMinFinalCltvDelta bool `protobuf:"varint,5,opt,name=supports_min_final_cltv_delta,json=supportsMinFinalCltvDelta,proto3" json:"supports_min_final_cltv_delta,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *GetSwapRecoveryInfoResponse) Reset() {
@@ -1733,6 +1747,13 @@ func (x *GetSwapRecoveryInfoResponse) GetSupportsInvoiceRoutingKey() bool {
 func (x *GetSwapRecoveryInfoResponse) GetSupportsRefundPayout() bool {
 	if x != nil {
 		return x.SupportsRefundPayout
+	}
+	return false
+}
+
+func (x *GetSwapRecoveryInfoResponse) GetSupportsMinFinalCltvDelta() bool {
+	if x != nil {
+		return x.SupportsMinFinalCltvDelta
 	}
 	return false
 }
@@ -3785,7 +3806,7 @@ const file_swap_proto_rawDesc = "" +
 	"\x16client_identity_pubkey\x18\x01 \x01(\fR\x14clientIdentityPubkey\x12%\n" +
 	"\x0etimestamp_unix\x18\x02 \x01(\x03R\rtimestampUnix\x12\x14\n" +
 	"\x05nonce\x18\x03 \x01(\fR\x05nonce\x12\x1c\n" +
-	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xe5\x03\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\x96\x04\n" +
 	"\x17RequestChannelIdRequest\x12%\n" +
 	"\x0eexpiry_seconds\x18\x01 \x01(\rR\rexpirySeconds\x12.\n" +
 	"\x13client_vhtlc_pubkey\x18\x02 \x01(\fR\x11clientVhtlcPubkey\x12!\n" +
@@ -3797,7 +3818,9 @@ const file_swap_proto_rawDesc = "" +
 	"\vowner_proof\x18\a \x01(\v2\x17.swaprpc.SwapOwnerProofR\n" +
 	"ownerProof\x128\n" +
 	"\x18preimage_recovery_params\x18\b \x01(\fR\x16preimageRecoveryParams\x12.\n" +
-	"\x13invoice_routing_key\x18\t \x01(\fR\x11invoiceRoutingKey\"\xf5\x03\n" +
+	"\x13invoice_routing_key\x18\t \x01(\fR\x11invoiceRoutingKey\x12/\n" +
+	"\x14min_final_cltv_delta\x18\n" +
+	" \x01(\rR\x11minFinalCltvDelta\"\xf5\x03\n" +
 	"\x18RequestChannelIdResponse\x12$\n" +
 	"\x0epayer_fee_msat\x18\x02 \x01(\x04R\fpayerFeeMsat\x120\n" +
 	"\x14requested_amount_sat\x18\x03 \x01(\x04R\x12requestedAmountSat\x120\n" +
@@ -3879,12 +3902,13 @@ const file_swap_proto_rawDesc = "" +
 	"\x1cListRecoverableSwapsResponse\x12.\n" +
 	"\x05swaps\x18\x01 \x03(\v2\x18.swaprpc.RecoverableSwapR\x05swaps\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\fR\rnextPageToken\"\x1c\n" +
-	"\x1aGetSwapRecoveryInfoRequest\"\xfc\x01\n" +
+	"\x1aGetSwapRecoveryInfoRequest\"\xbe\x02\n" +
 	"\x1bGetSwapRecoveryInfoResponse\x124\n" +
 	"\x16server_identity_pubkey\x18\x01 \x01(\fR\x14serverIdentityPubkey\x120\n" +
 	"\x14network_genesis_hash\x18\x02 \x01(\fR\x12networkGenesisHash\x12?\n" +
 	"\x1csupports_invoice_routing_key\x18\x03 \x01(\bR\x19supportsInvoiceRoutingKey\x124\n" +
-	"\x16supports_refund_payout\x18\x04 \x01(\bR\x14supportsRefundPayout\"\xfd\x06\n" +
+	"\x16supports_refund_payout\x18\x04 \x01(\bR\x14supportsRefundPayout\x12@\n" +
+	"\x1dsupports_min_final_cltv_delta\x18\x05 \x01(\bR\x19supportsMinFinalCltvDelta\"\xfd\x06\n" +
 	"\x0fRecoverableSwap\x12?\n" +
 	"\tdirection\x18\x01 \x01(\x0e2!.swaprpc.RecoverableSwapDirectionR\tdirection\x12!\n" +
 	"\fpayment_hash\x18\x02 \x01(\fR\vpaymentHash\x12\x1d\n" +
