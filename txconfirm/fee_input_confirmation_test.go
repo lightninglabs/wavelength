@@ -133,7 +133,8 @@ func TestCPFPReservedConfirmationReorg(t *testing.T) {
 	}
 	b := NewCPFPBroadcaster(BroadcasterConfig{Wallet: w})
 	parent := chainhash.Hash{7}
-	b.reserveFeeInput(t.Context(), parent, feeInputFromWalletUTXO(coin))
+	input := feeInputFromWalletUTXO(coin)
+	require.NoError(t, b.reserveFeeInput(t.Context(), parent, input))
 	b.parentStates[parent].LastPackageFee = 1_000
 	b.parentStates[parent].LastFeeRate = 2
 	_, err := b.selectFeeInput(t.Context(), parent, 1_000)
@@ -143,7 +144,7 @@ func TestCPFPReservedConfirmationReorg(t *testing.T) {
 	)
 	require.EqualValues(t, 1_000, b.parentStates[parent].LastPackageFee)
 
-	b.reserveFeeInput(t.Context(), parent, feeInputFromWalletUTXO(coin))
+	require.NoError(t, b.reserveFeeInput(t.Context(), parent, input))
 	w.err = context.DeadlineExceeded
 	_, err = b.selectFeeInput(t.Context(), parent, 1_000)
 	require.ErrorIs(t, err, context.DeadlineExceeded)

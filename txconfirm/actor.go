@@ -652,7 +652,20 @@ func (a *TxBroadcasterActor) OnStop(ctx context.Context) error {
 		a.feeBumpFSM.Stop()
 	}
 
-	return firstErr
+	// Evictions must not block live actor turns. Join their wallet
+	// releases here, bounded by the actor system's cleanup deadline.
+	done := make(chan struct{})
+	go func() {
+		a.broadcaster.releases.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return firstErr
+
+	case <-ctx.Done():
+		return errors.Join(firstErr, ctx.Err())
+	}
 }
 
 // handleEnsure creates or reuses confirmation tracking for one txid.

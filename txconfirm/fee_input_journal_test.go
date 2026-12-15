@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -12,6 +13,83 @@ import (
 	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/stretchr/testify/require"
 )
+
+// interruptedJournal models a cancelled write during shutdown.
+type interruptedJournal struct {
+	FeeInputJournal
+}
+
+// SaveFeeInput rejects the reservation before it becomes durable.
+func (interruptedJournal) SaveFeeInput(context.Context, chainhash.Hash,
+	*FeeInput) error {
+
+	return context.Canceled
+}
+
+// TestFeeInputJournalBeforeLease verifies that an interrupted journal
+// write cannot hide the wallet's only fee coin from a restarted unroll.
+func TestFeeInputJournalBeforeLease(t *testing.T) {
+	t.Parallel()
+
+	coin := makeWalletUTXOWithAmount(50_000, 1)
+	wallet := &fakeWallet{utxos: []*walletcore.Utxo{coin}}
+	chain := newFakeChainSourceRef(100)
+	journal := newMemFeeInputJournal()
+	cfg := BroadcasterConfig{
+		ChainSource: chain,
+		Wallet:      wallet,
+		FeeInputJournal: interruptedJournal{
+			journal,
+		},
+	}
+	req := &BroadcastRequest{Tx: makeTestTx(true)}
+	b := NewCPFPBroadcaster(cfg)
+	_, err := b.Submit(t.Context(), 100, req)
+	require.ErrorIs(t, err, context.Canceled)
+	leased, _, _ := wallet.leaseSnapshot()
+	require.Empty(t, leased)
+	require.Empty(t, chain.packageCalls)
+	require.False(t, b.feeOutpointReserved(req.Tx.TxHash(), coin.Outpoint))
+
+	cfg.FeeInputJournal = journal
+	restarted := NewCPFPBroadcaster(cfg)
+	_, err = restarted.Submit(t.Context(), 101, req)
+	require.NoError(t, err)
+	require.Equal(
+		t, []wire.OutPoint{coin.Outpoint},
+		journal.recorded(
+			req.Tx.TxHash(),
+		),
+	)
+}
+
+// TestStopDrainsFeeLeases keeps normal eviction asynchronous, but does
+// not let the daemon close its wallet while a release is still running.
+func TestStopDrainsFeeLeases(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wallet := &blockingReleaseWallet{
+			started: make(chan struct{}),
+			unblock: make(chan struct{}),
+		}
+		a := NewTxBroadcasterActor(Config{Wallet: wallet})
+		a.broadcaster.releaseWalletLeasesAsync(
+			t.Context(), []wire.OutPoint{
+				{Index: 1},
+			},
+		)
+		<-wallet.started
+
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- a.OnStop(t.Context())
+		}()
+		synctest.Wait()
+		returnedEarly := len(stopped) != 0
+		close(wallet.unblock)
+		require.False(t, returnedEarly)
+		require.NoError(t, <-stopped)
+	})
+}
 
 // memFeeInputJournal is an in-memory FeeInputJournal.
 type memFeeInputJournal struct {
@@ -173,7 +251,7 @@ func TestCPFPBroadcasterSkipsRecordedInputHeldElsewhere(t *testing.T) {
 		Wallet:          &fakeWallet{},
 		FeeInputJournal: journal,
 	})
-	b.reserveFeeInput(ctx, second.TxHash(), input)
+	require.NoError(t, b.reserveFeeInput(ctx, second.TxHash(), input))
 
 	b.loadJournaledFeeInputs(ctx, first.TxHash())
 	state := b.parentStates[first.TxHash()]

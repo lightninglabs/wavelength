@@ -308,11 +308,13 @@ func TestFanoutFallbackKeepsDestinations(t *testing.T) {
 		},
 	}
 	reserved := makeWalletUTXOWithAmount(100_000, 7)
-	b.reserveFeeInput(t.Context(), demands[0].parentTxid, &FeeInput{
-		Outpoint: reserved.Outpoint, Confirmed: true,
-		Output: &wire.TxOut{Value: int64(reserved.Amount),
-			PkScript: reserved.PkScript},
-	})
+	require.NoError(
+		t,
+		b.reserveFeeInput(
+			t.Context(), demands[0].parentTxid,
+			feeInputFromWalletUTXO(reserved),
+		),
+	)
 	for range 10 {
 		_, err := c.EnsureSupply(t.Context(), demands, 5, 100, 1)
 		require.ErrorContains(t, err, "signer unavailable")
