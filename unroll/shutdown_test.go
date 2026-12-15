@@ -120,14 +120,17 @@ func TestRegistryStopCancelsUnsettledAdmissionWatcher(t *testing.T) {
 			Store: newMemRegistryStore(),
 		})
 		promise := actor.NewPromise[Resp]()
-		registry.behavior.watchChildAdmissionResult(
-			context.Background(), wire.OutPoint{
-				Index: 9,
-			}, &VTXOUnrollActor{
-				ref: &unclaimedAdmissionRef{},
-			},
-			promise.Future(),
-		)
+		registry.behavior.workers.Go(func() {
+			registry.behavior.watchChildAdmissionResult(
+				registry.behavior.cleanupCtx,
+				wire.OutPoint{
+					Index: 9,
+				}, &VTXOUnrollActor{
+					ref: &unclaimedAdmissionRef{},
+				},
+				promise.Future(),
+			)
+		})
 		registry.Stop()
 	})
 }
