@@ -890,9 +890,18 @@ func (s *ReceiveSession) requestReceiveRoute(ctx context.Context,
 		}
 	}
 
+	// Only include the field when both peers support it. An older
+	// REST endpoint can drop unknown fields before verifying the
+	// signed request, which would change the request digest.
+	var minFinalDelta uint32
+	if err == nil && info.GetSupportsMinFinalCltvDelta() {
+		minFinalDelta = InvoiceMinFinalCLTVDelta(s.client.invoiceGen)
+	}
+
 	quote, err := conn.requestChannelID(
 		ctx, receiver, hash, s.amountSat, defaultReceiveExpirySeconds,
-		supportsInArkCredit, proof, recoveryParams, key, false,
+		supportsInArkCredit, proof, recoveryParams, key, minFinalDelta,
+		false,
 	)
 
 	return quote, key, err

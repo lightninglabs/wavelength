@@ -70,6 +70,7 @@ type invoiceRouteTestClient struct {
 	swaprpc.SwapServiceClient
 	discoveryCode codes.Code
 	supportsKey   bool
+	supportsDelta bool
 	acknowledge   bool
 	discoveries   int
 	requests      int
@@ -87,6 +88,7 @@ func (c *invoiceRouteTestClient) GetSwapRecoveryInfo(_ context.Context,
 
 	return &swaprpc.GetSwapRecoveryInfoResponse{
 		SupportsInvoiceRoutingKey: c.supportsKey,
+		SupportsMinFinalCltvDelta: c.supportsDelta,
 	}, nil
 }
 
@@ -115,22 +117,50 @@ func (c *invoiceRouteTestClient) RequestChannelId(_ context.Context,
 	return resp, nil
 }
 
+// TestUnknownInvoiceFinalDelta keeps discovery safe before the invoice
+// creation path can report a missing generator.
+func TestUnknownInvoiceFinalDelta(t *testing.T) {
+	t.Parallel()
+
+	for _, creator := range []InvoiceCreator{
+		nil, (*InvoiceGenerator)(nil), &InvoiceGenerator{},
+		(*DirectInvoiceCreator)(nil), &DirectInvoiceCreator{},
+	} {
+		require.Zero(t, InvoiceMinFinalCLTVDelta(creator))
+	}
+}
+
 // TestReceiveInvoiceRoutingNegotiation checks which key signs the invoice and
 // which fields are sent in the single signed registration.
 func TestReceiveInvoiceRoutingNegotiation(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		isREST        bool
-		discoveryCode codes.Code
-		supportsKey   bool
-		acknowledge   bool
-		dropMetadata  bool
-		wantErr       string
+		name           string
+		isREST         bool
+		discoveryCode  codes.Code
+		supportsKey    bool
+		supportsDelta  bool
+		unknownCreator bool
+		acknowledge    bool
+		dropMetadata   bool
+		wantErr        string
 	}{
 		{
 			name: "delegated invoice", isREST: true,
+			supportsKey: true, acknowledge: true,
+			supportsDelta: true,
+		},
+		{
+			name:          "final delta without a routing key",
+			supportsDelta: true,
+		},
+		{
+			name:          "legacy creator on a new server",
+			supportsDelta: true, unknownCreator: true,
+		},
+		{
+			name:        "legacy server with a routing key",
 			supportsKey: true, acknowledge: true,
 		},
 		{
@@ -173,6 +203,7 @@ func TestReceiveInvoiceRoutingNegotiation(t *testing.T) {
 			wire := &invoiceRouteTestClient{
 				discoveryCode: tc.discoveryCode,
 				supportsKey:   tc.supportsKey,
+				supportsDelta: tc.supportsDelta,
 				acknowledge:   tc.acknowledge,
 			}
 			conn := newSwapServerConn(wire)
@@ -192,7 +223,12 @@ func TestReceiveInvoiceRoutingNegotiation(t *testing.T) {
 			generator := NewEphemeralInvoiceGenerator(
 				wallet, nil, net,
 			)
+			if tc.unknownCreator {
+				// Expose only the original invoice interface.
+				generator = struct{ InvoiceCreator }{generator}
+			}
 			client := NewSwapClient(conn, daemon, nil, generator)
+			client.SetChainParams(net)
 			session := &ReceiveSession{
 				client: client, amountSat: 1_000,
 				state: ReceiveStateCreated,
@@ -231,6 +267,15 @@ func TestReceiveInvoiceRoutingNegotiation(t *testing.T) {
 
 			invoice, err := zpay32.Decode(session.Invoice, net)
 			require.NoError(t, err)
+			delta := wire.request.GetMinFinalCltvDelta()
+			if tc.supportsDelta && !tc.unknownCreator {
+				require.EqualValues(t, 40, delta)
+				require.EqualValues(
+					t, invoice.MinFinalCLTVExpiry(), delta,
+				)
+			} else {
+				require.Zero(t, delta)
+			}
 			hash := session.PaymentHash
 			if tc.supportsKey {
 				key, err := client.deriveInvoiceRoutingKey(

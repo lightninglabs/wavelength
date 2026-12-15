@@ -95,7 +95,7 @@ func (g *GRPCSwapServerConn) RequestChannelID(ctx context.Context,
 
 	return g.requestChannelID(
 		ctx, vhtlcPubkey, paymentHash, amountSat, expirySeconds,
-		supportsInArkCredit, ownerProof, preimageRecoveryParams, nil,
+		supportsInArkCredit, ownerProof, preimageRecoveryParams, nil, 0,
 		true,
 	)
 }
@@ -107,7 +107,8 @@ func (g *GRPCSwapServerConn) requestChannelID(ctx context.Context,
 	amountSat btcutil.Amount, expirySeconds uint32,
 	supportsInArkCredit bool, ownerProof *swaprpc.SwapOwnerProof,
 	preimageRecoveryParams []byte, routingKey *invoiceRoutingKey,
-	checkRecoveryMetadata bool) (*OutSwapQuote, error) {
+	minFinalDelta uint32, checkRecoveryMetadata bool) (*OutSwapQuote,
+	error) {
 
 	if vhtlcPubkey == nil {
 		return nil, fmt.Errorf("vHTLC pubkey must be provided")
@@ -125,6 +126,7 @@ func (g *GRPCSwapServerConn) requestChannelID(ctx context.Context,
 		),
 		AmountSat:           uint64(amountSat),
 		SupportsInArkCredit: supportsInArkCredit,
+		MinFinalCltvDelta:   minFinalDelta,
 		OwnerProof:          ownerProof,
 		PreimageRecoveryParams: append(
 			[]byte(nil), preimageRecoveryParams...,
