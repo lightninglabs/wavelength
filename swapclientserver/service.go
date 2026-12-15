@@ -2242,12 +2242,21 @@ func (s *swapClientService) GetSwap(ctx context.Context,
 
 // SubscribeSwaps streams daemon-observed summary changes. The first slice emits
 // existing rows on request and publishes a fresh summary whenever a daemon
-// worker exits; richer step-by-step events can be added without changing who
-// owns swap execution.
+// worker exits. The snapshot can overlap buffered updates. Consumers must
+// tolerate duplicates and older states for the same payment hash. The wallet
+// activity store suppresses unchanged rows and rejects a pending update
+// after a terminal row.
 func (s *swapClientService) SubscribeSwaps(
 	req *swapclientrpc.SubscribeSwapsRequest,
 	stream grpc.ServerStreamingServer[swapclientrpc.SubscribeSwapsResponse],
 ) error {
+
+	// Register before reading the snapshot so a worker that finishes
+	// during snapshot delivery is buffered for the live loop. Registering
+	// afterward loses its only terminal update when the snapshot still
+	// contains the earlier pending state.
+	ch := s.addSubscriber()
+	defer s.removeSubscriber(ch)
 
 	if req.GetIncludeExisting() {
 		existing, err := s.ListSwaps(
@@ -2269,9 +2278,6 @@ func (s *swapClientService) SubscribeSwaps(
 			}
 		}
 	}
-
-	ch := s.addSubscriber()
-	defer s.removeSubscriber(ch)
 
 	for {
 		select {
