@@ -155,7 +155,7 @@ jobs:
       - name: lint
         # The linter container writes to the shared Go module cache as root,
         # so the analyzer tests that follow need the same access.
-        run: sudo env "PATH=$PATH" "GOPATH=$GOPATH" "HOME=$HOME" GOGC=50 make lint
+        run: sudo env "PATH=$PATH" "GOPATH=$GOPATH" "HOME=$HOME" GOGC=50 make lint workers=3
 
   ########################
   # P formal model check
@@ -332,7 +332,11 @@ jobs:
         # Bump the per-package test timeout from Go's 10m default because the
         # ARC runners boot the test harness slower than Depot/local; 30m is
         # generous headroom while still failing on a real hang.
-        run: sudo env "PATH=$PATH" "GOPATH=$GOPATH" make ${{ matrix.unit_type }} timeout=30m
+        # Limit concurrent coverage builds on the shared runner.
+        run: >-
+          sudo env "PATH=$PATH" "GOPATH=$GOPATH"
+          ${{ matrix.unit_type == 'unit-cover' && 'GOFLAGS=-p=2' || '' }}
+          make ${{ matrix.unit_type }} timeout=30m
 
       - name: Clean coverage
         run: grep -Ev '(\.pb\.go|\.pb\.json\.go|\.pb\.gw\.go|db/sqlc/)' coverage.txt > coverage-norpc.txt

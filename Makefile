@@ -274,7 +274,8 @@ install-custom-gcl: #? Build and install a native custom-gcl binary to dest=<pat
 
 lint-source: docker-tools
 	@$(call print, "Linting source.")
-	$(DOCKER_TOOLS) custom-gcl run -v --timeout=15m $(LINT_WORKERS)
+	$(DOCKER_TOOLS) $(if $(workers),env GOMAXPROCS=$(workers)) \
+		custom-gcl run -v --timeout=15m $(LINT_WORKERS)
 
 lint-source-local: local-custom-gcl
 	@$(call print, "Linting source locally (no Docker).")
