@@ -3553,14 +3553,12 @@ func TestFeeInputFanoutCanReplaceReservedInput(t *testing.T) {
 	parentA := chainhash.Hash{1}
 	parentB := chainhash.Hash{2}
 	reserved := makeWalletUTXOWithAmount(100_000, 7)
-	b.reserveFeeInput(t.Context(), parentA, &FeeInput{
-		Outpoint: reserved.Outpoint,
-		Output: &wire.TxOut{
-			Value:    int64(reserved.Amount),
-			PkScript: append([]byte(nil), reserved.PkScript...),
-		},
-		Confirmed: true,
-	})
+	require.NoError(
+		t,
+		b.reserveFeeInput(
+			t.Context(), parentA, feeInputFromWalletUTXO(reserved),
+		),
+	)
 
 	pending, err := c.EnsureSupply(
 		t.Context(), []feeInputDemand{
