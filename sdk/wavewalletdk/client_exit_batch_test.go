@@ -38,8 +38,9 @@ func TestClientExitBatchPreservesResults(t *testing.T) {
 	accepted := wavewalletrpc.ExitBatchOutcome_EXIT_BATCH_ACCEPTED
 	failed := wavewalletrpc.ExitBatchOutcome_EXIT_BATCH_FAILED
 	wallet := &batchWalletClient{response: &wavewalletrpc.ExitBatchResponse{
-		OnchainAddress: "common-address",
-		ActivityId:     "batch-activity",
+		OnchainAddress:    "common-address",
+		ActivityId:        "batch-activity",
+		AcceptedAmountSat: 5000,
 		Results: []*wavewalletrpc.ExitBatchInputResult{
 			{
 				Outpoint: "a:0",
@@ -69,6 +70,7 @@ func TestClientExitBatchPreservesResults(t *testing.T) {
 	require.Equal(t, targets, wallet.request.Outpoints)
 	require.Equal(t, "common-address", wallet.request.OnchainAddress)
 	require.Equal(t, "common-address", response.Destination)
+	require.EqualValues(t, 5000, response.AcceptedAmountSat)
 	require.Equal(t, []ExitBatchInputResult{
 		{Outpoint: "a:0", Outcome: ExitBatchAccepted},
 		{Outpoint: "b:1", Outcome: ExitBatchFailed, Error: "missing"},
@@ -78,6 +80,21 @@ func TestClientExitBatchPreservesResults(t *testing.T) {
 			Error:    "uncertain",
 		},
 	}, response.Results)
+
+	recovered, err := client.ResolveExitBatch(t.Context(), "saved-id")
+	require.NoError(t, err)
+	require.Equal(t, response, recovered)
+	require.Equal(t, 1, wallet.calls)
+}
+
+// ResolveExitBatch returns the same admission the daemon sent on submit.
+func (s *batchWalletClient) ResolveExitBatch(_ context.Context,
+	_ *wavewalletrpc.ResolveExitBatchRequest, _ ...grpc.CallOption) (
+	*wavewalletrpc.ResolveExitBatchResponse, error) {
+
+	return &wavewalletrpc.ResolveExitBatchResponse{
+		Admission: s.response,
+	}, nil
 }
 
 // TestClientExitBatchNeverRetries proves an old server and an ambiguous reply
@@ -114,5 +131,26 @@ func TestClientExitBatchRejectsEmptySelection(t *testing.T) {
 		t.Context(), ExitBatchRequest{},
 	)
 	require.ErrorContains(t, err, "outpoints list is empty")
+	require.Zero(t, wallet.calls)
+}
+
+// SubmitExitBatch simulates a daemon that predates keyed cooperative exits.
+func (s *batchWalletClient) SubmitExitBatch(_ context.Context,
+	_ *wavewalletrpc.SubmitExitBatchRequest, _ ...grpc.CallOption) (
+	*wavewalletrpc.ExitBatchResponse, error) {
+
+	return nil, status.Error(codes.Unimplemented, "keyed exits unavailable")
+}
+
+// TestClientExitBatchKeyNeverFallsBack proves a keyed submit fails closed
+// against an old daemon rather than creating a withdrawal without a receipt.
+func TestClientExitBatchKeyNeverFallsBack(t *testing.T) {
+	t.Parallel()
+	wallet := &batchWalletClient{}
+	client := newExitTestClient(wallet)
+	_, err := client.ExitBatch(t.Context(), ExitBatchRequest{
+		RequestID: "one", Outpoints: []string{"a:0"},
+	})
+	require.Equal(t, codes.Unimplemented, status.Code(err))
 	require.Zero(t, wallet.calls)
 }
