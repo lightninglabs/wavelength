@@ -393,7 +393,11 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/unroll.<
   lookup, durable child start, and optional state refinement run outside the
   registry turn under a registry-owned context. Temporary height errors retry
   with capped backoff while the accepted job remains pending. Each lookup is
-  bounded and shutdown cancels the retry. `childAdmissionResultMsg`
+  bounded and shutdown cancels the retry. Per-exit retries log at debug.
+  When the first retry reaches the backoff cap, the registry logs one info
+  summary with the count of exits waiting for height, the oldest wait and
+  the backend error. Only the last retry to succeed logs recovery. Shutdown
+  clears tracking without reporting recovery. `childAdmissionResultMsg`
   serializes their results with terminal bookkeeping; child identity fences
   stale results from a replacement with the same actor ID. Shutdown cancels
   and joins these observers before returning. Restored pending records start

@@ -334,6 +334,12 @@ type registryBehavior struct {
 
 	proofNodeFloorAlerts *proofNodeFloorAlertDeduper
 
+	// Admission workers share one outage report. Their lock never guards
+	// the actor-owned pending and active maps.
+	heightRetryMu       sync.Mutex
+	heightRetryStarts   map[wire.OutPoint]time.Time
+	heightRetryReported bool
+
 	spawnFunc func(context.Context, wire.OutPoint) (*VTXOUnrollActor, error)
 }
 
@@ -805,7 +811,7 @@ func (r *registryBehavior) startAdmittedChild(req *EnsureUnrollRequest,
 	r.workers.Add(1)
 	go func() {
 		defer r.workers.Done()
-		height, err := r.queryAdmissionHeight(ownerCtx)
+		height, err := r.queryAdmissionHeight(ownerCtx, target)
 		if err != nil {
 			return
 		}
@@ -818,9 +824,10 @@ func (r *registryBehavior) startAdmittedChild(req *EnsureUnrollRequest,
 // queryAdmissionHeight retains accepted work across transient backend errors.
 // Each lookup is bounded; retries use the registry's capped backoff and end
 // when shutdown cancels the admission owner.
-func (r *registryBehavior) queryAdmissionHeight(ctx context.Context) (int32,
-	error) {
+func (r *registryBehavior) queryAdmissionHeight(ctx context.Context,
+	target wire.OutPoint) (int32, error) {
 
+	started := time.Now()
 	for attempt := 0; ; attempt++ {
 		lookupCtx, cancel := context.WithTimeout(
 			ctx, childAdmissionTimeout,
@@ -833,7 +840,23 @@ func (r *registryBehavior) queryAdmissionHeight(ctx context.Context) (int32,
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		timer := time.NewTimer(persistRetryDelay(attempt))
+		// Track only workers that actually retry. A successful first
+		// lookup must not clear another exit's outage.
+		if attempt == 0 {
+			defer r.finishHeightRetry(ctx, target)
+		}
+
+		delay := persistRetryDelay(attempt)
+		r.log.DebugS(ctx, "Retrying unroll admission height lookup",
+			slog.String("outpoint", target.String()),
+			slog.String("actor_id", actorIDForTarget(target)),
+			slog.Int("attempt", attempt+1),
+			slog.Duration("retry_delay", delay),
+			slog.String("err", err.Error()),
+		)
+		r.recordHeightRetry(ctx, target, started, delay, err)
+
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -842,6 +865,58 @@ func (r *registryBehavior) queryAdmissionHeight(ctx context.Context) (int32,
 
 		case <-timer.C:
 		}
+	}
+}
+
+// recordHeightRetry reports the first worker to reach the backoff cap.
+// Count only exits waiting for height, excluding other pending startup work.
+func (r *registryBehavior) recordHeightRetry(ctx context.Context,
+	target wire.OutPoint, started time.Time, delay time.Duration,
+	err error) {
+
+	r.heightRetryMu.Lock()
+	defer r.heightRetryMu.Unlock()
+
+	if r.heightRetryStarts == nil {
+		r.heightRetryStarts = make(map[wire.OutPoint]time.Time)
+	}
+	r.heightRetryStarts[target] = started
+	if delay < maxPersistRetryDelay || r.heightRetryReported {
+		return
+	}
+
+	// Scan once per outage so an earlier, recovered exit cannot inflate
+	// the oldest wait.
+	oldest := started
+	for _, start := range r.heightRetryStarts {
+		if start.Before(oldest) {
+			oldest = start
+		}
+	}
+	r.heightRetryReported = true
+	r.log.InfoS(ctx, "Unroll exits waiting for chain height",
+		slog.Int("pending_count", len(r.heightRetryStarts)),
+		slog.Duration("oldest_wait", time.Since(oldest)),
+		slog.String("err", err.Error()),
+	)
+}
+
+// finishHeightRetry rearms the report once all retries drain. Shutdown also
+// drains the workers, but says nothing about backend recovery.
+func (r *registryBehavior) finishHeightRetry(ctx context.Context,
+	target wire.OutPoint) {
+
+	r.heightRetryMu.Lock()
+	defer r.heightRetryMu.Unlock()
+
+	delete(r.heightRetryStarts, target)
+	if len(r.heightRetryStarts) != 0 || !r.heightRetryReported {
+		return
+	}
+
+	r.heightRetryReported = false
+	if ctx.Err() == nil {
+		r.log.InfoS(ctx, "Unroll admission height lookups recovered")
 	}
 }
 
