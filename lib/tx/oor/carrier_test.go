@@ -9,8 +9,9 @@ import (
 	"pgregory.net/rapid"
 )
 
-// TestPlanAssetCarriersScenarios covers boarded-only, OOR-only, mixed,
-// consolidation, exact-consumption, and rejection cases.
+// TestPlanAssetCarriersScenarios covers single-input, consolidation,
+// multi-input, exact-lease, sub-floor, and rejection cases under the unified
+// carrier pool model.
 func TestPlanAssetCarriersScenarios(t *testing.T) {
 	t.Parallel()
 
@@ -23,11 +24,10 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "first OOR partial send from boarded leaf",
+			name: "partial send reclaims full input carrier",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: 2_500,
-					Origin: CarrierOriginRound,
 				}},
 				NewAssetLeafCount: 2,
 				OutputFloor:       floor,
@@ -36,17 +36,15 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			want: CarrierPlan{
 				NewAssetLeafCarrier: floor,
 				NewAssetLeafTotal:   2_000,
-				SenderChange:        2_500,
-				ReclaimedCarriers:   0,
-				OperatorChange:      8_000,
+				ReclaimedCarriers:   2_500,
+				OperatorChange:      10_500,
 			},
 		},
 		{
-			name: "subsequent OOR full send reclaims float carrier",
+			name: "full send reclaims floor carrier",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: floor,
-					Origin: CarrierOriginOOR,
 				}},
 				NewAssetLeafCount: 1,
 				OutputFloor:       floor,
@@ -55,7 +53,6 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			want: CarrierPlan{
 				NewAssetLeafCarrier: floor,
 				NewAssetLeafTotal:   1_000,
-				SenderChange:        0,
 				ReclaimedCarriers:   1_000,
 				OperatorChange:      5_000,
 			},
@@ -66,15 +63,12 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 				Inputs: []CarrierInput{
 					{
 						Amount: floor,
-						Origin: CarrierOriginOOR,
 					},
 					{
 						Amount: floor,
-						Origin: CarrierOriginOOR,
 					},
 					{
 						Amount: floor,
-						Origin: CarrierOriginOOR,
 					},
 				},
 				NewAssetLeafCount: 1,
@@ -84,26 +78,22 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			want: CarrierPlan{
 				NewAssetLeafCarrier: floor,
 				NewAssetLeafTotal:   1_000,
-				SenderChange:        0,
 				ReclaimedCarriers:   3_000,
 				OperatorChange:      3_000,
 			},
 		},
 		{
-			name: "mixed boarded and OOR inputs",
+			name: "mixed carrier sizes all reclaim into float",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{
 					{
 						Amount: 1_500,
-						Origin: CarrierOriginRound,
 					},
 					{
 						Amount: floor,
-						Origin: CarrierOriginOOR,
 					},
 					{
 						Amount: 2_000,
-						Origin: CarrierOriginRound,
 					},
 				},
 				NewAssetLeafCount: 2,
@@ -113,62 +103,32 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			want: CarrierPlan{
 				NewAssetLeafCarrier: floor,
 				NewAssetLeafTotal:   2_000,
-				SenderChange:        3_500,
-				ReclaimedCarriers:   1_000,
-				OperatorChange:      5_000,
+				ReclaimedCarriers:   4_500,
+				OperatorChange:      8_500,
 			},
 		},
 		{
-			name: "exact lease leaves zero operator change",
+			name: "330-sat floor partial send reclaims carrier",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
-					Amount: 2_000,
-					Origin: CarrierOriginRound,
+					Amount: 330,
 				}},
 				NewAssetLeafCount: 2,
-				OutputFloor:       floor,
-				LeaseValue:        2_000,
+				OutputFloor:       330,
+				LeaseValue:        660,
 			},
 			want: CarrierPlan{
-				NewAssetLeafCarrier: floor,
-				NewAssetLeafTotal:   2_000,
-				SenderChange:        2_000,
-				ReclaimedCarriers:   0,
-				OperatorChange:      0,
+				NewAssetLeafCarrier: 330,
+				NewAssetLeafTotal:   660,
+				ReclaimedCarriers:   330,
+				OperatorChange:      330,
 			},
-		},
-		{
-			name: "reject unspecified carrier origin",
-			req: CarrierPlanRequest{
-				Inputs: []CarrierInput{{
-					Amount: floor,
-					Origin: CarrierOriginUnspecified,
-				}},
-				NewAssetLeafCount: 1,
-				OutputFloor:       floor,
-				LeaseValue:        5_000,
-			},
-			wantErr: "carrier origin 0 is invalid",
-		},
-		{
-			name: "reject dust sender change",
-			req: CarrierPlanRequest{
-				Inputs: []CarrierInput{{
-					Amount: floor - 1,
-					Origin: CarrierOriginRound,
-				}},
-				NewAssetLeafCount: 1,
-				OutputFloor:       floor,
-				LeaseValue:        5_000,
-			},
-			wantErr: "sender Bitcoin change 999 sat is below",
 		},
 		{
 			name: "reject lease below required floors",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: floor,
-					Origin: CarrierOriginOOR,
 				}},
 				NewAssetLeafCount: 2,
 				OutputFloor:       floor,
@@ -180,8 +140,7 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			name: "reject dust operator change",
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
-					Amount: 2_000,
-					Origin: CarrierOriginRound,
+					Amount: 400,
 				}},
 				NewAssetLeafCount: 2,
 				OutputFloor:       floor,
@@ -203,7 +162,6 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: floor,
-					Origin: CarrierOriginRound,
 				}},
 				NewAssetLeafCount: 0,
 				OutputFloor:       floor,
@@ -216,7 +174,6 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: floor,
-					Origin: CarrierOriginRound,
 				}},
 				NewAssetLeafCount: 1,
 				OutputFloor:       0,
@@ -229,7 +186,6 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			req: CarrierPlanRequest{
 				Inputs: []CarrierInput{{
 					Amount: 0,
-					Origin: CarrierOriginRound,
 				}},
 				NewAssetLeafCount: 1,
 				OutputFloor:       floor,
@@ -258,8 +214,7 @@ func TestPlanAssetCarriersScenarios(t *testing.T) {
 			}
 			require.Equal(
 				t, totalInputs+tc.req.LeaseValue,
-				got.NewAssetLeafTotal+got.SenderChange+
-					got.OperatorChange,
+				got.NewAssetLeafTotal+got.OperatorChange,
 			)
 		})
 	}
@@ -280,20 +235,13 @@ func TestPlanAssetCarriersConservationProperty(t *testing.T) {
 		inputs := make([]CarrierInput, numInputs)
 		var totalInputCarriers btcutil.Amount
 		for i := range inputs {
-			roundCreated := rapid.Bool().Draw(rt, "round_created")
-			origin := CarrierOriginOOR
-			amt := floor
-			if roundCreated {
-				origin = CarrierOriginRound
-				amt = btcutil.Amount(
-					rapid.Int64Range(
-						int64(floor), 1_000_000,
-					).Draw(rt, "round_carrier"),
-				)
-			}
+			amt := btcutil.Amount(
+				rapid.Int64Range(
+					1, 1_000_000,
+				).Draw(rt, "input_carrier"),
+			)
 			inputs[i] = CarrierInput{
 				Amount: amt,
-				Origin: origin,
 			}
 			totalInputCarriers += amt
 		}
@@ -312,35 +260,21 @@ func TestPlanAssetCarriersConservationProperty(t *testing.T) {
 			OutputFloor:       floor,
 			LeaseValue:        leaseValue,
 		})
-		if err != nil {
-			// The only valid rejection for well-formed inputs with
-			// leaseValue >= required is sub-floor operator change.
-			var reclaimed btcutil.Amount
-			for _, in := range inputs {
-				if in.Origin == CarrierOriginOOR {
-					reclaimed += in.Amount
-				}
-			}
-			opChange := extra + reclaimed
-			require.Greater(rt, opChange, btcutil.Amount(0))
-			require.Less(rt, opChange, floor)
+		if extra+totalInputCarriers < floor {
+			require.ErrorContains(rt, err, "below output floor")
 
 			return
 		}
+		require.NoError(rt, err)
 
 		require.Equal(rt, floor, plan.NewAssetLeafCarrier)
 		require.Equal(rt, required, plan.NewAssetLeafTotal)
+		require.Equal(rt, totalInputCarriers, plan.ReclaimedCarriers)
 		require.Equal(
 			rt, totalInputCarriers+leaseValue,
-			plan.NewAssetLeafTotal+plan.SenderChange+
-				plan.OperatorChange,
+			plan.NewAssetLeafTotal+plan.OperatorChange,
 		)
-		if plan.SenderChange != 0 {
-			require.GreaterOrEqual(rt, plan.SenderChange, floor)
-		}
-		if plan.OperatorChange != 0 {
-			require.GreaterOrEqual(rt, plan.OperatorChange, floor)
-		}
+		require.GreaterOrEqual(rt, plan.OperatorChange, floor)
 	})
 }
 

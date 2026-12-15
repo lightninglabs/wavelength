@@ -78,14 +78,6 @@ type TransferInput struct {
 	// signatures. The input carries no ClientKey; its policy template and
 	// owner leaf come from the lease.
 	OperatorFunded bool
-
-	// TaprootAssetCarrierOrigin records whether an asset input's carrier
-	// was funded by a round (CarrierOriginRound, returns to the sender as
-	// plain Bitcoin change) or by an operator carrier float during a prior
-	// OOR transfer (CarrierOriginOOR, reclaimed into operator float
-	// change). Must be CarrierOriginUnspecified for non-asset inputs and
-	// explicitly set to Round or OOR for every asset-bearing input.
-	TaprootAssetCarrierOrigin oortx.CarrierOrigin
 }
 
 // ExternalTaprootScriptSignature carries one externally produced tapscript
@@ -354,8 +346,7 @@ func (i *TransferInput) validateOperatorFunded() error {
 			"operator key")
 
 	case i.VTXO.TaprootAssetRoot != nil || i.VTXO.TaprootAssetRef != "" ||
-		i.VTXO.TaprootAssetAmount != 0 ||
-		i.TaprootAssetCarrierOrigin != oortx.CarrierOriginUnspecified:
+		i.VTXO.TaprootAssetAmount != 0:
 		return fmt.Errorf("operator-funded input cannot carry a " +
 			"taproot asset")
 	}
@@ -395,25 +386,12 @@ func (i *TransferInput) validateTaprootAssetMetadata() error {
 	hasAmt := i.VTXO.TaprootAssetAmount != 0
 
 	if !hasRoot && !hasRef && !hasAmt {
-		if i.TaprootAssetCarrierOrigin !=
-			oortx.CarrierOriginUnspecified {
-			return fmt.Errorf("carrier origin requires an " +
-				"asset-bearing vtxo")
-		}
-
 		return nil
 	}
 
 	if !hasRoot {
 		return fmt.Errorf("vtxo asset metadata requires a commitment " +
 			"root")
-	}
-
-	switch i.TaprootAssetCarrierOrigin {
-	case oortx.CarrierOriginRound, oortx.CarrierOriginOOR:
-	default:
-		return fmt.Errorf("asset-bearing vtxo requires an explicit " +
-			"carrier origin (round or oor)")
 	}
 
 	asset := &oortx.RecipientAsset{

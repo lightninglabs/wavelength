@@ -262,8 +262,8 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 	saveAssetVTXO(0x02, 300, 1_000, 1)
 
 	// Dry-run merges both inputs (400 + 300 = 700), leaves 150 asset
-	// change, and returns ONLY the round-originated 1200 sat carrier as
-	// sender BTC change (the OOR input's 1000 sat is operator-reclaimed).
+	// change, and produces no sender BTC change output because all spent
+	// asset carriers reclaim into the operator's carrier pool.
 	preview, err := rpcSrv.SendAssetOOR(
 		t.Context(), &waverpc.SendAssetOORRequest{
 			AssetRef: testAssetOORRef,
@@ -280,7 +280,7 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 	require.Equal(t, "preview", preview.Status)
 	require.EqualValues(t, 2, preview.SelectedInputCount)
 	require.EqualValues(t, 150, preview.AssetChangeAmount)
-	require.EqualValues(t, 1_200, preview.SenderBtcChangeSat)
+	require.Zero(t, preview.SenderBtcChangeSat)
 	require.Empty(t, preview.SessionId)
 
 	// When assets engine is disabled, SendAssetOOR fails closed.
@@ -296,9 +296,10 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 }
 
 // TestSendAssetOORCarrierFloor330 verifies that an advertised 330-sat asset
-// carrier floor allows spending a 330-sat round-origin asset leaf independently
-// of the 1,000-sat plain Bitcoin VTXO minimum, while legacy operators without
-// the field keep the 1,000-sat floor.
+// carrier floor lowers the lease sizing independently of the 1,000-sat plain
+// Bitcoin VTXO minimum, and that spending a 330-sat leaf against a 1,000-sat
+// floor tops up the lease request so operator float change still meets the
+// floor.
 func TestSendAssetOORCarrierFloor330(t *testing.T) {
 	t.Parallel()
 
@@ -380,19 +381,56 @@ func TestSendAssetOORCarrierFloor330(t *testing.T) {
 		DryRun: true,
 	}
 
-	// Without asset_carrier_floor_sat, the legacy 1,000-sat floor rejects
-	// a 330-sat round-origin carrier change.
-	_, err = rpcSrv.SendAssetOOR(t.Context(), req)
-	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	// Without asset_carrier_floor_sat, the legacy 1,000-sat floor applies.
+	// Spending a 330-sat leaf for 2 new leaves tops up the lease request
+	// from 2,000 sat to 2,670 sat so OperatorChange == 1,000 sat meets the
+	// floor rather than failing after leasing a float.
+	terms, err := rpcSrv.server.fetchOperatorTerms(t.Context())
+	require.NoError(t, err)
+	legacyFloor := terms.EffectiveAssetCarrierFloor()
+	require.Equal(t, btcutil.Amount(1_000), legacyFloor)
 
-	// Advertising a 330-sat asset carrier floor accepts the 330-sat leaf
-	// while keeping MinVtxoAmountSat at 1,000 sats.
+	legacyInputs := []oortx.CarrierInput{{Amount: 330}}
+	legacyLeaseSat, err := requiredAssetOORLeaseSat(
+		legacyInputs, 2, legacyFloor,
+	)
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(2_670), legacyLeaseSat)
+	legacyPlan, err := oortx.PlanAssetCarriers(oortx.CarrierPlanRequest{
+		Inputs:            legacyInputs,
+		NewAssetLeafCount: 2,
+		OutputFloor:       legacyFloor,
+		LeaseValue:        legacyLeaseSat,
+	})
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(1_000), legacyPlan.OperatorChange)
+
+	// Advertising a 330-sat asset carrier floor lowers the effective
+	// carrier floor independently of MinVtxoAmountSat (1,000 sats) and
+	// needs only 660 sat for 2 leaves with no top-up.
 	infoResp.AssetCarrierFloorSat = 330
+	terms, err = rpcSrv.server.fetchOperatorTerms(t.Context())
+	require.NoError(t, err)
+	floor330 := terms.EffectiveAssetCarrierFloor()
+	require.Equal(t, btcutil.Amount(330), floor330)
+
+	lease330Sat, err := requiredAssetOORLeaseSat(legacyInputs, 2, floor330)
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(660), lease330Sat)
+	plan330, err := oortx.PlanAssetCarriers(oortx.CarrierPlanRequest{
+		Inputs:            legacyInputs,
+		NewAssetLeafCount: 2,
+		OutputFloor:       floor330,
+		LeaseValue:        lease330Sat,
+	})
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(330), plan330.OperatorChange)
+
 	preview, err := rpcSrv.SendAssetOOR(t.Context(), req)
 	require.NoError(t, err)
 	require.Equal(t, "preview", preview.Status)
 	require.EqualValues(t, 300, preview.AssetChangeAmount)
-	require.EqualValues(t, 330, preview.SenderBtcChangeSat)
+	require.Zero(t, preview.SenderBtcChangeSat)
 }
 
 // TestSendAssetOORRollsBackSelectionOnLoadFailure verifies that when loading

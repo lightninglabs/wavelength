@@ -753,9 +753,10 @@ and destination policy (`arkscript.ValidatePolicy`), checks idempotency against
 canonical v2 `oor.OutgoingAssetReplay` identity, reserves up to
 `tapassets.MaxOORAssetInputs` live asset VTXOs via
 `SelectAndLockAssetVTXOsRequest` (with a single deferred detached-context
-unlock on failure), validates local carrier preconditions before leasing an
-operator carrier float via authenticated `LeaseOORCarrier`, plans carrier
-allocation (`oortx.PlanAssetCarriers`), builds the asset transitions on
+unlock on failure), leases an operator carrier float via authenticated
+`LeaseOORCarrier`, plans carrier allocation (`oortx.PlanAssetCarriers`,
+reclaiming all spent asset carriers into operator float change with no sender
+Bitcoin change output), builds the asset transitions on
 `s.assetClient` (`tapassets.BuildOORTransfer`) against lineage-scoped input
 proof verifiers and current-operator checkpoint leaves, attaches composed
 tapleaf scripts onto `oor.PreparedSubmitPackage`, and hands it to

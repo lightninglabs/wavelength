@@ -158,7 +158,7 @@ const (
 	transferInputTaprootAssetRefRecordType    tlv.Type = 23
 	transferInputTaprootAssetAmountRecordType tlv.Type = 25
 	transferInputOperatorFundedRecordType     tlv.Type = 27
-	transferInputAssetCarrierOriginRecordType tlv.Type = 29
+	_                                         tlv.Type = 29 // reserved
 )
 
 const (
@@ -1680,15 +1680,6 @@ func appendTransferInputAssetRecords(records []tlv.Record,
 			),
 		)
 	}
-	if input.TaprootAssetCarrierOrigin != oortx.CarrierOriginUnspecified {
-		carrierOrigin := uint8(input.TaprootAssetCarrierOrigin)
-		records = append(
-			records, tlv.MakePrimitiveRecord(
-				transferInputAssetCarrierOriginRecordType,
-				&carrierOrigin,
-			),
-		)
-	}
 
 	return records
 }
@@ -1718,7 +1709,6 @@ func decodeTransferInputSnapshot(raw []byte) (*TransferInputSnapshot, error) {
 		assetRefRaw        []byte
 		assetAmount        uint64
 		operatorFunded     uint8
-		carrierOrigin      uint8
 	)
 
 	records := []tlv.Record{
@@ -1798,10 +1788,6 @@ func decodeTransferInputSnapshot(raw []byte) (*TransferInputSnapshot, error) {
 		tlv.MakePrimitiveRecord(
 			transferInputOperatorFundedRecordType, &operatorFunded,
 		),
-		tlv.MakePrimitiveRecord(
-			transferInputAssetCarrierOriginRecordType,
-			&carrierOrigin,
-		),
 	}
 
 	if _, err := decodeBoundedRecords(
@@ -1852,9 +1838,6 @@ func decodeTransferInputSnapshot(raw []byte) (*TransferInputSnapshot, error) {
 		RequiredSequence:   requiredSequence,
 		RequiredLockTime:   requiredLockTime,
 		OperatorFunded:     operatorFunded != 0,
-		TaprootAssetCarrierOrigin: oortx.CarrierOrigin(
-			carrierOrigin,
-		),
 	}
 	if asset != nil {
 		root := asset.Root

@@ -15,8 +15,9 @@ import (
 )
 
 // OORCarrierLease is a reservation of one operator carrier-float VTXO. The
-// transfer spends the float whole: the new asset-leaf carriers come out of it
-// and the residual returns to the float pkScript as the operator's change.
+// transfer spends the float whole: the new asset-leaf carriers come out of it,
+// and the residual plus all reclaimed asset input carriers return to the float
+// pkScript as the operator's change.
 type OORCarrierLease struct {
 	// Outpoint identifies the leased float VTXO.
 	Outpoint wire.OutPoint
