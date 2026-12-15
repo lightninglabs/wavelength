@@ -32,6 +32,10 @@ func TestReconstructSentinel(t *testing.T) {
 			ErrInvalidSendIntent,
 		},
 		{
+			wavewalletrpc.ReasonInsufficientFunds,
+			ErrInsufficientFunds,
+		},
+		{
 			wavewalletrpc.ReasonAmountRequired,
 			ErrAmountRequired,
 		},

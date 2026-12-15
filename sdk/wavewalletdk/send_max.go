@@ -63,9 +63,7 @@ func (c *Client) prepareMaxSend(ctx context.Context, req PrepareSendRequest) (
 	}
 	var coins []btcutil.Amount
 	for _, v := range listed.GetVtxos() {
-		if v.GetStatus() == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
-			v.GetAssetRef() == "" && v.GetAmountSat() > 0 {
-
+		if v.IsLiveBitcoin() {
 			coins = append(coins, btcutil.Amount(v.GetAmountSat()))
 		}
 	}
@@ -381,36 +379,9 @@ func maxQuoteFundable(coins []btcutil.Amount, floor btcutil.Amount,
 			req.MaxCreditSat-cp.GetCreditAppliedSat() {
 		return false
 	}
-	remaining := append([]btcutil.Amount(nil), coins...)
-	sort.Slice(
-		remaining,
-		func(i, j int) bool { return remaining[i] > remaining[j] },
-	)
-	for _, target := range []uint64{
-		cp.GetCreditTopupSat(),
-		q.GetAmountSat(),
-	} {
-		if target == 0 {
-			continue
-		}
-		res, err := coinselect.LargestFirst(remaining,
-			func(v btcutil.Amount) btcutil.Amount { return v },
-			coinselect.Request{
-				Target:    btcutil.Amount(target),
-				MinChange: floor,
-			},
-		)
-		if err != nil {
-			return false
-		}
-		remaining = remaining[len(res.Selected):]
-		if res.Change > 0 {
-			remaining = append(remaining, res.Change)
-			sort.Slice(remaining, func(i, j int) bool {
-				return remaining[i] > remaining[j]
-			})
-		}
-	}
 
-	return true
+	topup := btcutil.Amount(cp.GetCreditTopupSat())
+	payment := btcutil.Amount(q.GetAmountSat())
+
+	return coinselect.SelectSequential(coins, floor, topup, payment) == nil
 }

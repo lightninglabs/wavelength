@@ -87,6 +87,10 @@ var (
 	ErrBalanceLimitExceeded = errors.New("amount would exceed the " +
 		"maximum allowed wallet balance")
 
+	// ErrInsufficientFunds means the live Bitcoin outputs cannot cover
+	// the invoice quote or would leave change below the minimum.
+	ErrInsufficientFunds = errors.New("insufficient spendable funds")
+
 	// ErrCreditReceiveUnavailable reports that a sub-dust receive was
 	// routed to the operator's credit subsystem but the swap server did not
 	// complete the credit request (it timed out or errored). It is distinct

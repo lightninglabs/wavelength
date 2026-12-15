@@ -1,6 +1,7 @@
 package coinselect
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -209,4 +210,35 @@ func TestLargestFirstDoesNotMutateInput(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, before, candidates)
+}
+
+// TestSelectSequential verifies that every spend sees only the remaining
+// coins and the previous spend's change. The input snapshot stays reusable.
+func TestSelectSequential(t *testing.T) {
+	t.Parallel()
+
+	check := func(inputs []btcutil.Amount, want error,
+		targets ...btcutil.Amount) {
+
+		t.Helper()
+
+		before := slices.Clone(inputs)
+		err := SelectSequential(inputs, 1000, targets...)
+		require.ErrorIs(t, err, want, "targets %v", targets)
+		require.Equal(t, before, inputs)
+	}
+
+	// Zero legs need no input. Reject invalid or unfunded legs.
+	check(nil, nil, 0, 0)
+	check(nil, ErrNoCandidates, 0, 1000)
+	check(nil, ErrInvalidTarget, -1)
+
+	// Each spend must make valid change, even if their sum fits.
+	check([]btcutil.Amount{2500}, ErrChangeBelowMin, 2000, 500)
+	check([]btcutil.Amount{3500}, ErrChangeBelowMin, 1000, 2000)
+	check([]btcutil.Amount{2500}, ErrSelectionShortfall, 1000, 1600)
+
+	// The first spend returns 2000 sat. Sorting it ahead of the
+	// remaining 500 sat lets the second spend match exactly.
+	check([]btcutil.Amount{500, 3000}, nil, 1000, 2000)
 }

@@ -8,6 +8,7 @@ package coinselect
 
 import (
 	"errors"
+	"slices"
 	"sort"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -102,17 +103,21 @@ func LargestFirst[T any](candidates []T, amount AmountFunc[T],
 		return selectAll(candidates, amount)
 	}
 
+	return selectLargestFirst(slices.Clone(candidates), amount, req)
+}
+
+// selectLargestFirst sorts an owned slice in place. The selected inputs
+// form a prefix, so a later payment can reuse the unspent suffix.
+func selectLargestFirst[T any](sorted []T, amount AmountFunc[T],
+	req Request) (Result[T], error) {
+
 	if req.Target <= 0 {
 		return Result[T]{}, ErrInvalidTarget
 	}
-	if len(candidates) == 0 {
+	if len(sorted) == 0 {
 		return Result[T]{}, ErrNoCandidates
 	}
 
-	// Sort a copy by descending amount so the caller's slice is left
-	// untouched and selection is deterministic for distinct amounts.
-	sorted := make([]T, len(candidates))
-	copy(sorted, candidates)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return amount(sorted[i]) > amount(sorted[j])
 	})
@@ -180,4 +185,35 @@ func selectAll[T any](candidates []T, amount AmountFunc[T]) (Result[T], error) {
 	}
 
 	return Result[T]{Selected: selected, Total: total}, nil
+}
+
+// SelectSequential checks each nonzero target in order against a copy of
+// the available coins. Change from one spend is available to the next.
+// It returns the first selection error without modifying the caller's coins.
+func SelectSequential(coins []btcutil.Amount, minChange btcutil.Amount,
+	targets ...btcutil.Amount) error {
+
+	remaining := slices.Clone(coins)
+	amount := func(v btcutil.Amount) btcutil.Amount { return v }
+
+	for _, target := range targets {
+		if target == 0 {
+			continue
+		}
+
+		res, err := selectLargestFirst(remaining, amount, Request{
+			Target:    target,
+			MinChange: minChange,
+		})
+		if err != nil {
+			return err
+		}
+
+		remaining = remaining[len(res.Selected):]
+		if res.Change > 0 {
+			remaining = append(remaining, res.Change)
+		}
+	}
+
+	return nil
 }

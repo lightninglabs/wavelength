@@ -70,6 +70,10 @@ var sentinelMappings = []sentinelMapping{
 		ErrBalanceLimitExceeded, codes.FailedPrecondition,
 		wavewalletrpc.ReasonBalanceLimitExceeded,
 	},
+	{
+		ErrInsufficientFunds, codes.FailedPrecondition,
+		wavewalletrpc.ReasonInsufficientFunds,
+	},
 
 	// A sub-dust receive whose credit request the swap server never
 	// completes is Unavailable (a function of operator/server state, not a
