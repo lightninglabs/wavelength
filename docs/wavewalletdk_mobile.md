@@ -201,6 +201,12 @@ Empty `server_address` and `swap_server_address` values select the endpoint
 for the configured network and transport. They don't disable either service.
 Set the fields explicitly when a mobile host needs a custom or local endpoint.
 
+On mainnet, omitting `wallet_esplora_url` selects the
+[default Esplora endpoint](signet.md#mainnet-esplora-and-fee-estimates)
+for `lwwallet`. This endpoint has no availability guarantee. Set
+`wallet_esplora_url` to a compatible Esplora base URL to override it for
+both chain data and fee estimates.
+
 ```json
 {
   "data_dir": "/data/user/0/<app>/files/wavewalletdk",

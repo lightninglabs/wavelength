@@ -50,6 +50,21 @@ stack must set `wallet.esploraurl` or `wallet.feeurl` explicitly, as in the
 local test-network example below. An explicit value always overrides the
 network default on every network, including mainnet.
 
+### Mainnet Esplora and fee estimates
+
+Lightning Labs operates `mempool.staging.lightningcluster.com` but makes no
+public commitment to its availability, stability, or lifetime. If your app
+needs specific availability guarantees, choose a compatible mainnet Esplora
+endpoint that meets those requirements.
+
+`lwwallet` uses the same Esplora base URL for chain data and fee estimates
+(`/fee-estimates`). Set `wallet.esploraurl` in `waved` or `WalletEsploraURL`
+in the Go SDK to override both.
+
+The optional mempool.space fee provider for `lnd` also defaults to this
+host on mainnet, at `/api/v1/fees/recommended`. It is disabled by default
+and has a separate override, `feeestimation.mempoolspace.url`.
+
 ## Config Resolution
 
 `waved.DefaultConfig()` leaves the two explicit address fields empty. The
