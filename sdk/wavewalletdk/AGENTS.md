@@ -113,33 +113,20 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/wave
 - `CreditPreview`, `SendRail`, `SendQuoteStatus` — embedded in
   `PrepareSendResult`; describe whether a prepared send will draw on
   sat-native server credits and how complete the prepare-time quote is.
-- Asset types and methods (`assets.go`) — `NewAssetFundingAddress`,
-  `ListOwnedAssets`, `DepositAsset`, `ListAssetDeposits` and
-  `BoardAssetDeposit` wrap the daemon's asset RPCs with wrapper-owned DTOs
-  (`AssetFundingAddress`, `OwnedAsset`, `AssetDeposit`). They call
-  `waverpc` directly, so they do not depend on the `wavewalletrpc` tag.
-  Asset amounts are `AssetUnits`, which encode as decimal strings in JSON,
-  since they can exceed the largest integer JavaScript reads exactly from a
-  JSON number. `OwnedAsset` and a confirmed `AssetReceive` carry the `Name`
-  and the `DecimalDisplay` that the issuance declares, for showing units.
-  `AssetDeposit.ClaimTxid` and `Claimed` report a deposit claimed back to
-  the asset backend's wallet, which does not board.
-  `Config.AssetsEnabled` turns on Taproot Assets in the daemon and
-  `Config.AssetGroupKeys` lists the groups it trusts; zero values keep the
-  daemon configuration.
-  `NewAssetAddress`, `ListAssetAddresses`, `ListAssetReceives` and
-  `SyncAssetReceives` receive at a Taproot Asset address (`AssetAddress`,
-  `AssetReceive`). The wallet has one address per asset, which a sender pays
-  any number of times. `Config.AssetCourierAddr` names the proof courier of
-  those addresses and `Config.AssetCourierEndpoints` the couriers reached at
-  another host or with their own TLS certificate; the daemon names no
-  courier by default, and a browser host receives at no address.
-  `EstimateAssetSend`, `SendAsset` and `ListAssetSends` pay a Taproot Asset
-  address (`AssetSendEstimate`, `AssetSend`). `SendAsset` takes a
-  `RequestID`, and a retry with the same ID returns the first send. The
-  backing wallet pays for the anchor transaction; an estimate for a wallet
-  that holds too little reports the shortfall and an address to fund. A
-  browser host pays no address.
+- Asset types and methods (`assets.go`) — `NewAssetBoardingAddress`,
+  `ListAssetBoardingAddresses`, `SyncAssetDeposits`, `ListAssetDeposits`,
+  `BoardAssetDeposit`, and `ClaimAssetDeposit` wrap the daemon's direct
+  Taproot Assets boarding and unilateral claim RPCs with wrapper-owned DTOs
+  (`AssetBoardingAddress`, `AssetDeposit`). They call `waverpc` directly, so
+  they do not depend on the `wavewalletrpc` tag. Asset amounts are
+  `AssetUnits`, which encode as decimal strings in JSON, since they can exceed
+  the largest integer JavaScript reads exactly from a JSON number.
+  `AssetDeposit.ClaimTxid` and `Claimed` report a deposit unilaterally claimed
+  to an external Taproot Assets V2 address, which does not board.
+  `Config.AssetsEnabled` turns on Taproot Assets in the daemon,
+  `Config.AssetGroupKeys` lists trusted groups, `Config.AssetCourierAddr`
+  names the proof courier of direct boarding addresses, and
+  `Config.AssetCourierEndpoints` configures courier dial/TLS overrides.
 - `ErrWalletRPCUnavailable` — sentinel returned by every wallet method
   on builds without the `wavewalletrpc` tag.
 - `ErrSwapRuntimeUnavailable` — back-compat alias for

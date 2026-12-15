@@ -104,8 +104,14 @@ http:
     - selector: waverpc.DaemonService.Board
       post: /v1/daemon/board
       body: "*"
-    - selector: waverpc.DaemonService.DepositAsset
-      post: /v1/daemon/deposit-asset
+    - selector: waverpc.DaemonService.NewAssetBoardingAddress
+      post: /v1/daemon/new-asset-boarding-address
+      body: "*"
+    - selector: waverpc.DaemonService.ListAssetBoardingAddresses
+      post: /v1/daemon/list-asset-boarding-addresses
+      body: "*"
+    - selector: waverpc.DaemonService.SyncAssetDeposits
+      post: /v1/daemon/sync-asset-deposits
       body: "*"
     - selector: waverpc.DaemonService.ListAssetDeposits
       post: /v1/daemon/list-asset-deposits
@@ -115,33 +121,6 @@ http:
       body: "*"
     - selector: waverpc.DaemonService.ClaimAssetDeposit
       post: /v1/daemon/claim-asset-deposit
-      body: "*"
-    - selector: waverpc.DaemonService.ListOwnedAssets
-      post: /v1/daemon/list-owned-assets
-      body: "*"
-    - selector: waverpc.DaemonService.NewAssetFundingAddress
-      post: /v1/daemon/new-asset-funding-address
-      body: "*"
-    - selector: waverpc.DaemonService.NewAssetAddress
-      post: /v1/daemon/new-asset-address
-      body: "*"
-    - selector: waverpc.DaemonService.ListAssetAddresses
-      post: /v1/daemon/list-asset-addresses
-      body: "*"
-    - selector: waverpc.DaemonService.ListAssetReceives
-      post: /v1/daemon/list-asset-receives
-      body: "*"
-    - selector: waverpc.DaemonService.SyncAssetReceives
-      post: /v1/daemon/sync-asset-receives
-      body: "*"
-    - selector: waverpc.DaemonService.EstimateAssetSend
-      post: /v1/daemon/estimate-asset-send
-      body: "*"
-    - selector: waverpc.DaemonService.SendAsset
-      post: /v1/daemon/send-asset
-      body: "*"
-    - selector: waverpc.DaemonService.ListAssetSends
-      post: /v1/daemon/list-asset-sends
       body: "*"
     - selector: waverpc.DaemonService.JoinNextRound
       post: /v1/daemon/join-next-round

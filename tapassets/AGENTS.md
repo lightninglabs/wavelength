@@ -2,42 +2,45 @@
 
 ## Purpose
 
-Builds asset boarding outputs (`Onboarder`), caller-funded batch anchors
-(`BatchAnchorCommitter`), and asset VTXO trees (`BuildAssetTree`) through
-tap-sdk, and verifies a client's asset VTXO before it signs (`VTXOVerifier`).
-Durable journals retain committed packages for restart recovery.
+Builds direct Taproot Assets V2 boarding addresses (`NewDirectBoardingAddress`),
+external V2 claims (`Claimer`), caller-funded batch anchors
+(`BatchAnchorCommitter`), asset VTXO trees (`BuildAssetTree`), and OOR asset
+transfers (`BuildOORTransfer`) through tap-sdk, and verifies a client's asset
+VTXO before it signs (`VTXOVerifier`). Durable journals retain committed
+packages for restart recovery.
 
 ## Key Types
 
-- `Onboarder` — Moves asset wallet inventory into a composed boarding output that
-  an `OnboardingFunder` pays for, returns asset change, and journals the owner
-  keys, funded template, sealed package, and signed transaction.
-- `OnboardingFunder` — The wallet that pays an onboarding's Bitcoin: fee
-  estimates, funding an outputs-only template without signing it, leases, and
-  signing its own inputs. The asset backend signs the asset anchors at
-  publish.
+- `NewDirectBoardingAddress` / `BuildDirectBoardingTapscriptSibling`
+  (`onboarding_direct.go`) — Builds a Taproot Assets V2 address whose anchor
+  internal key is `ARKNUMSKey` and whose tapscript sibling is the 2-leaf Ark
+  boarding policy, enabling direct 1-tx onboarding from any Taproot Assets
+  wallet without a local L1 asset wallet.
+- `IsSingleInputSigHashNoneWitness` (`batch_anchor.go`) — Recognizes 65-byte
+  1-input `SIGHASH_NONE` Schnorr witnesses so `BatchAnchorCommitter` isolates
+  them into single-input virtual packets (`SingleInput: true`) under unique
+  per-input OP_TRUE script keys, and `TreeMaterializer` merges shared-issuance
+  batch leaves at the tree root carrying co-input proof paths into children.
 - `Claimer` / `ClaimRequest` — Spends a confirmed composed output through
-  its owner's exit leaf and moves the asset to keys the asset wallet derives,
-  so it becomes an ordinary holding. The claim keeps the output's full value
-  and adds a zero-value P2A anchor, so the caller relays it with a CPFP
-  child. The journal pins the derived keys before the commit and the signed
-  transaction before the publish. `Prepare` signs a claim without recording
-  it in the asset backend, so the caller can record it first. A claimed output holds one input
-  per issuance of its asset, and a claim always supplies their proof files
-  with the publish, since the backend may never have seen their history. The
-  journal's request digest leaves the proof files out, so a proof rebuilt
-  after a reorganization still serves a journaled claim.
+  its owner's exit leaf to a required external Taproot Assets V2
+  `DestinationAddress` (`AssetScriptV2Address`, triggering automatic courier
+  proof delivery). `ClaimInput.UseBackendSigner` asks the asset backend to
+  sign direct V2 boarding script keys directly rather than supplying an
+  OP_TRUE witness. The claim keeps the output's full value and adds a
+  zero-value P2A anchor, so the caller relays it with a CPFP child. The
+  journal pins the destination before the commit and the signed transaction
+  before the publish. `Prepare` signs a claim without recording it in the
+  asset backend, so the caller can record it first. A claimed output holds one
+  input per issuance of its asset, and a claim always supplies their proof
+  files with the publish, since the backend may never have seen their history.
+  The journal's request digest leaves the proof files out, so a proof rebuilt
+  after a reorganization still serves a journaled claim. `HasJournal` reports
+  whether a claim journal entry already exists for a request ID.
   `DecodeAssetVTXOClaimInputs` reads, for each issuance an asset VTXO's leaf
   holds, the proof path down to the leaf and the OP_TRUE witness from the
-  leaf's sealed package. A leaf transition that merges inputs extends the
-  path of its first virtual input, which its proof spends, and carries the
-  other inputs' paths as co-input paths.
-- `SelectOnboardingProofs` / `ExportOnboardedProofs` — Pick and export the
-  confirmed proofs of the spendable asset anchors (BIP-86 and UniquePedersen)
-  that fund an onboarding (smallest covering anchor, else a single-issuance
-  pool, else largest anchors across issuances up to `MaxTransitionInputs`
-  distinct issuances and inputs per issuance), and export every onboarding
-  leaf proof once the transfer confirms (`ErrOnboardedProofPending` before).
+  leaf's sealed package. A leaf transition that merges inputs extends the path
+  of its first virtual input, which its proof spends, and carries the other
+  inputs' paths as co-input paths.
 - `BatchAnchorCommitter` — Creates caller-funded asset batch outputs.
   `DeriveScript` produces the batch output script before funding, `Commit`
   seals the transfer package against a funded PSBT, and `Publish` records the
@@ -98,8 +101,9 @@ Durable journals retain committed packages for restart recovery.
   into), `lib/arkscript` (leaf policy construction for
   `StandardVTXOLeafAnchor`), `lib/tx/psbtutil` (PSBT encode/decode).
 - **Depended on by**: `waved`, which installs `VTXOVerifier` on the round
-  actor when `assets.enabled` is set, and funds asset deposits from its own
-  wallet through `Onboarder`.
+  actor when `assets.enabled` is set, creates direct V2 boarding addresses
+  via `NewDirectBoardingAddress`, and claims unboarded deposits and unrolled
+  asset VTXOs to external V2 addresses through `Claimer`.
   Operator-side batch APIs have no production caller in this repository.
 - **Sends** / **Receives**: none. This is a synchronous library, not an actor;
   it exchanges no mailbox messages.
@@ -140,29 +144,6 @@ Durable journals retain committed packages for restart recovery.
   transitions still in the path.
 - An empty `Witness` on a source or root input asks the backend to sign that asset
   input; a non-empty stack is taken as caller-supplied authorization.
-- **The funder pays, and the backend only commits.** The funder sees an outputs-only
-  template whose asset outputs are reduced, down to dust, by the spent
-  anchors' value net of the fee for their key-path weight, so it selects only
-  what the anchors leave uncovered; anchor value beyond that goes to its
-  change. The Onboarder then lays the transaction out as anchors, funder
-  inputs, asset outputs, funder change, and commits it caller-funded exact,
-  so the backend adds no input or output. The funder may reorder what it funds; only
-  its inputs and change are taken from its template. Each funder input must
-  spend a native SegWit output (`NativeSegWitScript`), since a scriptSig
-  would change the txid the backend seals. Fee rates stay in sat/kWU throughout.
-- **Funded coins are journaled before the commit.** A retry reuses the
-  journaled template and renews its leases, so it spends the same coins, and
-  a sealed package renews them until it publishes. A refused commit, or a fee
-  above `MaxFeeSat`, releases them and clears the template, unless the
-  release fails, which keeps the template for the retry. Releases and the
-  template's journal write outlive a cancelled caller; an ambiguous commit
-  keeps the coins.
-- **The backend signs its anchors at publish.** Every anchor has a backend-signed
-  plan, so it reaches publication unsigned, and the funder signs and finalizes
-  only its own inputs. The funder signs a copy in which the anchors carry no
-  derivation info and its inputs carry the derivations journaled with the
-  funded template, so a wallet that shares the asset wallet's keys cannot sign an anchor.
-  The Onboarder rejects a package that is not caller-funded exact.
 - **Anchor leaves match their Ark policy tree.** tap-sdk pairs adjacent
   `TapLeaves`, while arkscript splits a policy's leaves in halves. When both
   layouts produce the same root, `anchorPlan` passes `TapLeaves` directly;

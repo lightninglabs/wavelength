@@ -10,7 +10,6 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
-	"github.com/btcsuite/btcd/wire/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
 	tapgrpc "github.com/lightninglabs/tap-sdk/grpc"
 	"github.com/lightninglabs/tap-sdk/macaroon"
@@ -20,59 +19,61 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// confirmAssetTestDeposit deposits 600 units of ref through waved, mines the
-// deposit and waits until its proof confirms. A zero fee rate leaves the rate
-// to the daemon's fee estimate.
-func confirmAssetTestDeposit(t *testing.T, h *SysTestHarness,
-	client waverpc.DaemonServiceClient, ref tapsdk.AssetRef,
-	satPerVByte uint64) (*waverpc.DepositAssetRequest,
-	*waverpc.AssetDeposit) {
+// confirmDirectAssetTestDeposit creates a composed V2 boarding address on
+// waved, sends amount units directly from issuer in one L1 transaction, mines
+// to the operator's boarding depth, and waits until SyncAssetDeposits reports
+// the deposit as confirmed.
+func confirmDirectAssetTestDeposit(t *testing.T, h *SysTestHarness,
+	issuer *tapgrpc.Client, client waverpc.DaemonServiceClient,
+	ref tapsdk.AssetRef, amount uint64) *waverpc.AssetDeposit {
 
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 
-	req := &waverpc.DepositAssetRequest{
-		RequestId:   "alice-1",
-		AssetRef:    ref.String(),
-		AssetAmount: 600,
-		SatPerVbyte: satPerVByte,
-		MaxFeeSat:   50_000,
-	}
-	deposit, err := client.DepositAsset(ctx, req)
-	require.NoError(t, err)
-	require.Equal(
-		t, waverpc.AssetDepositStatus_ASSET_DEPOSIT_STATUS_PUBLISHED,
-		deposit.Status,
+	addr, err := client.NewAssetBoardingAddress(
+		ctx, &waverpc.NewAssetBoardingAddressRequest{
+			AssetRef: ref.String(),
+		},
 	)
-	// Two 1,000-sat VTXO minimums plus twice the 1,000-sat round fee.
-	require.EqualValues(t, 4_000, deposit.ValueSat)
-
-	outpoint, err := wire.NewOutPointFromString(deposit.Outpoint)
 	require.NoError(t, err)
-	h.Harness.WaitMempoolTx(outpoint.Hash.String())
+	require.NotEmpty(t, addr.Address)
 
-	// The deposit confirms at the operator's two-block boarding depth.
-	h.Harness.Generate(2)
+	txid := payAssetAddress(t, h, issuer, addr.Address, amount)
+
+	// Reach the operator's two-block boarding depth.
+	h.Harness.Generate(1)
 
 	confirmed := waverpc.AssetDepositStatus_ASSET_DEPOSIT_STATUS_CONFIRMED
+	var deposit *waverpc.AssetDeposit
 	require.Eventually(t, func() bool {
-		resp, err := client.ListAssetDeposits(
-			ctx, &waverpc.ListAssetDepositsRequest{},
+		resp, err := client.SyncAssetDeposits(
+			ctx, &waverpc.SyncAssetDepositsRequest{},
 		)
-		if err != nil || len(resp.Deposits) != 1 {
+		if err != nil {
 			return false
 		}
-		deposit = resp.Deposits[0]
+		for _, candidate := range resp.Deposits {
+			if candidate.Status == confirmed &&
+				len(candidate.Outpoint) > len(txid) &&
+				candidate.Outpoint[:len(txid)] == txid {
 
-		return deposit.Status == confirmed
-	}, time.Minute, time.Second, "asset deposit never confirmed: %v",
+				deposit = candidate
+
+				return true
+			}
+		}
+
+		return false
+	}, 2*time.Minute, time.Second, "direct asset deposit never confirmed: "+
+		"%v",
 		deposit)
 	require.NotZero(t, deposit.ConfirmedHeight)
 	require.Empty(t, deposit.Error)
+	require.EqualValues(t, amount, deposit.AssetAmount)
 
-	return req, deposit
+	return deposit
 }
 
 // newAssetTestTapd connects a tap-sdk client to the harness tapd.
@@ -160,14 +161,17 @@ func startAssetTestOperator(t *testing.T,
 	operatorPriv, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
 	operatorInfo := &arkrpc.GetInfoResponse{
-		Pubkey:             operatorPriv.PubKey().SerializeCompressed(),
-		BoardingExitDelay:  144,
-		VtxoExitDelay:      144,
-		DustLimit:          testDustLimitSat,
-		MinVtxoAmountSat:   1_000,
-		MinOperatorFee:     testOperatorFeeSat,
-		MinConfirmations:   2,
-		SelectedArkVersion: arkrpc.ArkProtocolVersionV1,
+		Pubkey: operatorPriv.
+			PubKey().
+			SerializeCompressed(),
+		BoardingExitDelay:    144,
+		VtxoExitDelay:        144,
+		DustLimit:            testDustLimitSat,
+		MinVtxoAmountSat:     1_000,
+		AssetCarrierFloorSat: 330,
+		MinOperatorFee:       200,
+		MinConfirmations:     2,
+		SelectedArkVersion:   arkrpc.ArkProtocolVersionV1,
 		ArkVersionPolicies: []*arkrpc.ArkVersionPolicy{{
 			Version: arkrpc.ArkProtocolVersionV1,
 			State:   arkrpc.ArkVersionPolicy_STATE_ACTIVE,
@@ -185,7 +189,7 @@ func startAssetTestOperator(t *testing.T,
 	)
 	t.Cleanup(stopMailbox)
 	mailbox.setFeeQuote(&arkrpc.EstimateFeeResponse{
-		TotalFeeSat: testOperatorFeeSat,
+		TotalFeeSat: 200,
 	})
 
 	return mailboxAddr, mailbox

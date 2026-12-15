@@ -35,11 +35,15 @@ const (
 
 // assetVTXOClaimer claims the asset VTXOs whose exit leaf has matured for the
 // unroll subsystem. It proves the asset from the VTXO's sealed package, with
-// the blocks that confirmed its tree path.
+// the blocks that confirmed its tree path, and claims directly to the external
+// Taproot Assets V2 address recorded for the VTXO (or configured via
+// assets.defaultexitaddress).
 type assetVTXOClaimer struct {
 	claimer            assetClaimer
 	chainSource        chainSourceRef
 	exitPolicyResolver unroll.ExitSpendPolicyResolver
+	destStore          tapassets.Store
+	defaultExitAddr    func(context.Context, string) (string, error)
 }
 
 // ClaimAssetVTXO spends an asset VTXO through its owner's exit leaf into the
@@ -187,6 +191,27 @@ func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
 		return nil, err
 	}
 
+	// Resolve the destination address before performing proof-path block
+	// lookups so a parked standard exit does not re-query chain blocks on
+	// every new block. Non-standard exit policies (such as vHTLC recovery,
+	// where the counterparty's refund path is racing against our claim)
+	// must never silently park; fail permanently instead.
+	destAddr, err := c.resolveDestinationAddress(
+		ctx, desc.Outpoint, desc.TaprootAssetRef,
+	)
+	if err != nil {
+		isStandardPolicy := req.ExitPolicyKind == "" ||
+			req.ExitPolicyKind ==
+				unroll.StandardVTXOTimeoutExitPolicyKind
+		if !isStandardPolicy &&
+			errors.Is(err, unroll.ErrAssetDestinationRequired) {
+			return nil, fmt.Errorf("%w: %w",
+				unroll.ErrAssetClaimPermanent, err)
+		}
+
+		return nil, err
+	}
+
 	sources, err := tapassets.DecodeAssetVTXOClaimInputs(
 		desc.TaprootAssetSealedPackage, desc.Outpoint,
 	)
@@ -235,14 +260,17 @@ func (c *assetVTXOClaimer) claimRequest(ctx context.Context,
 			desc.Outpoint, total, desc.TaprootAssetAmount)
 	}
 
+	reqID := assetVTXOClaimJournalPrefix + desc.Outpoint.String()
+
 	return &tapassets.ClaimRequest{
-		RequestID: assetVTXOClaimJournalPrefix + desc.Outpoint.String(),
-		Outpoint:  desc.Outpoint,
-		Output:    output,
-		ExitSpend: resolved.spendPath,
-		OwnerKey:  resolved.ownerKey,
-		AssetRef:  tapsdk.AssetRef(desc.TaprootAssetRef),
-		Inputs:    inputs,
+		RequestID:          reqID,
+		Outpoint:           desc.Outpoint,
+		Output:             output,
+		ExitSpend:          resolved.spendPath,
+		OwnerKey:           resolved.ownerKey,
+		AssetRef:           tapsdk.AssetRef(desc.TaprootAssetRef),
+		DestinationAddress: destAddr,
+		Inputs:             inputs,
 	}, nil
 }
 
@@ -369,5 +397,43 @@ func (s *Server) unrollAssetClaimer(chainSource chainSourceRef,
 		claimer:            s.assetClaimer,
 		chainSource:        chainSource,
 		exitPolicyResolver: resolver,
+		destStore:          s.assetJournal,
+		defaultExitAddr:    s.resolveDefaultAssetExitAddress,
 	}
+}
+
+// resolveDestinationAddress returns the external Taproot Assets V2 address for
+// an exiting asset VTXO: first the per-VTXO destination stored via Unroll/Exit,
+// then any matching configured assets.defaultexitaddress. If neither is set,
+// it returns unroll.ErrAssetDestinationRequired so the job parks safely with
+// the leaf confirmed on-chain until the user supplies a destination.
+func (c *assetVTXOClaimer) resolveDestinationAddress(ctx context.Context,
+	outpoint wire.OutPoint, assetRef string) (string, error) {
+
+	if c.destStore != nil {
+		raw, err := c.destStore.Load(
+			ctx, vtxoClaimDestPrefix+outpoint.String(),
+		)
+		if err == nil && len(raw) != 0 {
+			return string(raw), nil
+		}
+		if err != nil && !errors.Is(err, tapassets.ErrStoreNotFound) {
+			return "", fmt.Errorf("load asset VTXO %v destination "+
+				"address: %w", outpoint, err)
+		}
+	}
+	if c.defaultExitAddr != nil {
+		addr, err := c.defaultExitAddr(ctx, assetRef)
+		if err != nil {
+			return "", fmt.Errorf("resolve default exit address "+
+				"for %v: %w", outpoint, err)
+		}
+		if addr != "" {
+			return addr, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: asset VTXO %v has no recorded exit "+
+		"destination address", unroll.ErrAssetDestinationRequired,
+		outpoint)
 }

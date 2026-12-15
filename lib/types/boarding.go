@@ -459,11 +459,12 @@ func (r *VTXORequest) ValidateAssetFields() error {
 	case r.AssetAmount == 0:
 		return fmt.Errorf("asset amount is required")
 
-	case !r.FixedAmount:
-		return fmt.Errorf("asset VTXO amount must be fixed")
+	case r.FixedAmount && r.IsChange:
+		return fmt.Errorf("asset VTXO cannot be both fixed and change")
 
-	case r.IsChange:
-		return fmt.Errorf("asset VTXO cannot be change")
+	case !r.FixedAmount && !r.IsChange:
+		return fmt.Errorf("asset VTXO must be fixed or designated " +
+			"change")
 
 	default:
 		return nil
@@ -552,10 +553,10 @@ type BoardingRequest struct {
 	// 32 bytes when AssetRef is set.
 	AssetCommitmentLeafHash []byte
 
-	// AssetWitness is the boarded asset's OP_TRUE witness stack. It
-	// carries no authority — the asset script key is anyone-can-spend
-	// by design — so it stays outside the auth digest. The operator must
-	// verify it against the proved script key before accepting the deposit.
+	// AssetWitness is the boarded asset's pre-signed 1-input SIGHASH_NONE
+	// witness stack authorizing spending the confirmed boarding asset
+	// output into the round batch anchor. The operator must verify it
+	// against the proved script key before accepting the deposit.
 	AssetWitness [][]byte
 
 	// AssetLeaves carries every asset issuance leaf committed in the

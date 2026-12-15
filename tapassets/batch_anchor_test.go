@@ -1065,3 +1065,63 @@ func TestBatchAnchorJournal(t *testing.T) {
 		require.Equal(t, commits, fake.commits)
 	})
 }
+
+// TestBatchAnchorSigHashNoneSingleInput checks that 1-item SIGHASH_NONE
+// witnesses set SingleInput=true on the customanchor witness plan, and that
+// committedOutputs allows multiple isolated leaves sharing an issuance ID
+// under distinct script keys.
+func TestBatchAnchorSigHashNoneSingleInput(t *testing.T) {
+	t.Parallel()
+
+	committer, req, template := newBatchAnchorFixture(t)
+	sigNone := make([]byte, 65)
+	sigNone[64] = byte(txscript.SigHashNone)
+	req.Sources[0].Witness = [][]byte{sigNone}
+
+	built, _, err := committer.buildRequest(req, template)
+	require.NoError(t, err)
+	require.Len(t, built.Inputs, 1)
+	require.Equal(
+		t, customanchor.AssetWitnessCallerProvided,
+		built.Inputs[0].Witness.Mode,
+	)
+	require.True(t, built.Inputs[0].Witness.SingleInput)
+
+	// Two isolated outputs sharing an issuance ID with distinct script
+	// keys must both be accepted by committedOutputs.
+	var keyA, keyB tapsdk.PubKey
+	keyA[0] = 0x02
+	keyA[1] = 0xaa
+	keyB[0] = 0x02
+	keyB[1] = 0xbb
+	issuance := tapsdk.AssetID{0x11}
+	committed := &commitResult{
+		outputs: []commitOutput{
+			{
+				logicalOutputID:   batchAnchorOutputID,
+				anchorOutputIndex: 0,
+				anchorValueSat:    660,
+				issuanceID:        issuance,
+				amount:            400,
+				scriptKey:         keyA,
+			},
+			{
+				logicalOutputID:   batchAnchorOutputID,
+				anchorOutputIndex: 0,
+				anchorValueSat:    660,
+				issuanceID:        issuance,
+				amount:            600,
+				scriptKey:         keyB,
+			},
+		},
+	}
+	set, err := committedOutputs(committed, batchAnchorOutputID)
+	require.NoError(t, err)
+	require.Len(t, set.outputs, 2)
+	require.Equal(t, uint64(1000), set.amount)
+
+	// Duplicate (issuanceID, scriptKey) must still be rejected.
+	committed.outputs[1].scriptKey = keyA
+	_, err = committedOutputs(committed, batchAnchorOutputID)
+	require.ErrorContains(t, err, "repeats issuance")
+}

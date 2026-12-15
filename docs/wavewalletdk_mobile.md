@@ -34,7 +34,7 @@ The package is gated behind three build tags — `mobile`, `wavewalletrpc`, and
 
 | Shape | Convention | Verbs |
 |-------|-----------|-------|
-| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `NewAssetFundingAddress`, `ListOwnedAssets`, `NewAssetAddress`, `ListAssetAddresses`, `ListAssetReceives`, `EstimateAssetSend`, `SendAsset`, `ListAssetSends`, `DepositAsset`, `ListAssetDeposits`, `BoardAssetDeposit` |
+| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `NewAssetBoardingAddress`, `ListAssetBoardingAddresses`, `SyncAssetDeposits`, `ListAssetDeposits`, `BoardAssetDeposit`, `ClaimAssetDeposit` |
 | Lifecycle JSON | **JSON `[]byte` in / out** (throwing) | `StartExternalSeedWallet` |
 | Streaming | **pull handle** `Subscription{ next() []byte; close() }` | `Subscribe` |
 | Hot-path scalars | **plain `int64`/`bool`** | `ConfirmedBalanceSat`, `PendingInboundSat`, `WalletReady`, `IsRunning` |
@@ -221,47 +221,33 @@ both chain data and fee estimates.
 (`10.0.2.2` is the Android emulator's alias for the host loopback.)
 
 `"assets_enabled": true` runs the Taproot Assets engine inside the daemon, on
-the wallet's seed and database, so a phone or a browser tab holds assets with
-no other daemon beside it. `asset_group_keys` lists the asset groups it trusts
-as hex compressed public keys. Omitting `assets_enabled` keeps assets disabled.
-The asset verbs take and return the `wavewalletdk` asset types
-(`AssetFundingAddress`, `OwnedAsset`, `DepositAssetRequest`,
-`BoardAssetDepositRequest`, `AssetDeposit`); keys are hex strings. Asset
-amounts (`Amount`, `AssetAmount`) are decimal strings, because an asset
-amount can exceed the largest integer JavaScript reads exactly from a JSON
-number; Bitcoin amounts stay numbers. An amount is in units: an `OwnedAsset`
-or a confirmed `AssetReceive` carries the `Name` and the `DecimalDisplay`
-that the asset's issuance declares, and an app shows 1050 units of an asset
-with `DecimalDisplay` 2 as 10.50. A deposit spends the wallet's own
-Bitcoin, so the host funds the address from `NewAssetFundingAddress` before
-it calls `DepositAsset`.
+the wallet's seed and database, so a phone or a browser tab verifies and boards
+assets with no other daemon beside it. `asset_group_keys` lists the asset groups
+it trusts as hex compressed public keys. Omitting `assets_enabled` keeps assets
+disabled. The asset verbs take and return the `wavewalletdk` asset types
+(`NewAssetBoardingAddressRequest`, `AssetBoardingAddress`,
+`BoardAssetDepositRequest`, `ClaimAssetDepositRequest`, `AssetDeposit`); keys
+are hex strings. Asset amounts (`AssetAmount`) are decimal strings, because an
+asset amount can exceed the largest integer JavaScript reads exactly from a JSON
+number; Bitcoin amounts stay numbers.
 
-`asset_courier_addr` names the proof courier of the wallet's Taproot Asset
-addresses, as `authmailbox+universerpc://host:port`. With it,
-`NewAssetAddress` returns the wallet's address for an asset, and the daemon
-receives the transfers a sender pays to it: the sender announces a transfer
-in the courier's mailbox, which the daemon reads while the app runs.
-`asset_courier_endpoints` lists the couriers the app reaches at another host
-or with a TLS certificate file of its own, each as `host:port=target` or
-`host:port=target=tlscertpath`. `ListAssetAddresses` and `ListAssetReceives`
-return `AssetAddress` and `AssetReceive` arrays, and a confirmed receive's
-`BlockTimestamp` is the time of the block that confirms it, in Unix seconds.
-`SyncAssetReceives` takes and returns nothing: it reads the mailboxes once,
-and an app calls it when it returns to the foreground, where no mailbox
-connection survived. A browser
-opens no connection to a courier, so the address verbs are not part of the
-WebAssembly host.
-
-`SendAsset` pays a version 2 Taproot Asset address, with units of every
-issuance of the asset, and takes a `RequestID`: a retry with the same ID
-returns the first send instead of paying again. The wallet's own Bitcoin pays
-the miner fee of the anchor transaction and the satoshis of the recipient's
-anchor output. `EstimateAssetSend` reports both before the user confirms,
-and when the wallet holds too little, reports `FundingShortfallSat` with a
-`FundingAddress` to fund instead. `ListAssetSends` returns the sends as
-`AssetSend` objects, with a `ConfirmationHeight` of zero until the anchor
-transaction confirms. Like the address verbs, these are not part of the
-WebAssembly host.
+`asset_courier_addr` names the proof courier of the wallet's direct Taproot
+Assets V2 boarding addresses, as `authmailbox+universerpc://host:port`. With it,
+`NewAssetBoardingAddress` returns the wallet's reusable V2 boarding address for
+an asset, and the daemon receives transfers paid to it from external wallets:
+the sender announces a transfer in the courier's mailbox, which the daemon reads
+while the app runs. `asset_courier_endpoints` lists the couriers the app reaches
+at another host or with a TLS certificate file of its own, each as
+`host:port=target` or `host:port=target=tlscertpath`.
+`ListAssetBoardingAddresses` and `ListAssetDeposits` return
+`AssetBoardingAddress` and `AssetDeposit` arrays. `SyncAssetDeposits` polls the
+mailboxes once, verifies and pre-signs newly confirmed deposits, and returns the
+updated `AssetDeposit` array; an app calls it when returning to the foreground,
+where no mailbox connection survived. `BoardAssetDeposit` joins the next round
+with a confirmed deposit, and `ClaimAssetDeposit` sweeps an unboarded confirmed
+deposit to an external V2 address once its boarding CSV delay matures. A browser
+opens no connection to a courier, so direct boarding address and courier sync
+verbs are not part of the WebAssembly host.
 
 ## Building the bindings
 

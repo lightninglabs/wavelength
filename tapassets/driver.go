@@ -381,55 +381,6 @@ func (e *commitResponseError) Unwrap() error {
 	return e.err
 }
 
-// CommitOnboarding commits a custom anchor that tap-sdk itself will publish
-// after Wavelength supplies the final Bitcoin signature.
-func (d *sdkDriver) CommitOnboarding(ctx context.Context,
-	request *customanchor.Request) (*commitResult, error) {
-
-	if d == nil || d.wallet == nil {
-		return nil, fmt.Errorf("tap-sdk wallet is required")
-	}
-
-	builder := customanchor.NewTxBuilder(d.wallet)
-	plan, err := builder.Build(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-
-	result, err := plan.Commit(ctx, customanchor.CommitOptions{
-		Publish: customanchor.PublishMetadata{
-			Label: "wavelength-onboarding",
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	converted, err := commitResultFromPackage(result)
-	if err != nil {
-		return nil, &commitResponseError{err: err}
-	}
-
-	return converted, nil
-}
-
-// VerifyFinalOnboarding validates Wavelength's exact signed PSBT against the
-// sealed tap-sdk package before either publishing or restoring it.
-func (d *sdkDriver) VerifyFinalOnboarding(packageBytes,
-	finalPSBT []byte) error {
-
-	var transfer customanchor.TransferPackage
-	if err := transfer.UnmarshalBinary(packageBytes); err != nil {
-		return fmt.Errorf("decode tap-sdk transfer package: %w", err)
-	}
-	if err := transfer.VerifyFinalAnchorPSBT(finalPSBT); err != nil {
-		return fmt.Errorf("verify final onboarding anchor PSBT: %w",
-			err)
-	}
-
-	return nil
-}
-
 // errTransferNotRecorded reports that the asset backend holds no transfer for a
 // signed transaction.
 var errTransferNotRecorded = errors.New("asset backend has no recorded " +

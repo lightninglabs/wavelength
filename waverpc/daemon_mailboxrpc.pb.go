@@ -84,32 +84,18 @@ type DaemonServiceMailboxServer interface {
 	SendOnChain(ctx context.Context, req *SendOnChainRequest) (*SendOnChainResponse, error)
 	// Board handles Board.
 	Board(ctx context.Context, req *BoardRequest) (*BoardResponse, error)
-	// DepositAsset handles DepositAsset.
-	DepositAsset(ctx context.Context, req *DepositAssetRequest) (*AssetDeposit, error)
+	// NewAssetBoardingAddress handles NewAssetBoardingAddress.
+	NewAssetBoardingAddress(ctx context.Context, req *NewAssetBoardingAddressRequest) (*AssetBoardingAddress, error)
+	// ListAssetBoardingAddresses handles ListAssetBoardingAddresses.
+	ListAssetBoardingAddresses(ctx context.Context, req *ListAssetBoardingAddressesRequest) (*ListAssetBoardingAddressesResponse, error)
+	// SyncAssetDeposits handles SyncAssetDeposits.
+	SyncAssetDeposits(ctx context.Context, req *SyncAssetDepositsRequest) (*SyncAssetDepositsResponse, error)
 	// ListAssetDeposits handles ListAssetDeposits.
 	ListAssetDeposits(ctx context.Context, req *ListAssetDepositsRequest) (*ListAssetDepositsResponse, error)
 	// BoardAssetDeposit handles BoardAssetDeposit.
 	BoardAssetDeposit(ctx context.Context, req *BoardAssetDepositRequest) (*AssetDeposit, error)
 	// ClaimAssetDeposit handles ClaimAssetDeposit.
 	ClaimAssetDeposit(ctx context.Context, req *ClaimAssetDepositRequest) (*AssetDeposit, error)
-	// ListOwnedAssets handles ListOwnedAssets.
-	ListOwnedAssets(ctx context.Context, req *ListOwnedAssetsRequest) (*ListOwnedAssetsResponse, error)
-	// NewAssetFundingAddress handles NewAssetFundingAddress.
-	NewAssetFundingAddress(ctx context.Context, req *NewAssetFundingAddressRequest) (*AssetFundingAddress, error)
-	// NewAssetAddress handles NewAssetAddress.
-	NewAssetAddress(ctx context.Context, req *NewAssetAddressRequest) (*AssetAddress, error)
-	// ListAssetAddresses handles ListAssetAddresses.
-	ListAssetAddresses(ctx context.Context, req *ListAssetAddressesRequest) (*ListAssetAddressesResponse, error)
-	// ListAssetReceives handles ListAssetReceives.
-	ListAssetReceives(ctx context.Context, req *ListAssetReceivesRequest) (*ListAssetReceivesResponse, error)
-	// SyncAssetReceives handles SyncAssetReceives.
-	SyncAssetReceives(ctx context.Context, req *SyncAssetReceivesRequest) (*SyncAssetReceivesResponse, error)
-	// EstimateAssetSend handles EstimateAssetSend.
-	EstimateAssetSend(ctx context.Context, req *EstimateAssetSendRequest) (*AssetSendEstimate, error)
-	// SendAsset handles SendAsset.
-	SendAsset(ctx context.Context, req *SendAssetRequest) (*AssetSend, error)
-	// ListAssetSends handles ListAssetSends.
-	ListAssetSends(ctx context.Context, req *ListAssetSendsRequest) (*ListAssetSendsResponse, error)
 	// JoinNextRound handles JoinNextRound.
 	JoinNextRound(ctx context.Context, req *JoinNextRoundRequest) (*JoinNextRoundResponse, error)
 	// SweepBoardingUTXOs handles SweepBoardingUTXOs.
@@ -454,15 +440,35 @@ func RegisterDaemonServiceMailboxServer(r rpc.Router, impl DaemonServiceMailboxS
 
 		return impl.Board(ctx, req)
 	})
-	r.Handle("waverpc.DaemonService", "DepositAsset", func() proto.Message {
-		return &DepositAssetRequest{}
+	r.Handle("waverpc.DaemonService", "NewAssetBoardingAddress", func() proto.Message {
+		return &NewAssetBoardingAddressRequest{}
 	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*DepositAssetRequest)
+		req, ok := msg.(*NewAssetBoardingAddressRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type: %T", msg)
 		}
 
-		return impl.DepositAsset(ctx, req)
+		return impl.NewAssetBoardingAddress(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "ListAssetBoardingAddresses", func() proto.Message {
+		return &ListAssetBoardingAddressesRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*ListAssetBoardingAddressesRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.ListAssetBoardingAddresses(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "SyncAssetDeposits", func() proto.Message {
+		return &SyncAssetDepositsRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*SyncAssetDepositsRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.SyncAssetDeposits(ctx, req)
 	})
 	r.Handle("waverpc.DaemonService", "ListAssetDeposits", func() proto.Message {
 		return &ListAssetDepositsRequest{}
@@ -493,96 +499,6 @@ func RegisterDaemonServiceMailboxServer(r rpc.Router, impl DaemonServiceMailboxS
 		}
 
 		return impl.ClaimAssetDeposit(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "ListOwnedAssets", func() proto.Message {
-		return &ListOwnedAssetsRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*ListOwnedAssetsRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.ListOwnedAssets(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "NewAssetFundingAddress", func() proto.Message {
-		return &NewAssetFundingAddressRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*NewAssetFundingAddressRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.NewAssetFundingAddress(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "NewAssetAddress", func() proto.Message {
-		return &NewAssetAddressRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*NewAssetAddressRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.NewAssetAddress(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "ListAssetAddresses", func() proto.Message {
-		return &ListAssetAddressesRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*ListAssetAddressesRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.ListAssetAddresses(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "ListAssetReceives", func() proto.Message {
-		return &ListAssetReceivesRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*ListAssetReceivesRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.ListAssetReceives(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "SyncAssetReceives", func() proto.Message {
-		return &SyncAssetReceivesRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*SyncAssetReceivesRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.SyncAssetReceives(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "EstimateAssetSend", func() proto.Message {
-		return &EstimateAssetSendRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*EstimateAssetSendRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.EstimateAssetSend(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "SendAsset", func() proto.Message {
-		return &SendAssetRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*SendAssetRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.SendAsset(ctx, req)
-	})
-	r.Handle("waverpc.DaemonService", "ListAssetSends", func() proto.Message {
-		return &ListAssetSendsRequest{}
-	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
-		req, ok := msg.(*ListAssetSendsRequest)
-		if !ok {
-			return nil, fmt.Errorf("unexpected request type: %T", msg)
-		}
-
-		return impl.ListAssetSends(ctx, req)
 	})
 	r.Handle("waverpc.DaemonService", "JoinNextRound", func() proto.Message {
 		return &JoinNextRoundRequest{}
@@ -1476,8 +1392,8 @@ func (c *DaemonServiceMailboxClient) Board(ctx context.Context, req *BoardReques
 	return resp, nil
 }
 
-// DepositAsset calls the DepositAsset RPC.
-func (c *DaemonServiceMailboxClient) DepositAsset(ctx context.Context, req *DepositAssetRequest, opts ...rpc.RPCOptions) (*AssetDeposit, error) {
+// NewAssetBoardingAddress calls the NewAssetBoardingAddress RPC.
+func (c *DaemonServiceMailboxClient) NewAssetBoardingAddress(ctx context.Context, req *NewAssetBoardingAddressRequest, opts ...rpc.RPCOptions) (*AssetBoardingAddress, error) {
 	var opt rpc.RPCOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -1485,13 +1401,59 @@ func (c *DaemonServiceMailboxClient) DepositAsset(ctx context.Context, req *Depo
 
 	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
 		Service: "waverpc.DaemonService",
-		Method:  "DepositAsset",
+		Method:  "NewAssetBoardingAddress",
 	}, req, opt)
 	if err != nil {
 		return nil, err
 	}
 
-	resp := new(AssetDeposit)
+	resp := new(AssetBoardingAddress)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// ListAssetBoardingAddresses calls the ListAssetBoardingAddresses RPC.
+func (c *DaemonServiceMailboxClient) ListAssetBoardingAddresses(ctx context.Context, req *ListAssetBoardingAddressesRequest, opts ...rpc.RPCOptions) (*ListAssetBoardingAddressesResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "ListAssetBoardingAddresses",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(ListAssetBoardingAddressesResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// SyncAssetDeposits calls the SyncAssetDeposits RPC.
+func (c *DaemonServiceMailboxClient) SyncAssetDeposits(ctx context.Context, req *SyncAssetDepositsRequest, opts ...rpc.RPCOptions) (*SyncAssetDepositsResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "SyncAssetDeposits",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(SyncAssetDepositsResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}
@@ -1561,213 +1523,6 @@ func (c *DaemonServiceMailboxClient) ClaimAssetDeposit(ctx context.Context, req 
 	}
 
 	resp := new(AssetDeposit)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// ListOwnedAssets calls the ListOwnedAssets RPC.
-func (c *DaemonServiceMailboxClient) ListOwnedAssets(ctx context.Context, req *ListOwnedAssetsRequest, opts ...rpc.RPCOptions) (*ListOwnedAssetsResponse, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "ListOwnedAssets",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(ListOwnedAssetsResponse)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// NewAssetFundingAddress calls the NewAssetFundingAddress RPC.
-func (c *DaemonServiceMailboxClient) NewAssetFundingAddress(ctx context.Context, req *NewAssetFundingAddressRequest, opts ...rpc.RPCOptions) (*AssetFundingAddress, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "NewAssetFundingAddress",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(AssetFundingAddress)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// NewAssetAddress calls the NewAssetAddress RPC.
-func (c *DaemonServiceMailboxClient) NewAssetAddress(ctx context.Context, req *NewAssetAddressRequest, opts ...rpc.RPCOptions) (*AssetAddress, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "NewAssetAddress",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(AssetAddress)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// ListAssetAddresses calls the ListAssetAddresses RPC.
-func (c *DaemonServiceMailboxClient) ListAssetAddresses(ctx context.Context, req *ListAssetAddressesRequest, opts ...rpc.RPCOptions) (*ListAssetAddressesResponse, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "ListAssetAddresses",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(ListAssetAddressesResponse)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// ListAssetReceives calls the ListAssetReceives RPC.
-func (c *DaemonServiceMailboxClient) ListAssetReceives(ctx context.Context, req *ListAssetReceivesRequest, opts ...rpc.RPCOptions) (*ListAssetReceivesResponse, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "ListAssetReceives",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(ListAssetReceivesResponse)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// SyncAssetReceives calls the SyncAssetReceives RPC.
-func (c *DaemonServiceMailboxClient) SyncAssetReceives(ctx context.Context, req *SyncAssetReceivesRequest, opts ...rpc.RPCOptions) (*SyncAssetReceivesResponse, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "SyncAssetReceives",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(SyncAssetReceivesResponse)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// EstimateAssetSend calls the EstimateAssetSend RPC.
-func (c *DaemonServiceMailboxClient) EstimateAssetSend(ctx context.Context, req *EstimateAssetSendRequest, opts ...rpc.RPCOptions) (*AssetSendEstimate, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "EstimateAssetSend",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(AssetSendEstimate)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// SendAsset calls the SendAsset RPC.
-func (c *DaemonServiceMailboxClient) SendAsset(ctx context.Context, req *SendAssetRequest, opts ...rpc.RPCOptions) (*AssetSend, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "SendAsset",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(AssetSend)
-	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// ListAssetSends calls the ListAssetSends RPC.
-func (c *DaemonServiceMailboxClient) ListAssetSends(ctx context.Context, req *ListAssetSendsRequest, opts ...rpc.RPCOptions) (*ListAssetSendsResponse, error) {
-	var opt rpc.RPCOptions
-	if len(opts) > 0 {
-		opt = opts[0]
-	}
-
-	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
-		Service: "waverpc.DaemonService",
-		Method:  "ListAssetSends",
-	}, req, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := new(ListAssetSendsResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}

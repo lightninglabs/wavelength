@@ -99,9 +99,7 @@ func (s fakeClaimSigner) SignOutputRaw(tx *wire.MsgTx,
 
 // newClaimTest returns a claimer over fakes and a claim of a composed deposit
 // output with a 144-block exit delay.
-func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
-	*ClaimRequest) {
-
+func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *ClaimRequest) {
 	t.Helper()
 
 	owner, err := btcec.NewPrivateKey()
@@ -124,10 +122,8 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 	require.NoError(t, err)
 
 	driver := &fakeClaimDriver{}
-	keys := &fakeInventory{}
 	claimer := &Claimer{
 		driver: driver,
-		keys:   keys,
 		store:  newMemoryStore(),
 		signer: fakeClaimSigner{
 			priv: owner,
@@ -143,7 +139,8 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 		OwnerKey: keychain.KeyDescriptor{
 			PubKey: owner.PubKey(),
 		},
-		AssetRef: "asset",
+		AssetRef:           "asset",
+		DestinationAddress: "taprt1qdefaultclaimdestv2",
 		Inputs: []ClaimInput{{
 			Amount:    600,
 			ProofFile: []byte("proof"),
@@ -158,7 +155,7 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 		}},
 	}
 
-	return claimer, driver, keys, request
+	return claimer, driver, request
 }
 
 // TestClaimerClaimsOnce checks that a claim spends the exit leaf into a
@@ -167,14 +164,13 @@ func newClaimTest(t *testing.T) (*Claimer, *fakeClaimDriver, *fakeInventory,
 func TestClaimerClaimsOnce(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, keys, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	ctx := t.Context()
 
 	result, err := claimer.Claim(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, 1, driver.commits)
 	require.Equal(t, 1, driver.publishes)
-	require.Equal(t, 2, keys.derived)
 
 	tx := result.Tx
 	require.EqualValues(t, arktx.TxVersion, tx.Version)
@@ -190,8 +186,8 @@ func TestClaimerClaimsOnce(t *testing.T) {
 	require.Equal(t, arkscript.AnchorOutput(), tx.TxOut[1])
 	require.Equal(t, wire.OutPoint{Hash: tx.TxHash()}, result.AssetOutpoint)
 
-	// The asset moves under the caller's OP_TRUE witness to keys the asset
-	// wallet derived, and waved signs the exit leaf itself.
+	// The asset moves under the caller's OP_TRUE witness to the external
+	// V2 destination address, and waved signs the exit leaf itself.
 	committed := driver.request
 	require.Equal(
 		t, customanchor.FundingCallerFundedExact,
@@ -207,7 +203,10 @@ func TestClaimerClaimsOnce(t *testing.T) {
 		t, request.Inputs[0].OPTrueWitness,
 		committed.Inputs[0].Witness.Stack,
 	)
-	require.Equal(t, scriptExternal, committed.Outputs[0].Script.Mode)
+	require.Equal(
+		t, customanchor.AssetScriptV2Address,
+		committed.Outputs[0].Script.Mode,
+	)
 
 	// The asset backend gets the claimed output's proof file with the
 	// claim, since it may never have seen its history.
@@ -220,7 +219,6 @@ func TestClaimerClaimsOnce(t *testing.T) {
 	require.Equal(t, tx.TxHash(), again.Tx.TxHash())
 	require.Equal(t, 1, driver.commits)
 	require.Equal(t, 1, driver.publishes)
-	require.Equal(t, 2, keys.derived)
 }
 
 // TestClaimerReconcilesAmbiguousPublish checks that a publish with an unknown
@@ -228,7 +226,7 @@ func TestClaimerClaimsOnce(t *testing.T) {
 func TestClaimerReconcilesAmbiguousPublish(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	ctx := t.Context()
 
 	driver.publishErr = &customanchor.PublishAttemptError{
@@ -251,7 +249,7 @@ func TestClaimerReconcilesAmbiguousPublish(t *testing.T) {
 func TestClaimerRepublishesUnrecordedClaim(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	ctx := t.Context()
 
 	driver.publishErr = &customanchor.PublishAttemptError{
@@ -286,7 +284,7 @@ func TestClaimerRepublishesUnrecordedClaim(t *testing.T) {
 func TestClaimerPrepareDoesNotPublish(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	ctx := t.Context()
 
 	prepared, err := claimer.Prepare(ctx, request)
@@ -305,7 +303,7 @@ func TestClaimerPrepareDoesNotPublish(t *testing.T) {
 func TestClaimerRejectsChangedRequest(t *testing.T) {
 	t.Parallel()
 
-	claimer, _, _, request := newClaimTest(t)
+	claimer, _, request := newClaimTest(t)
 	ctx := t.Context()
 
 	_, err := claimer.Claim(ctx, request)
@@ -323,7 +321,7 @@ func TestClaimerRejectsChangedRequest(t *testing.T) {
 func TestClaimerClaimsEveryIssuance(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	reissued := ClaimInput{
 		Amount:        150,
 		ProofFile:     []byte("reissued proof"),
@@ -354,7 +352,7 @@ func TestClaimerClaimsEveryIssuance(t *testing.T) {
 func TestClaimerRefusesShortCommit(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	driver.outputs = []commitOutput{{
 		amount: 599,
 	}}
@@ -370,7 +368,7 @@ func TestClaimerRefusesShortCommit(t *testing.T) {
 func TestClaimerKeepsJournalAcrossProofs(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 	ctx := t.Context()
 
 	prepared, err := claimer.Prepare(ctx, request)
@@ -393,13 +391,58 @@ func TestClaimerKeepsJournalAcrossProofs(t *testing.T) {
 func TestClaimRequestBindsExitSpend(t *testing.T) {
 	t.Parallel()
 
-	claimer, driver, _, request := newClaimTest(t)
+	claimer, driver, request := newClaimTest(t)
 
-	other, _, _, otherRequest := newClaimTest(t)
+	other, _, otherRequest := newClaimTest(t)
 	require.NotNil(t, other)
 	request.ExitSpend = otherRequest.ExitSpend
 
 	_, err := claimer.Claim(t.Context(), request)
 	require.Error(t, err)
 	require.Zero(t, driver.commits)
+}
+
+// TestClaimerExternalV2AddressAndBackendSigner checks that a claim requires a
+// non-empty external Taproot Assets V2 destination address, supports
+// backend-signed direct boarding inputs, and binds DestinationAddress into the
+// journal digest.
+func TestClaimerExternalV2AddressAndBackendSigner(t *testing.T) {
+	t.Parallel()
+
+	claimer, driver, request := newClaimTest(t)
+	emptyDest := *request
+	emptyDest.DestinationAddress = ""
+	_, err := claimer.Claim(t.Context(), &emptyDest)
+	require.ErrorContains(t, err, "destination address is required")
+
+	request.DestinationAddress = "taprt1qexternaldestinationv2"
+	request.Inputs[0].OPTrueWitness = nil
+	request.Inputs[0].UseBackendSigner = true
+
+	_, err = claimer.Claim(t.Context(), request)
+	require.NoError(t, err)
+
+	require.NotNil(t, driver.request)
+	require.Len(t, driver.request.Inputs, 1)
+	require.Equal(
+		t, customanchor.AssetWitnessBackendSigner,
+		driver.request.Inputs[0].Witness.Mode,
+	)
+	require.Len(t, driver.request.Outputs, 1)
+	require.Equal(
+		t, customanchor.AssetScriptV2Address,
+		driver.request.Outputs[0].Script.Mode,
+	)
+	require.NotNil(t, driver.request.Outputs[0].Script.V2Address)
+	require.Equal(
+		t, request.DestinationAddress,
+		driver.request.Outputs[0].Script.V2Address.Address,
+	)
+
+	// Reusing the same request ID with a different destination address must
+	// fail the journal digest check.
+	different := *request
+	different.DestinationAddress = "taprt1qanotherdestinationv2"
+	_, err = claimer.Claim(t.Context(), &different)
+	require.ErrorContains(t, err, "different request")
 }

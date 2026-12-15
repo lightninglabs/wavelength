@@ -606,22 +606,44 @@ func validateCommittedOutputIDs(committed *commitResult, hasChange bool) error {
 	return nil
 }
 
+// IsSingleInputSigHashNoneWitness reports whether witness is a single 65-byte
+// Schnorr signature carrying SIGHASH_NONE, used by direct V2 boarding inputs
+// that commit in isolated single-input virtual packets.
+func IsSingleInputSigHashNoneWitness(witness [][]byte) bool {
+	return len(witness) == 1 &&
+		len(witness[0]) == 65 &&
+		witness[0][64] == byte(txscript.SigHashNone)
+}
+
 // committedOutputs groups issuance outputs that share a Bitcoin output.
+// Isolated single-input commitments of the same issuance share an issuance ID
+// under distinct OP_TRUE script keys, so uniqueness is checked per
+// (issuance ID, script key).
 func committedOutputs(committed *commitResult,
 	logicalID string) (*committedOutputSet, error) {
 
+	type outputKey struct {
+		issuanceID tapsdk.AssetID
+		scriptKey  tapsdk.PubKey
+	}
+
 	result := &committedOutputSet{}
-	seenIssuances := make(map[tapsdk.AssetID]struct{})
+	seen := make(map[outputKey]struct{})
 	for idx := range committed.outputs {
 		output := committed.outputs[idx]
 		if output.logicalOutputID != logicalID {
 			continue
 		}
-		if _, ok := seenIssuances[output.issuanceID]; ok {
-			return nil, fmt.Errorf("output %q repeats issuance %x",
-				logicalID, output.issuanceID)
+		key := outputKey{
+			issuanceID: output.issuanceID,
+			scriptKey:  output.scriptKey,
 		}
-		seenIssuances[output.issuanceID] = struct{}{}
+		if _, ok := seen[key]; ok {
+			return nil, fmt.Errorf("output %q repeats issuance %x "+
+				"with script key %x", logicalID,
+				output.issuanceID, output.scriptKey[:])
+		}
+		seen[key] = struct{}{}
 		if output.amount > math.MaxUint64-result.amount {
 			return nil, fmt.Errorf("output %q amount overflow",
 				logicalID)
@@ -799,6 +821,9 @@ func (c *BatchAnchorCommitter) buildRequest(req *BatchAnchorRequest,
 			witnessPlan = customanchor.AssetWitnessPlan{
 				Mode:  witnessCallerProvided,
 				Stack: cloneByteSlices(source.Witness),
+				SingleInput: IsSingleInputSigHashNoneWitness(
+					source.Witness,
+				),
 			}
 		}
 		inputs = append(inputs, customanchor.AssetInput{

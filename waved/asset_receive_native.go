@@ -38,9 +38,10 @@ func (s *Server) assetReceiveConfig(store *db.AssetEngineStore,
 	}, nil
 }
 
-// assetSendConfig returns what the asset engine needs to pay Taproot Asset
-// addresses: a dialer of the proof couriers the addresses name, and the
-// daemon wallet, which pays for the anchor transactions.
+// assetSendConfig returns what the asset engine needs to deliver proofs to
+// external Taproot Asset V2 addresses during unilateral claims: a dialer of
+// the proof couriers the addresses name. No host anchor wallet is wired,
+// because the daemon does not act as a plain L1 Taproot Asset wallet.
 func (s *Server) assetSendConfig() (*embedded.SendConfig, error) {
 	dial, err := s.assetCourierDialer()
 	if err != nil {
@@ -48,8 +49,7 @@ func (s *Server) assetSendConfig() (*embedded.SendConfig, error) {
 	}
 
 	return &embedded.SendConfig{
-		Dial:   dial,
-		Wallet: s.newAnchorWallet(),
+		Dial: dial,
 	}, nil
 }
 

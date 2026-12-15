@@ -8,9 +8,11 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery/coordinator"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery/unrollpolicy"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -64,6 +66,26 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 	job, err := recoveryJobFromProto(req)
 	if err != nil {
 		return nil, err
+	}
+
+	// Refuse to arm vHTLC recovery for an asset VTXO unless a usable
+	// external V2 destination already exists (either per-VTXO or via
+	// assets.defaultexitaddress): unlike a standard exit leaf, a vHTLC
+	// claim races the counterparty's refund locktime and cannot park
+	// waiting for a destination.
+	if r.server.vtxoStore != nil && r.server.assetClient != nil {
+		desc, err := r.server.vtxoStore.GetVTXO(ctx, job.VTXOOutpoint)
+		if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
+			return nil, status.Errorf(codes.Internal, "load "+
+				"VTXO: %v", err)
+		}
+		if desc != nil && desc.TaprootAssetRef != "" {
+			if err := r.requireAssetVHTLCExitDestination(
+				ctx, desc,
+			); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	stored, created, err := service.ArmRecovery(ctx, job)
@@ -235,6 +257,42 @@ func (r *RPCServer) requireVHTLCRecovery() (*coordinator.Service, error) {
 	}
 
 	return r.server.vhtlcRecovery, nil
+}
+
+// requireAssetVHTLCExitDestination checks that an asset VTXO has either a
+// persisted per-VTXO exit destination or a matching assets.defaultexitaddress
+// before arming a racing vHTLC recovery job.
+func (r *RPCServer) requireAssetVHTLCExitDestination(ctx context.Context,
+	desc *vtxo.Descriptor) error {
+
+	if r.server.assetJournal != nil {
+		raw, err := r.server.assetJournal.Load(
+			ctx, vtxoClaimDestPrefix+desc.Outpoint.String(),
+		)
+		if err != nil && !errors.Is(err, tapassets.ErrStoreNotFound) {
+			return status.Errorf(codes.Internal, "load asset VTXO "+
+				"exit destination: %v", err)
+		}
+		if len(raw) != 0 {
+			return nil
+		}
+	}
+
+	fallback, err := r.server.resolveDefaultAssetExitAddress(
+		ctx, desc.TaprootAssetRef,
+	)
+	if err != nil {
+		return status.Errorf(codes.Internal, "resolve default asset "+
+			"exit address: %v", err)
+	}
+	if fallback == "" {
+		return status.Errorf(codes.FailedPrecondition, "arming vHTLC "+
+			"recovery for asset VTXO %s requires a configured "+
+			"assets.defaultexitaddress for %s", desc.Outpoint,
+			desc.TaprootAssetRef)
+	}
+
+	return nil
 }
 
 // RegisterVHTLCRecoveryPreimageResolver wires the optional swap-owned preimage

@@ -471,9 +471,12 @@ claimer's claim instead (`ClaimAssetVTXO(ctx, AssetClaimRequest)` carries the
 VTXO descriptor, confirmation height hint, current chain height, and exit
 policy kind/ref so custom composed vHTLC exits can resolve
 `AssetExitSpendPolicy`, enforce CLTV maturity, and spend the matching composed
-exit leaf into the asset wallet, while standard asset VTXO exits spend their
-composed CSV exit leaf). `ErrExitSpendNotMatured` defers cleanly at debug
-level, transient claimer/chain/resolver errors retry at the next block, and
+exit leaf to an external Taproot Assets V2 destination address, while standard
+asset VTXO exits spend their composed CSV exit leaf). `ErrExitSpendNotMatured`
+defers cleanly at debug level, `ErrAssetDestinationRequired` parks the matured
+exit safely on-chain and sets `ExitProgress.AwaitingAssetDestination` until a
+V2 destination is supplied (via `Unroll`/`Exit` or `assets.defaultexitaddress`),
+transient claimer/chain/resolver errors retry at the next block, and
 `ErrAssetClaimPermanent` drives `SweepBuildFailedEvent` (consuming
 `maxSweepAttempts` per the standard sweep-build failure path) so deterministic
 configuration or package failures transition to `Failed` and surface in

@@ -111,14 +111,6 @@ type RPCServer struct {
 	// currently reserved by an in-flight SendOOR call.
 	customInputLocks map[wire.OutPoint]struct{}
 
-	// assetAddressMu serializes NewAssetAddress, so two calls for one
-	// asset create one address.
-	assetAddressMu sync.Mutex
-
-	// assetSendMu serializes SendAsset, so a retry of a request ID finds
-	// the send of the first call instead of paying again.
-	assetSendMu sync.Mutex
-
 	// receiveScriptLocksMu guards receiveScriptLocks. The keyed locks keep
 	// two exact NewReceiveScript retries from using the same mailbox
 	// correlation id concurrently.
@@ -5279,11 +5271,35 @@ func (r *RPCServer) resolveOutputPkScript(ctx context.Context,
 func (r *RPCServer) Unroll(ctx context.Context, req *waverpc.UnrollRequest) (
 	*waverpc.UnrollResponse, error) {
 
-	return r.UnrollWithOptions(ctx, req.GetOutpoint(), ManualExitTerms{})
+	destAddr := strings.TrimSpace(req.GetAssetDestinationAddress())
+	if destAddr != "" && r.server.vtxoStore != nil {
+		outpoint, err := parseOutpointString(req.GetOutpoint())
+		if err == nil {
+			desc, err := r.server.vtxoStore.GetVTXO(ctx, outpoint)
+			if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
+				return nil, status.Errorf(codes.Internal,
+					"load VTXO: %v", err)
+			}
+			if desc != nil && desc.TaprootAssetRef == "" {
+				return nil, status.Error(
+					codes.InvalidArgument, "asset_destin"+
+						"ation_address applies to "+
+						"asset VTXOs only",
+				)
+			}
+		}
+	}
+
+	return r.UnrollWithOptions(ctx, req.GetOutpoint(), ManualExitTerms{
+		SweepAddress: destAddr,
+	})
 }
 
 // UnrollWithOptions starts a unilateral exit without discarding its reviewed
 // payout or initial fee rate. The VTXO actor persists both with its transition.
+// For asset VTXOs, SweepAddress carries the external Taproot Assets V2
+// destination address (and may also be supplied on an already-exiting asset
+// VTXO that has no destination yet).
 func (r *RPCServer) UnrollWithOptions(ctx context.Context, target string,
 	terms ManualExitTerms) (*waverpc.UnrollResponse, error) {
 
@@ -5300,10 +5316,6 @@ func (r *RPCServer) UnrollWithOptions(ctx context.Context, target string,
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid "+
 			"outpoint: %v", err)
-	}
-	_, options, err := r.validateManualExitTerms(terms)
-	if err != nil {
-		return nil, err
 	}
 
 	// Detach admission from the RPC stream: a CLI/RPC disconnect must
@@ -5328,27 +5340,68 @@ func (r *RPCServer) UnrollWithOptions(ctx context.Context, target string,
 		},
 	)
 
-	// Check if this VTXO is already in unilateral exit. If so, the
-	// transition already happened and we just return Created=false.
-	//
-	// Also load the descriptor (when available) so we can pre-flight
-	// the wallet's CPFP fee-input budget against the VTXO's ancestry
-	// shape. Resolving the descriptor here saves a second round-trip
-	// to the store further down.
+	// Load the descriptor up front so we can handle asset VTXO destination
+	// routing, idempotent already-exiting VTXOs, and CPFP feasibility
+	// pre-flight in one store round-trip. When assets are disabled, retain
+	// the Bitcoin-only behavior of ignoring a transient descriptor lookup
+	// error here and letting downstream admission decide.
 	var desc *vtxo.Descriptor
 	if r.server.vtxoStore != nil {
 		d, err := r.server.vtxoStore.GetVTXO(admissionCtx, outpoint)
-		if err == nil && d != nil {
-			desc = d
-
-			if desc.Status == vtxo.VTXOStatusUnilateralExit {
-				return &waverpc.UnrollResponse{
-					Created: false,
-					ActorId: unroll.ActorIDForTarget(
-						outpoint,
-					),
-				}, nil
+		if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
+			if r.server.assetClient != nil {
+				return nil, status.Errorf(codes.Internal,
+					"load VTXO: %v", err)
 			}
+			d = nil
+		}
+		desc = d
+	}
+
+	isAssetVTXO := desc != nil && desc.TaprootAssetRef != ""
+	var assetDest string
+	if isAssetVTXO {
+		assetDest = strings.TrimSpace(terms.SweepAddress)
+		terms.SweepAddress = ""
+	}
+
+	_, options, err := r.validateManualExitTerms(terms)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if this VTXO is already in unilateral exit. For an asset VTXO
+	// waiting on a destination address (for example after critical expiry
+	// without a default exit address), accept and persist a newly supplied
+	// V2 destination before returning Created=false.
+	if desc != nil && desc.Status == vtxo.VTXOStatusUnilateralExit {
+		if isAssetVTXO && assetDest != "" {
+			resolved, err := r.validateAssetVTXOUnrollDestination(
+				admissionCtx, outpoint, desc, assetDest,
+			)
+			if err != nil {
+				return nil, err
+			}
+			if err := r.persistAssetVTXOUnrollDestination(
+				admissionCtx, outpoint, resolved,
+			); err != nil {
+				return nil, err
+			}
+		}
+
+		return &waverpc.UnrollResponse{
+			Created: false,
+			ActorId: unroll.ActorIDForTarget(outpoint),
+		}, nil
+	}
+
+	var resolvedAssetDest string
+	if isAssetVTXO {
+		resolvedAssetDest, err = r.validateAssetVTXOUnrollDestination(
+			admissionCtx, outpoint, desc, assetDest,
+		)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -5379,6 +5432,14 @@ func (r *RPCServer) UnrollWithOptions(ctx context.Context, target string,
 		}
 		if !verdict.Feasible {
 			return nil, unrollInfeasibleError(verdict)
+		}
+	}
+
+	if isAssetVTXO {
+		if err := r.persistAssetVTXOUnrollDestination(
+			admissionCtx, outpoint, resolvedAssetDest,
+		); err != nil {
+			return nil, err
 		}
 	}
 
@@ -5940,6 +6001,15 @@ func unrollCSVToProto(p *unroll.ExitProgress) *waverpc.UnrollCSV {
 // CSV-pending lines; otherwise a coarse phase description is returned.
 func unrollPhaseDetail(st waverpc.UnrollJobStatus,
 	p *unroll.ExitProgress) string {
+
+	csvPending := waverpc.UnrollJobStatus_UNROLL_JOB_STATUS_CSV_PENDING
+	sweeping := waverpc.UnrollJobStatus_UNROLL_JOB_STATUS_SWEEPING
+	if p != nil && p.AwaitingAssetDestination &&
+		(st == csvPending || st == sweeping) {
+		return "CSV matured; waiting for Taproot Assets V2 exit " +
+			"destination address (call exit/unroll with a " +
+			"destination address)"
+	}
 
 	switch st {
 	case waverpc.UnrollJobStatus_UNROLL_JOB_STATUS_PENDING:

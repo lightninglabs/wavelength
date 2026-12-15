@@ -147,6 +147,12 @@ type ExitSpendPolicy interface {
 // the job rather than deferring indefinitely at every block.
 var ErrAssetClaimPermanent = errors.New("asset VTXO claim failed permanently")
 
+// ErrAssetDestinationRequired marks a matured asset VTXO exit that is safely
+// confirmed on-chain and waiting for an external Taproot Assets V2 destination
+// address before the final claim can be built and broadcast.
+var ErrAssetDestinationRequired = errors.New("asset exit destination address " +
+	"required")
+
 // AssetExitSpendPolicy is an optional interface implemented by custom
 // ExitSpendPolicy implementations (such as composed vHTLC recovery policies)
 // that support asset-preserving unilateral claims.

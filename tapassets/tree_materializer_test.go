@@ -60,22 +60,33 @@ func (f *fakeTreeDriver) Commit(_ context.Context,
 		fundingMode: customanchor.FundingCallerFundedExact,
 		inputs:      make([]commitInput, len(request.Inputs)),
 	}
-	issuanceAmounts := make([]uint64, len(request.Inputs))
-	issuanceIDs := make([]tapsdk.AssetID, len(request.Inputs))
+	issuanceAmounts := make(map[tapsdk.AssetID]uint64, len(request.Inputs))
+	var issuanceOrder []tapsdk.AssetID
+	packetByIssuance := make(map[tapsdk.AssetID]uint32, len(request.Inputs))
+	vIdxByIssuance := make(map[tapsdk.AssetID]uint32, len(request.Inputs))
 	for idx := range request.Inputs {
 		assetInput := request.Inputs[idx]
 		issuanceID, err := fakeInputIssuance(assetInput)
 		if err != nil {
 			return nil, err
 		}
-		issuanceIDs[idx] = issuanceID
-		issuanceAmounts[idx] = assetInput.Amount
+		pktIdx, seen := packetByIssuance[issuanceID]
+		if !seen {
+			pktIdx = uint32(len(issuanceOrder))
+			packetByIssuance[issuanceID] = pktIdx
+			issuanceOrder = append(issuanceOrder, issuanceID)
+		}
+		vIdx := vIdxByIssuance[issuanceID]
+		vIdxByIssuance[issuanceID] = vIdx + 1
+		issuanceAmounts[issuanceID] += assetInput.Amount
 		result.inputs[idx] = commitInput{
-			logicalInputID: assetInput.ID,
-			anchorOutpoint: sdkOutpoint(input),
-			assetRef:       assetInput.AssetRef,
-			issuanceID:     issuanceID,
-			amount:         assetInput.Amount,
+			logicalInputID:    assetInput.ID,
+			packetIndex:       pktIdx,
+			virtualInputIndex: vIdx,
+			anchorOutpoint:    sdkOutpoint(input),
+			assetRef:          assetInput.AssetRef,
+			issuanceID:        issuanceID,
+			amount:            assetInput.Amount,
 		}
 	}
 
@@ -105,18 +116,19 @@ func (f *fakeTreeDriver) Commit(_ context.Context,
 			composedScript
 
 		remaining := out.Amount
-		for idx := range issuanceAmounts {
-			amount := min(remaining, issuanceAmounts[idx])
+		for _, issuanceID := range issuanceOrder {
+			amount := min(remaining, issuanceAmounts[issuanceID])
 			if amount == 0 {
 				continue
 			}
-			issuanceAmounts[idx] -= amount
+			issuanceAmounts[issuanceID] -= amount
 			remaining -= amount
 			result.outputs = append(result.outputs, commitOutput{
+				packetIndex:       packetByIssuance[issuanceID],
 				anchorOutputIndex: out.AnchorOutputIndex,
 				anchorValueSat:    int64(out.AnchorValueSat),
 				assetRef:          out.AssetRef,
-				issuanceID:        issuanceIDs[idx],
+				issuanceID:        issuanceID,
 				amount:            amount,
 				taprootAssetRoot:  tapsdk.Hash(assetRoot),
 				taprootMerkleRoot: merkleRoot,
@@ -126,7 +138,7 @@ func (f *fakeTreeDriver) Commit(_ context.Context,
 				proofBlob: []byte(
 					fmt.Sprintf("proof/%s/%d/%x", input,
 						out.AnchorOutputIndex,
-						issuanceIDs[idx][0]),
+						issuanceID[0]),
 				),
 			})
 		}
@@ -723,18 +735,26 @@ func TestTreeMaterializerMultipleIssuances(t *testing.T) {
 	require.NoError(t, built.Verify())
 }
 
-// TestTreeMaterializerRejectsRepeatedIssuance checks that a node refuses two
-// inputs of one issuance, which its children could not extend.
-func TestTreeMaterializerRejectsRepeatedIssuance(t *testing.T) {
+// TestTreeMaterializerMergesSameIssuanceInputs checks that a root node can
+// merge two batch leaves of the same issuance (as produced by isolated
+// SingleInput direct-boarding commitments) and carry the second leaf as a
+// co-input path on every child handoff.
+func TestTreeMaterializerMergesSameIssuanceInputs(t *testing.T) {
 	t.Parallel()
 
 	f := newTreeMaterializerFixture(t, 800, 700)
 	cfg := f.mat.cfg
-	input := cfg.Root.Inputs[0]
-	input.Amount = 750
-	cfg.Root.Inputs = []TreeRootAssetInput{input, input}
+	first := cfg.Root.Inputs[0]
+	first.Amount = 750
+	first.ProofFile = append([]byte(nil), first.ProofFile...)
+	second := first
+	second.ProofFile = append(
+		[]byte{first.ProofFile[0]}, []byte("co-input")...,
+	)
+	cfg.Root.Inputs = []TreeRootAssetInput{first, second}
+	driver := &fakeTreeDriver{}
 	materializer, err := newTreeMaterializer(
-		cfg, f.structure.AssetContext, f.batch, &fakeTreeDriver{},
+		cfg, f.structure.AssetContext, f.batch, driver,
 	)
 	require.NoError(t, err)
 
@@ -744,7 +764,21 @@ func TestTreeMaterializerRejectsRepeatedIssuance(t *testing.T) {
 		},
 		materializer,
 	)
-	require.ErrorContains(t, err, "asset input 1 repeats an issuance")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(driver.requests), 3)
+
+	// Child node requests must receive a single merged ProofPath whose
+	// step 0 carries the co-input path for the second root input.
+	childReq := driver.requests[1]
+	require.Len(t, childReq.Inputs, 1)
+	require.NotNil(t, childReq.Inputs[0].ProofPath)
+	require.Len(t, childReq.Inputs[0].ProofPath.Steps, 1)
+	require.Len(t, childReq.Inputs[0].ProofPath.Steps[0].CoInputPaths, 1)
+	require.Equal(
+		t, second.ProofFile,
+		childReq.Inputs[0].ProofPath.Steps[0].CoInputPaths[0].
+			ConfirmedBaseProof,
+	)
 }
 
 // TestTreeMaterializerCommitCache tests completed commit replay and retries.
