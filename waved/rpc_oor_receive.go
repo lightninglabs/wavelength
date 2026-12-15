@@ -126,7 +126,9 @@ func (r *RPCServer) NewReceiveScript(ctx context.Context,
 			"initialize OOR receive-script store: %v", err) //nolint:ll
 	}
 
-	deriveNextKey, signerFactory, err := r.oorReceiveKeyOps()
+	deriveNextKey, signerFactory, err := r.server.indexerProofNextKeyOps(
+		store, terms.PubKey, terms.VTXOExitDelay,
+	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to "+
 			"initialize OOR receive key ops: %v", err)
@@ -276,7 +278,7 @@ func (r *RPCServer) newIdempotentReceiveScript(ctx context.Context,
 			"not initialized")
 	}
 
-	_, signerFactory, err := r.oorReceiveKeyOps()
+	signerFactory, err := r.server.indexerProofSignerFactory()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to "+
 			"initialize OOR receive key ops: %v", err)
@@ -366,7 +368,9 @@ func (r *RPCServer) admitIdempotentReceiveScript(ctx context.Context,
 		)
 	}
 
-	deriveNextKey, _, err := r.oorReceiveKeyOps()
+	deriveNextKey, _, err := r.server.indexerProofNextKeyOps(
+		store, terms.PubKey, terms.VTXOExitDelay,
+	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "unable to "+
 			"initialize OOR receive key ops: %v", err)
@@ -519,12 +523,4 @@ func (r *RPCServer) newOORReceiveScriptStore() (*db.OORArtifactPersistenceStore,
 	}
 
 	return dbStore.NewOORArtifactStore(r.server.clk), nil
-}
-
-// oorReceiveKeyOps returns the fresh-key derivation function and signer
-// factory for the active wallet backend.
-func (r *RPCServer) oorReceiveKeyOps() (DeriveDefaultOORReceiveKeyFunc,
-	OORReceiveScriptSignerFactory, error) {
-
-	return r.server.indexerProofNextKeyOps()
 }

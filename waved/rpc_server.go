@@ -4573,7 +4573,9 @@ func (r *RPCServer) buildOORChangeRecipient(ctx context.Context,
 			err)
 	}
 
-	deriveNextKey, signerFactory, err := r.oorReceiveKeyOps()
+	deriveNextKey, signerFactory, err := r.server.indexerProofNextKeyOps(
+		store, operatorKey, exitDelay,
+	)
 	if err != nil {
 		return oortx.RecipientOutput{}, status.Errorf(codes.Internal,
 			"unable to initialize OOR receive key ops: %v", err)
