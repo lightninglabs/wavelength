@@ -82,6 +82,20 @@ func TestDaemonAuthOnlyInvoiceCreatorRejectsNoKey(t *testing.T) {
 	require.Equal(t, 0, stub.withKeyPathCalls)
 }
 
+// TestDaemonInvoiceFinalDelta verifies the auth wrapper preserves both a
+// known invoice policy and the absence of one on a legacy creator.
+func TestDaemonInvoiceFinalDelta(t *testing.T) {
+	t.Parallel()
+
+	wrapper := &daemonAuthOnlyInvoiceCreator{inner: &stubInvoiceCreator{}}
+	require.Zero(t, swaps.InvoiceMinFinalCLTVDelta(wrapper))
+
+	key, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	wrapper.inner = swaps.NewEphemeralInvoiceGenerator(key, nil, nil)
+	require.EqualValues(t, 40, swaps.InvoiceMinFinalCLTVDelta(wrapper))
+}
+
 // TestDaemonAuthOnlyInvoiceCreatorForwardsKeyedPath asserts that the wrapper
 // passes a keyed invoice creation through to the underlying generator with
 // the caller-supplied auth key intact.

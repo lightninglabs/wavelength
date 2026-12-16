@@ -35,6 +35,17 @@ func TestCreditAccountRequestDigestCommitsToRequest(t *testing.T) {
 			},
 		},
 		{
+			name: "receive invoice final delta",
+			req: &RequestChannelIdRequest{
+				ClientVhtlcPubkey: accountKey,
+			},
+			mutate: func(t *testing.T, req proto.Message) {
+				typed, ok := req.(*RequestChannelIdRequest)
+				require.True(t, ok)
+				typed.MinFinalCltvDelta = 40
+			},
+		},
+		{
 			name: "create in swap",
 			req: &CreateInSwapRequest{
 				AccountPubkey: accountKey,

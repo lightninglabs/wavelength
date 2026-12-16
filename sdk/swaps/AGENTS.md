@@ -80,7 +80,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/swap
   for invoices signed with a `ReceiveAuthKey`. `InvoiceGenerator` is the
   production implementation (delegates to lnd's `invoicesrpc.AddInvoice`);
   `DirectInvoiceCreator` and `NewEphemeralInvoiceGenerator` are
-  source-compatible wrappers around it.
+  source-compatible wrappers around it. Creators can report their final
+  hop delta with `MinFinalCLTVDelta()`. Only include it in a receive
+  request when discovery confirms support, before signing that request.
+  Omit the field for unknown creators and older peers.
 - `PayState` / `ReceiveState` — typed FSM enums with `IsTerminal()` /
   `String()`. `ReceiveState` includes `ReceiveStateHTLCEventAccepted`.
 - `VHTLCConfig`, `InSwapConfig`, `RouteHint` — server-negotiation

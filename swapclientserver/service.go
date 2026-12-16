@@ -1154,6 +1154,12 @@ type daemonAuthOnlyInvoiceCreator struct {
 	inner swaps.InvoiceCreator
 }
 
+// MinFinalCLTVDelta preserves the underlying invoice creator's policy
+// when the daemon supplies the signing key.
+func (d *daemonAuthOnlyInvoiceCreator) MinFinalCLTVDelta() uint32 {
+	return swaps.InvoiceMinFinalCLTVDelta(d.inner)
+}
+
 // CreateInvoice rejects the no-key invoice creation path. In the daemon swap
 // flow every invoice must be signed with a payment-scoped auth key returned
 // by the wallet backend, so direct CreateInvoice is a programming error.

@@ -39,6 +39,12 @@ because they are part of the wire contract, not of either side's logic.
   holds the wallet identity key named by an account-scoped request. Carries
   `ExpiresAtUnix`, a 32-byte `Nonce`, and a 64-byte BIP-340 `Signature`.
 
+- `GetSwapRecoveryInfoResponse.supports_min_final_cltv_delta` advertises
+  support for `RequestChannelIdRequest.min_final_cltv_delta`. It is the
+  invoice creator's minimum final hop delta in blocks. Zero means unknown.
+  Leave it unset when peer support is unknown to keep signed requests
+  compatible across binary and JSON transports.
+
 ### Hand-written canonical constructions
 
 - `CreditAccountRequestDigest(req)` — returns the canonical request digest and

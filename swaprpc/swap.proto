@@ -192,6 +192,11 @@ message RequestChannelIdRequest {
     // involving the wallet. Send it only over an authenticated transport.
     // This key does not authorize Ark operations or derive the preimage.
     bytes invoice_routing_key = 9;
+
+    // min_final_cltv_delta is the final hop delta in blocks that the
+    // invoice creator will require. Zero means unknown. Send only when
+    // the server advertises supports_min_final_cltv_delta.
+    uint32 min_final_cltv_delta = 10;
 }
 
 // RequestChannelIdResponse returns the route hint paths for one receive
@@ -502,6 +507,10 @@ message GetSwapRecoveryInfoResponse {
     // cooperative refund package. Absent or false keeps the legacy
     // checkpoint-only request.
     bool supports_refund_payout = 4;
+
+    // supports_min_final_cltv_delta allows the wallet to include the
+    // invoice creator's final hop delta in the signed receive request.
+    bool supports_min_final_cltv_delta = 5;
 }
 
 // RecoverableSwap carries enough server-owned metadata for a restored client

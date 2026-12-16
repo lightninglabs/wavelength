@@ -72,6 +72,35 @@ type DirectInvoiceCreator struct {
 	generator *InvoiceGenerator
 }
 
+// InvoiceMinFinalCLTVDelta returns the final hop delta the creator will
+// encode. Creators without this optional capability keep legacy quotes.
+func InvoiceMinFinalCLTVDelta(creator InvoiceCreator) uint32 {
+	provider, ok := creator.(interface{ MinFinalCLTVDelta() uint32 })
+	if !ok {
+		return 0
+	}
+
+	return provider.MinFinalCLTVDelta()
+}
+
+// MinFinalCLTVDelta reports the same default used by AddInvoice.
+func (g *InvoiceGenerator) MinFinalCLTVDelta() uint32 {
+	if g == nil || g.invoiceCfg == nil {
+		return 0
+	}
+
+	return g.invoiceCfg.DefaultCLTVExpiry
+}
+
+// MinFinalCLTVDelta forwards the underlying generator's invoice policy.
+func (g *DirectInvoiceCreator) MinFinalCLTVDelta() uint32 {
+	if g == nil || g.generator == nil {
+		return 0
+	}
+
+	return g.generator.MinFinalCLTVDelta()
+}
+
 // MemoryInvoiceStore keeps invoices in memory for ephemeral callers such as
 // tests or simple SDK consumers that only need signed payment requests.
 type MemoryInvoiceStore struct {
