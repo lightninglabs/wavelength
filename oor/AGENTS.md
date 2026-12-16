@@ -111,7 +111,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   actor's DB transaction; both phase-1 hint resolution and phase-2
   authoritative metadata lookup go through durable `serverconn` query
   messages and return as fresh events. Multi-output transfers owned by the
-  same wallet (such as asset change plus Bitcoin carrier return in one OOR
+  same wallet (such as multiple self-addressed outputs in one OOR
   session) serialize distinct per-script `IncomingHintKey{ScriptHash, EventID}`
   hints per session (because operators number `recipient_event_id` per
   `pk_script` starting at 1): concurrent distinct hints park in FIFO order on
@@ -153,7 +153,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   window); a pre-v5 snapshot decodes it to 0 (a fresh window). Outgoing v6
   adds the `FailedPrePONR` record. Outgoing v7 adds optional
   `RecipientOutputs`, `TaprootAssetTransfer`, and per-input Taproot Asset /
-  `OperatorFunded` / `TaprootAssetCarrierOrigin` records; restoring an active
+  `OperatorFunded` records; restoring an active
   session with asset or operator-funded inputs requires a matching
   `TaprootAssetTransfer` container.
 - Plain Bitcoin OOR (`StartTransferEvent.PreparedSubmit == nil`) fails closed

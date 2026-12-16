@@ -30,7 +30,7 @@ import (
 func newTestComposedAssetInput(t *testing.T, clientKey *btcec.PrivateKey,
 	operatorKey *btcec.PublicKey, outpoint wire.OutPoint,
 	carrier btcutil.Amount, assetRoot chainhash.Hash, assetRef string,
-	assetAmount uint64, origin oortx.CarrierOrigin) TransferInput {
+	assetAmount uint64) TransferInput {
 
 	t.Helper()
 
@@ -77,8 +77,7 @@ func newTestComposedAssetInput(t *testing.T, clientKey *btcec.PrivateKey,
 			TaprootAssetRef:    assetRef,
 			TaprootAssetAmount: assetAmount,
 		},
-		VTXOPolicyTemplate:        policyBytes,
-		TaprootAssetCarrierOrigin: origin,
+		VTXOPolicyTemplate: policyBytes,
 	}
 }
 
@@ -388,19 +387,20 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	)
 
 	// Step 1: Plan carrier allocation for a partial send (2 new asset
-	// leaves) spending one round-created asset leaf and one leased float.
+	// leaves) spending one asset leaf and one leased float. Under the
+	// unified carrier pool, the spent asset carrier is reclaimed directly
+	// into operator float change.
 	plan, err := oortx.PlanAssetCarriers(oortx.CarrierPlanRequest{
 		Inputs: []oortx.CarrierInput{{
 			Amount: boardedCarrier,
-			Origin: oortx.CarrierOriginRound,
 		}},
 		NewAssetLeafCount: 2,
 		OutputFloor:       outputFloor,
 		LeaseValue:        floatLeaseValue,
 	})
 	require.NoError(t, err)
-	require.Equal(t, btcutil.Amount(2_500), plan.SenderChange)
-	require.Equal(t, btcutil.Amount(8_000), plan.OperatorChange)
+	require.Equal(t, btcutil.Amount(2_500), plan.ReclaimedCarriers)
+	require.Equal(t, btcutil.Amount(10_500), plan.OperatorChange)
 
 	// Step 2: Build the composed asset input and the leased float input.
 	inputAssetRoot := chainhash.Hash{0x11, 0x22}
@@ -413,7 +413,6 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 		inputAssetRoot,
 		assetRef,
 		100,
-		oortx.CarrierOriginRound,
 	)
 
 	floatPolicyBytes, floatPkScript, err := arkscript.
@@ -514,12 +513,6 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	}
 
 	// Step 4: Build Ark recipient outputs matching the carrier plan.
-	senderChangePolicy, senderChangePkScript, err := arkscript.
-		EncodeStandardVTXOArtifacts(
-			clientKey.PubKey(), operatorKey.PubKey(), 144,
-		)
-	require.NoError(t, err)
-
 	recipients := []oortx.RecipientOutput{
 		newTestComposedAssetRecipient(
 			t, receiverKey.PubKey(), operatorKey.PubKey(),
@@ -531,11 +524,6 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 			plan.NewAssetLeafCarrier, chainhash.Hash{0x77, 0x88},
 			assetRef, 30,
 		),
-		{
-			PkScript:           senderChangePkScript,
-			Value:              plan.SenderChange,
-			VTXOPolicyTemplate: senderChangePolicy,
-		},
 		{
 			PkScript:           lease.PkScript,
 			Value:              plan.OperatorChange,
@@ -641,7 +629,7 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	require.Equal(t, assetRef, gotDescs[assetIdx].TaprootAssetRef)
 	require.Equal(t, uint64(100), gotDescs[assetIdx].TaprootAssetAmount)
 	require.Nil(t, gotDescs[floatIdx].TaprootAssetRoot)
-	require.Len(t, gotRecipients, 4)
+	require.Len(t, gotRecipients, 3)
 	require.Equal(t, assetTransfer, gotTransfer)
 
 	// Verify OutgoingSnapshot v7 TLV round-trip and FillOutgoingSummary
@@ -649,14 +637,9 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	restoredState, snapRaw := roundTripPhase(sessionID, awaitSubmit)
 	restoredSubmit, ok := restoredState.(*AwaitingSubmitAccepted)
 	require.True(t, ok)
-	require.Len(t, restoredSubmit.RecipientOutputs, 4)
+	require.Len(t, restoredSubmit.RecipientOutputs, 3)
 	require.Len(t, restoredSubmit.TransferInputs, 2)
 	require.False(t, restoredSubmit.TransferInputs[assetIdx].OperatorFunded)
-	require.Equal(
-		t, oortx.CarrierOriginRound,
-		restoredSubmit.TransferInputs[assetIdx].
-			TaprootAssetCarrierOrigin,
-	)
 	require.True(t, restoredSubmit.TransferInputs[floatIdx].OperatorFunded)
 	require.Nil(
 		t,
@@ -907,7 +890,6 @@ func TestPrePONRFailureExcludesOperatorFundedFromRelease(t *testing.T) {
 		2_000,
 		chainhash.Hash{0xaa}, "asset-ref",
 		50,
-		oortx.CarrierOriginRound,
 	)
 	assetInput.ReserveEpoch = 9
 
@@ -987,7 +969,6 @@ func TestPlainOORRejectsAssetAndFloatWithoutPreparedSubmit(t *testing.T) {
 			Index: 0,
 		},
 		2_000, chainhash.Hash{0xaa}, "asset-ref", 50,
-		oortx.CarrierOriginRound,
 	)
 
 	floatPolicy, floatScript, err := arkscript.EncodeStandardVTXOArtifacts(
@@ -1110,7 +1091,6 @@ func TestOutgoingSnapshotSizeLimitAndRestoreValidation(t *testing.T) {
 			Index: 0,
 		},
 		2_000, chainhash.Hash{0xcc}, "asset-ref", 25,
-		oortx.CarrierOriginRound,
 	)
 	assetSnap, err := assetInput.ToSnapshot()
 	require.NoError(t, err)
@@ -1207,5 +1187,17 @@ func TestOutgoingSnapshotSizeLimitAndRestoreValidation(t *testing.T) {
 	require.NotNil(t, customRestored.CustomSpend)
 	require.Equal(
 		t, uint32(144), customRestored.CustomSpend.RequiredSequence,
+	)
+
+	// Legacy TransferInputSnapshot blobs containing retired optional odd
+	// TLV type 29 (previously carrier origin) must still decode cleanly.
+	assetRaw, err := encodeTransferInputSnapshot(assetSnap)
+	require.NoError(t, err)
+	legacyRaw := append(append([]byte(nil), assetRaw...), 29, 1, 1)
+	legacyDec, err := decodeTransferInputSnapshot(legacyRaw)
+	require.NoError(t, err)
+	require.Equal(t, assetSnap.Outpoint, legacyDec.Outpoint)
+	require.Equal(
+		t, assetSnap.TaprootAssetAmount, legacyDec.TaprootAssetAmount,
 	)
 }

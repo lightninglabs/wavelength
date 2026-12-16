@@ -31,10 +31,10 @@ finalize packages.
   `MaxTaprootAssetTransferBytes` (3 MiB) total encoded size so every valid
   container fits inside the 4 MiB mailbox transport and 16 MiB OOR snapshot
   TLV limits.
-- `CarrierOrigin` / `CarrierInput` / `CarrierPlanRequest` / `CarrierPlan` —
-  Explicit origin-tagged (`CarrierOriginRound` / `CarrierOriginOOR`, zero
-  invalid) closed-sum carrier accounting inputs and output plan for
-  operator-funded asset OOR transfers.
+- `CarrierInput` / `CarrierPlanRequest` / `CarrierPlan` — Closed-sum carrier
+  accounting inputs and output plan for operator-funded asset OOR transfers
+  under the unified carrier pool (all spent asset carriers reclaim into
+  operator float change).
 - `CheckpointArtifact` — Wraps checkpoint PSBT with tap tree sidecar metadata.
 
 ## Key Functions
@@ -45,10 +45,11 @@ finalize packages.
 - `BuildComposedTaprootTapLeafScript` — Builds a BIP-341 tapleaf control block
   for an asset checkpoint output composed via `ComposeWithSiblingRoot`.
 - `PlanAssetCarriers` / `RequiredCarrierLeaseSat` / `ValidateCarrierFloatKeys`
-  / `ParseCarrierPubKey` — Computes exact sender Bitcoin change (round-created
-  carriers) and operator float change (reclaimed OOR carriers), enforces the
-  output floor on both non-zero change outputs, validates 33-byte compressed
-  carrier pubkeys, and enforces float/operator x-only key separation.
+  / `ParseCarrierPubKey` — Computes exact operator float change (reclaiming all
+  spent asset input carriers into the carrier pool with zero sender Bitcoin
+  change output), enforces the output floor on operator change, validates
+  33-byte compressed carrier pubkeys, and enforces float/operator x-only key
+  separation.
 - `ValidateSubmitPackage` / `ValidateSubmitPackageSigned` — Structural (resp.
   signature+VM) validators for a submit package.
 - `ValidateFinalizePackage` / `ValidateFinalizePackageSigned` — Structural

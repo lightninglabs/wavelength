@@ -59,7 +59,6 @@ func buildTestIncomingAssetGraph(t *testing.T, recipientKey *btcec.PublicKey,
 		chainhash.Hash{0x22},
 		assetRef,
 		assetAmount,
-		oortx.CarrierOriginRound,
 	)
 
 	ancestry, spent := testCheckpointFunding(t, inVTXO.VTXO)
@@ -216,7 +215,6 @@ func TestStartTransferRequestPreparedSubmitTLVRoundTrip(t *testing.T) {
 		chainhash.Hash{0x22},
 		assetRef,
 		500,
-		oortx.CarrierOriginRound,
 	)
 
 	orig := &StartTransferRequest{
@@ -576,9 +574,8 @@ func TestLocalPersistenceHandlerIncomingAssetMaterialization(t *testing.T) {
 	// and must still validate, derive its composed spend path, and preserve
 	// TapScript == nil across snapshot round-trip.
 	assetInput := TransferInput{
-		VTXO:                      saved,
-		VTXOPolicyTemplate:        recipPolicy,
-		TaprootAssetCarrierOrigin: oortx.CarrierOriginOOR,
+		VTXO:               saved,
+		VTXOPolicyTemplate: recipPolicy,
 	}
 	require.NoError(t, assetInput.Validate())
 	spendPath, err := assetInput.EffectiveSpendPath()

@@ -582,8 +582,8 @@ func (b *sessionBehavior) handleResolveIncomingTransfer(ctx context.Context,
 	//     of the same session, postpone so the new hint runs once the
 	//     current pass completes (rather than dropping it as a duplicate).
 	//   - Once completed, allow a distinct new (pkScript, eventID) hint
-	//     whose plain script was not already materialized (such as asset
-	//     change + Bitcoin carrier return in one transfer) to start a fresh
+	//     whose plain script was not already materialized (such as multiple
+	//     self-addressed outputs in one transfer) to start a fresh
 	//     ReceiveResolving pass while keeping previously completed hints,
 	//     already-materialized plain Bitcoin scripts, and legacy completed
 	//     snapshots idempotent.

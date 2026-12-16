@@ -161,7 +161,7 @@ func (s *Server) verifyIncomingAssetOOR(ctx context.Context,
 // SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
 // between the client and operator. It merges up to eight live asset VTXOs of
 // the requested asset, leases an operator carrier float to fund the new asset
-// leaves, returns round-originated carrier sats as sender Bitcoin change, and
+// leaves, reclaims spent asset carriers into the operator's carrier pool, and
 // submits the pre-committed transfer to the durable OOR actor.
 //
 //nolint:funlen // Keep the asset OOR orchestration linear and auditable.
@@ -241,9 +241,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 	}
 
 	if req.GetDryRun() {
-		return r.previewSendAssetOOR(
-			ctx, assetRef, req.GetAmount(), outputFloor,
-		)
+		return r.previewSendAssetOOR(ctx, assetRef, req.GetAmount())
 	}
 
 	if r.server.actorSystem == nil {
@@ -324,22 +322,8 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		newAssetLeafCount = 2
 	}
 
-	// Validate local carrier preconditions before leasing an operator
-	// carrier float so local rejections never consume a float lease.
-	var roundCarrierTotal btcutil.Amount
-	for _, carrier := range builtInputs.carriers {
-		if carrier.Origin == oortx.CarrierOriginRound {
-			roundCarrierTotal += carrier.Amount
-		}
-	}
-	if roundCarrierTotal > 0 && roundCarrierTotal < outputFloor {
-		return nil, status.Errorf(codes.FailedPrecondition, "sender "+
-			"Bitcoin change %d sat is below output floor %d sat",
-			roundCarrierTotal, outputFloor)
-	}
-
-	requiredLeaseSat, err := oortx.RequiredCarrierLeaseSat(
-		newAssetLeafCount, outputFloor,
+	requiredLeaseSat, err := requiredAssetOORLeaseSat(
+		builtInputs.carriers, newAssetLeafCount, outputFloor,
 	)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "required "+
@@ -415,24 +399,11 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		})
 	}
 
-	var plainOutputs []oortx.RecipientOutput
-	if carrierPlan.SenderChange > 0 {
-		btcChangeRecip, err := r.buildOORChangeRecipient(
-			ctx, terms.PubKey, terms.VTXOExitDelay,
-			carrierPlan.SenderChange,
-		)
-		if err != nil {
-			return nil, err
-		}
-		plainOutputs = append(plainOutputs, btcChangeRecip)
-	}
-	if carrierPlan.OperatorChange > 0 {
-		plainOutputs = append(plainOutputs, oortx.RecipientOutput{
-			PkScript:           bytes.Clone(lease.PkScript),
-			Value:              carrierPlan.OperatorChange,
-			VTXOPolicyTemplate: bytes.Clone(lease.PolicyTemplate),
-		})
-	}
+	plainOutputs := []oortx.RecipientOutput{{
+		PkScript:           bytes.Clone(lease.PkScript),
+		Value:              carrierPlan.OperatorChange,
+		VTXOPolicyTemplate: bytes.Clone(lease.PolicyTemplate),
+	}}
 
 	digest, err := deriveAssetOORTransferDigest(
 		assetRef, req.GetAmount(), recipientPolicy,
@@ -541,10 +512,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 				AssetRef:          assetRef,
 				AssetAmount:       req.GetAmount(),
 				AssetChangeAmount: assetChange,
-				SenderBtcChangeSat: int64(
-					carrierPlan.SenderChange,
-				),
-				RecipientPolicy: recipientPolicy,
+				RecipientPolicy:   recipientPolicy,
 			},
 		)
 		if err != nil {
@@ -644,8 +612,8 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		slog.Uint64("asset_change_amount", assetChange),
 		slog.Int("selected_input_count", len(builtInputs.assetInputs)),
 		slog.Int64(
-			"sender_btc_change_sat",
-			int64(carrierPlan.SenderChange),
+			"reclaimed_carriers_sat",
+			int64(carrierPlan.ReclaimedCarriers),
 		),
 		slog.Int64(
 			"operator_float_change_sat",
@@ -666,7 +634,6 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		RecipientOutpoint:  recipientOP.String(),
 		SelectedInputCount: uint32(len(builtInputs.assetInputs)),
 		AssetChangeAmount:  assetChange,
-		SenderBtcChangeSat: int64(carrierPlan.SenderChange),
 	}, nil
 }
 
@@ -787,11 +754,6 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 				sv.Outpoint, err)
 		}
 
-		carrierOrigin := oortx.CarrierOriginRound
-		if desc.ChainDepth > 0 {
-			carrierOrigin = oortx.CarrierOriginOOR
-		}
-
 		out.assetInputs = append(
 			out.assetInputs, tapassets.OORAssetInput{
 				Checkpoint: oortx.CheckpointInput{
@@ -811,17 +773,15 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 		)
 		out.transferInputs = append(
 			out.transferInputs, oor.TransferInput{
-				VTXO:                      desc,
-				OwnerLeafScript:           collabLeaf.Script,
-				OwnerLeafPolicy:           ownerLeafPolicy,
-				VTXOPolicyTemplate:        vtxoPolicy,
-				ReserveEpoch:              sv.ReserveEpoch,
-				TaprootAssetCarrierOrigin: carrierOrigin,
+				VTXO:               desc,
+				OwnerLeafScript:    collabLeaf.Script,
+				OwnerLeafPolicy:    ownerLeafPolicy,
+				VTXOPolicyTemplate: vtxoPolicy,
+				ReserveEpoch:       sv.ReserveEpoch,
 			},
 		)
 		out.carriers = append(out.carriers, oortx.CarrierInput{
 			Amount: desc.Amount,
-			Origin: carrierOrigin,
 		})
 	}
 
@@ -879,6 +839,46 @@ func (r *RPCServer) buildAssetInputProofVerifier(ctx context.Context,
 	}
 
 	return tapassets.NewOORProofVerifier(chainVerifier, lineage, packages)
+}
+
+// requiredAssetOORLeaseSat computes the minimum operator carrier float lease
+// value needed for newAssetLeafCount leaves at outputFloor while ensuring
+// operator float change (LeaseValue - floors + sum(carriers)) is at least
+// outputFloor even if the operator raised the floor above older input
+// carriers.
+func requiredAssetOORLeaseSat(carriers []oortx.CarrierInput,
+	newAssetLeafCount int,
+	outputFloor btcutil.Amount) (btcutil.Amount, error) {
+
+	floors, err := oortx.RequiredCarrierLeaseSat(
+		newAssetLeafCount, outputFloor,
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	var reclaimed btcutil.Amount
+	for i, c := range carriers {
+		if c.Amount <= 0 || c.Amount > btcutil.MaxSatoshi {
+			return 0, fmt.Errorf("asset input %d carrier value %d "+
+				"is invalid", i, c.Amount)
+		}
+		if c.Amount > btcutil.MaxSatoshi-reclaimed {
+			return 0, fmt.Errorf("reclaimed carrier sum overflows")
+		}
+		reclaimed += c.Amount
+	}
+
+	if reclaimed >= outputFloor {
+		return floors, nil
+	}
+
+	topUp := outputFloor - reclaimed
+	if topUp > btcutil.MaxSatoshi-floors {
+		return 0, fmt.Errorf("required carrier lease overflows")
+	}
+
+	return floors + topUp, nil
 }
 
 // leaseOORCarrier requests one operator carrier float VTXO lease covering
@@ -939,8 +939,7 @@ func (r *RPCServer) leaseOORCarrier(ctx context.Context,
 // previewSendAssetOOR validates live asset VTXO availability without locking
 // VTXOs, leasing a carrier float, or submitting a transfer.
 func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
-	amount uint64, outputFloor btcutil.Amount) (
-	*waverpc.SendAssetOORResponse, error) {
+	amount uint64) (*waverpc.SendAssetOORResponse, error) {
 
 	if r.server.vtxoStore == nil {
 		return nil, status.Errorf(codes.Internal, "VTXO store not "+
@@ -963,23 +962,10 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 			"preview failed: %v", err)
 	}
 
-	var senderBTCChange btcutil.Amount
-	for _, desc := range selected {
-		if desc.ChainDepth == 0 {
-			senderBTCChange += desc.Amount
-		}
-	}
-	if senderBTCChange > 0 && senderBTCChange < outputFloor {
-		return nil, status.Errorf(codes.FailedPrecondition, "sender "+
-			"Bitcoin change %d sat is below output floor %d sat",
-			senderBTCChange, outputFloor)
-	}
-
 	return &waverpc.SendAssetOORResponse{
 		Status:             "preview",
 		SelectedInputCount: uint32(len(selected)),
 		AssetChangeAmount:  totalSelected - amount,
-		SenderBtcChangeSat: int64(senderBTCChange),
 	}, nil
 }
 

@@ -10,7 +10,6 @@ import (
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
-	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightningnetwork/lnd/keychain"
 )
@@ -103,10 +102,6 @@ type TransferInputSnapshot struct {
 	// OperatorFunded marks an operator carrier-float input that the local
 	// wallet cannot sign.
 	OperatorFunded bool
-
-	// TaprootAssetCarrierOrigin records whether an asset input's carrier
-	// was funded by a round or a prior OOR transfer.
-	TaprootAssetCarrierOrigin oortx.CarrierOrigin
 }
 
 // ToSnapshot converts the transfer input into a portable snapshot.
@@ -133,17 +128,16 @@ func (i *TransferInput) ToSnapshot() (*TransferInputSnapshot, error) {
 		ClientKeyFamily: int32(
 			i.VTXO.ClientKey.KeyLocator.Family,
 		),
-		ClientKeyIndex:            i.VTXO.ClientKey.KeyLocator.Index,
-		OperatorPubKey:            operatorKey.SerializeCompressed(),
-		ExitDelay:                 exitDelay,
-		OwnerLeafScript:           i.OwnerLeafScript,
-		OwnerLeafPolicy:           i.OwnerLeafPolicy,
-		VTXOPolicyTemplate:        i.VTXOPolicyTemplate,
-		PkScript:                  i.VTXO.PkScript,
-		TaprootAssetRef:           i.VTXO.TaprootAssetRef,
-		TaprootAssetAmount:        i.VTXO.TaprootAssetAmount,
-		OperatorFunded:            i.OperatorFunded,
-		TaprootAssetCarrierOrigin: i.TaprootAssetCarrierOrigin,
+		ClientKeyIndex:     i.VTXO.ClientKey.KeyLocator.Index,
+		OperatorPubKey:     operatorKey.SerializeCompressed(),
+		ExitDelay:          exitDelay,
+		OwnerLeafScript:    i.OwnerLeafScript,
+		OwnerLeafPolicy:    i.OwnerLeafPolicy,
+		VTXOPolicyTemplate: i.VTXOPolicyTemplate,
+		PkScript:           i.VTXO.PkScript,
+		TaprootAssetRef:    i.VTXO.TaprootAssetRef,
+		TaprootAssetAmount: i.VTXO.TaprootAssetAmount,
+		OperatorFunded:     i.OperatorFunded,
 	}
 
 	if i.VTXO.TaprootAssetRoot != nil {
@@ -242,13 +236,12 @@ func TransferInputFromSnapshot(snap *TransferInputSnapshot) (TransferInput,
 	}
 
 	result := TransferInput{
-		VTXO:                      desc,
-		ReserveEpoch:              snap.ReserveEpoch,
-		OwnerLeafScript:           snap.OwnerLeafScript,
-		OwnerLeafPolicy:           snap.OwnerLeafPolicy,
-		VTXOPolicyTemplate:        snap.VTXOPolicyTemplate,
-		OperatorFunded:            snap.OperatorFunded,
-		TaprootAssetCarrierOrigin: snap.TaprootAssetCarrierOrigin,
+		VTXO:               desc,
+		ReserveEpoch:       snap.ReserveEpoch,
+		OwnerLeafScript:    snap.OwnerLeafScript,
+		OwnerLeafPolicy:    snap.OwnerLeafPolicy,
+		VTXOPolicyTemplate: snap.VTXOPolicyTemplate,
+		OperatorFunded:     snap.OperatorFunded,
 	}
 
 	if len(snap.SpendWitnessScript) > 0 {

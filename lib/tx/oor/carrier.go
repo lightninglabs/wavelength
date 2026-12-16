@@ -9,36 +9,12 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 )
 
-// CarrierOrigin identifies who originally funded the Bitcoin carrier of an
-// asset-bearing VTXO. Zero is intentionally invalid so callers must explicitly
-// classify every asset input rather than silently defaulting a user-funded
-// boarding carrier to operator reclaim.
-type CarrierOrigin uint8
-
-const (
-	// CarrierOriginUnspecified is the invalid zero value.
-	CarrierOriginUnspecified CarrierOrigin = 0
-
-	// CarrierOriginRound marks an asset leaf minted in a round (boarded or
-	// refreshed), so its carrier is the sender's own Bitcoin and returns as
-	// plain sender change on its first OOR spend.
-	CarrierOriginRound CarrierOrigin = 1
-
-	// CarrierOriginOOR marks an asset leaf created by a previous OOR
-	// transfer whose carrier came from the operator's float and is
-	// reclaimed into the operator's float change when spent.
-	CarrierOriginOOR CarrierOrigin = 2
-)
-
 // CarrierInput describes the Bitcoin carrier of one asset-bearing VTXO spent
-// by an out-of-round transfer.
+// by an out-of-round transfer. Every spent asset carrier is reclaimed into the
+// operator's carrier pool.
 type CarrierInput struct {
 	// Amount is the Bitcoin carrier value of the spent asset VTXO.
 	Amount btcutil.Amount
-
-	// Origin identifies whether the carrier came from a round (returns to
-	// sender) or an OOR transfer (reclaimed into operator float change).
-	Origin CarrierOrigin
 }
 
 // CarrierPlanRequest holds the inputs to deterministic carrier allocation for
@@ -68,7 +44,7 @@ type CarrierPlanRequest struct {
 // Conservation invariant:
 //
 //	sum(input carriers) + LeaseValue ==
-//		NewAssetLeafTotal + SenderChange + OperatorChange
+//		NewAssetLeafTotal + OperatorChange
 type CarrierPlan struct {
 	// NewAssetLeafCarrier is the carrier value assigned to each new asset
 	// leaf (equal to OutputFloor).
@@ -77,24 +53,18 @@ type CarrierPlan struct {
 	// NewAssetLeafTotal is NewAssetLeafCarrier * NewAssetLeafCount.
 	NewAssetLeafTotal btcutil.Amount
 
-	// SenderChange is the sender's plain Bitcoin change output: the summed
-	// carriers of the round-created asset inputs. Zero means every spent
-	// asset input was OOR-created and no sender Bitcoin change output is
-	// produced.
-	SenderChange btcutil.Amount
-
-	// ReclaimedCarriers is the summed carriers of the OOR-created asset
-	// inputs reclaimed into the operator's float change.
+	// ReclaimedCarriers is the summed carriers of all spent asset inputs
+	// reclaimed into the operator's float change.
 	ReclaimedCarriers btcutil.Amount
 
 	// OperatorChange is the value returned to the float pkScript:
 	//
 	//	LeaseValue - NewAssetLeafTotal + ReclaimedCarriers
 	//
-	// Zero means the leased float was consumed exactly with nothing
-	// reclaimed and no operator change output exists. Any non-zero value
-	// is guaranteed to be at least OutputFloor so the chained float VTXO
-	// never violates the operator's VTXO floor.
+	// Always positive because every valid asset OOR transfer spends at
+	// least one positive-carrier asset input, and guaranteed to be at least
+	// OutputFloor so the chained float VTXO never violates the operator's
+	// carrier floor.
 	OperatorChange btcutil.Amount
 }
 
@@ -121,9 +91,8 @@ func RequiredCarrierLeaseSat(newAssetLeafCount int,
 
 // PlanAssetCarriers computes the closed-sum Bitcoin carrier allocation for an
 // operator-funded asset OOR transfer. Every new asset leaf receives
-// req.OutputFloor from the leased float, round-created input carriers return
-// to the sender as plain Bitcoin change, and OOR-created input carriers are
-// reclaimed into the operator's float change.
+// req.OutputFloor from the leased float, and all spent asset input carriers
+// are reclaimed into the operator's carrier pool float change.
 func PlanAssetCarriers(req CarrierPlanRequest) (CarrierPlan, error) {
 	if len(req.Inputs) == 0 {
 		return CarrierPlan{}, fmt.Errorf("at least one asset input " +
@@ -147,38 +116,18 @@ func PlanAssetCarriers(req CarrierPlanRequest) (CarrierPlan, error) {
 			req.LeaseValue, floors, req.NewAssetLeafCount)
 	}
 
-	var senderChange, reclaimed btcutil.Amount
+	var reclaimed btcutil.Amount
 	for i, in := range req.Inputs {
 		if in.Amount <= 0 || in.Amount > btcutil.MaxSatoshi {
 			return CarrierPlan{}, fmt.Errorf("asset input %d "+
 				"carrier value %d is invalid", i, in.Amount)
 		}
 
-		switch in.Origin {
-		case CarrierOriginRound:
-			if in.Amount > btcutil.MaxSatoshi-senderChange {
-				return CarrierPlan{}, fmt.Errorf("sender " +
-					"carrier sum overflows")
-			}
-			senderChange += in.Amount
-
-		case CarrierOriginOOR:
-			if in.Amount > btcutil.MaxSatoshi-reclaimed {
-				return CarrierPlan{}, fmt.Errorf("reclaimed " +
-					"carrier sum overflows")
-			}
-			reclaimed += in.Amount
-
-		default:
-			return CarrierPlan{}, fmt.Errorf("asset input %d "+
-				"carrier origin %d is invalid", i, in.Origin)
+		if in.Amount > btcutil.MaxSatoshi-reclaimed {
+			return CarrierPlan{}, fmt.Errorf("reclaimed carrier " +
+				"sum overflows")
 		}
-	}
-
-	if senderChange > 0 && senderChange < req.OutputFloor {
-		return CarrierPlan{}, fmt.Errorf("sender Bitcoin change %d "+
-			"sat is below output floor %d sat", senderChange,
-			req.OutputFloor)
+		reclaimed += in.Amount
 	}
 
 	residual := req.LeaseValue - floors
@@ -187,7 +136,7 @@ func PlanAssetCarriers(req CarrierPlanRequest) (CarrierPlan, error) {
 			"overflows")
 	}
 	operatorChange := residual + reclaimed
-	if operatorChange > 0 && operatorChange < req.OutputFloor {
+	if operatorChange < req.OutputFloor {
 		return CarrierPlan{}, fmt.Errorf("operator float change %d "+
 			"sat is below output floor %d sat", operatorChange,
 			req.OutputFloor)
@@ -196,7 +145,6 @@ func PlanAssetCarriers(req CarrierPlanRequest) (CarrierPlan, error) {
 	return CarrierPlan{
 		NewAssetLeafCarrier: req.OutputFloor,
 		NewAssetLeafTotal:   floors,
-		SenderChange:        senderChange,
 		ReclaimedCarriers:   reclaimed,
 		OperatorChange:      operatorChange,
 	}, nil

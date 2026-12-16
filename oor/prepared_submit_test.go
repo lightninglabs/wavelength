@@ -39,16 +39,11 @@ func TestPreparedSubmitPackageRejectsInvalidInputs(t *testing.T) {
 		2_000,
 		inputRoot, "asset-ref",
 		50,
-		oortx.CarrierOriginRound,
 	)
 	require.NoError(t, in.Validate())
 
-	// An asset input with an unspecified carrier origin or a mismatched
-	// pkScript/root is rejected by TransferInput.Validate.
-	badOrigin := in
-	badOrigin.TaprootAssetCarrierOrigin = oortx.CarrierOriginUnspecified
-	require.ErrorContains(t, badOrigin.Validate(), "carrier origin")
-
+	// An asset input with a mismatched pkScript/root is rejected by
+	// TransferInput.Validate.
 	badRootIn := in
 	badVTXO := *in.VTXO
 	wrongInputRoot := chainhash.Hash{0xfe}
@@ -324,7 +319,6 @@ func TestPreparedSubmitTwoInputMisalignmentRejections(t *testing.T) {
 			Index: 0,
 		},
 		2_000, chainhash.Hash{0x10}, "asset-ref", 50,
-		oortx.CarrierOriginRound,
 	)
 	require.NoError(t, assetIn.Validate())
 

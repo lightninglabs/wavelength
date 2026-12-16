@@ -218,6 +218,8 @@ type OutgoingAssetReplay struct {
 	AssetRef           string
 	AssetAmount        uint64
 	AssetChangeAmount  uint64
+	// SenderBtcChangeSat is a retained v2 wire slot kept at zero for new
+	// sends so historical replay rows decode cleanly.
 	SenderBtcChangeSat int64
 	RecipientPolicy    []byte
 }

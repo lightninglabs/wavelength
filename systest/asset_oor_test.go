@@ -88,8 +88,9 @@ const (
 // VTXOs (400 + 300 units) via SendAssetOOR using an operator-leased carrier
 // float, Bob receives and verifies the merged 550-unit VTXO (persisting its
 // sealed Ark asset package) while Alice receives her 150-unit asset change
-// and 2,000-sat carrier return, and Bob finally unrolls and claims all 550
-// units unilaterally on-chain into his real embedded asset wallet.
+// (with spent input carriers reclaimed into the operator's carrier pool), and
+// Bob finally unrolls and claims all 550 units unilaterally on-chain into an
+// external V2 destination.
 func TestAssetOORMergeAndClaim(t *testing.T) {
 	ParallelN(t)
 
@@ -186,9 +187,7 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 		t, assetOORLeaf0Units+assetOORLeaf1Units-assetOORSendUnits,
 		sendResp.AssetChangeAmount,
 	)
-	require.EqualValues(
-		t, 2*assetOORMinVTXOSat, sendResp.SenderBtcChangeSat,
-	)
+	require.Zero(t, sendResp.SenderBtcChangeSat)
 	require.False(t, sendResp.FailedBeforePonr)
 	require.NotEmpty(t, sendResp.RecipientOutpoint)
 
@@ -220,8 +219,8 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 	require.NotEmpty(t, bobVTXO.AssetRoot)
 
 	// Also verify Alice's two old asset VTXOs are spent and she received
-	// both her 150-unit asset change VTXO and her 2,000-sat BTC carrier
-	// return VTXO.
+	// her 150-unit asset change VTXO with no plain BTC change VTXO (spent
+	// input carriers are reclaimed into the operator's carrier pool).
 	require.Eventually(t, func() bool {
 		listCtx, listCancel := context.WithTimeout(
 			t.Context(), 5*time.Second,
@@ -243,7 +242,7 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 		var (
 			spentOld     int
 			liveAssetChg bool
-			liveBTCChg   bool
+			livePlainBTC bool
 		)
 		leaf0OP := roundFixture.leaf0.Outpoint.String()
 		leaf1OP := roundFixture.leaf1.Outpoint.String()
@@ -263,16 +262,15 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 				liveAssetChg = true
 
 			case v.Status == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
-				v.AssetAmount == 0 &&
-				v.AmountSat == 2*assetOORMinVTXOSat:
+				v.AssetAmount == 0:
 
-				liveBTCChg = true
+				livePlainBTC = true
 			}
 		}
 
-		return spentOld == 2 && liveAssetChg && liveBTCChg
+		return spentOld == 2 && liveAssetChg && !livePlainBTC
 	}, time.Minute, 250*time.Millisecond,
-		"Alice did not settle spent inputs and change VTXOs")
+		"Alice did not settle spent inputs and asset change VTXO")
 
 	// Trigger a real unilateral exit on Bob's merged OOR asset VTXO
 	// directly to an external Taproot Assets V2 destination address.
@@ -621,6 +619,57 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 	o.mu.Unlock()
 	if f == nil {
 		return fmt.Errorf("round fixture not installed")
+	}
+
+	// Verify the submitted Ark outputs match the unified carrier pool plan:
+	// every asset leaf at assetOORMinVTXOSat, exactly one float output at
+	// plan.OperatorChange reclaiming all spent asset carriers, and no plain
+	// sender Bitcoin change output.
+	var (
+		assetInputs  []oortx.CarrierInput
+		assetOutputs int
+		floatOutputs int
+		floatValue   btcutil.Amount
+	)
+	for _, cp := range checkpoints {
+		if cp.UnsignedTx.TxIn[0].PreviousOutPoint == f.floatOutpoint {
+			continue
+		}
+		assetInputs = append(assetInputs, oortx.CarrierInput{
+			Amount: btcutil.Amount(cp.UnsignedTx.TxOut[0].Value),
+		})
+	}
+	for i, r := range req.RecipientOutputs {
+		if len(r.TaprootAssetRoot) > 0 {
+			assetOutputs++
+			if r.ValueSat != assetOORMinVTXOSat {
+				return fmt.Errorf("asset output %d carrier "+
+					"%d != %d", i, r.ValueSat,
+					assetOORMinVTXOSat)
+			}
+
+			continue
+		}
+		if !bytes.Equal(r.PkScript, f.floatPkScript) {
+			return fmt.Errorf("unexpected plain non-float output "+
+				"%d of %d sat", i, r.ValueSat)
+		}
+		floatOutputs++
+		floatValue = btcutil.Amount(r.ValueSat)
+	}
+	expectedPlan, err := oortx.PlanAssetCarriers(oortx.CarrierPlanRequest{
+		Inputs:            assetInputs,
+		NewAssetLeafCount: assetOutputs,
+		OutputFloor:       btcutil.Amount(assetOORMinVTXOSat),
+		LeaseValue:        btcutil.Amount(f.floatValueSat),
+	})
+	if err != nil {
+		return fmt.Errorf("plan expected carriers: %w", err)
+	}
+	if floatOutputs != 1 || floatValue != expectedPlan.OperatorChange {
+		return fmt.Errorf("float change count=%d value=%d, want "+
+			"count=1 value=%d", floatOutputs, floatValue,
+			expectedPlan.OperatorChange)
 	}
 
 	// Attach the spent VTXO's collaborative tapleaf (composed when asset-
