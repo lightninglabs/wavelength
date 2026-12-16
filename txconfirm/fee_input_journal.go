@@ -27,23 +27,17 @@ type FeeInputJournal interface {
 	DeleteFeeInputs(ctx context.Context, parent chainhash.Hash) error
 }
 
-// journalFeeInput records a confirmed reservation. The in-memory reservation
-// stays authoritative, so a failed write only costs restart recovery.
+// journalFeeInput records a confirmed reservation before the wallet can
+// hide the coin from a restarted broadcaster.
 func (b *CPFPBroadcaster) journalFeeInput(ctx context.Context,
-	parentTxid chainhash.Hash, feeInput *FeeInput) {
+	parentTxid chainhash.Hash, feeInput *FeeInput) error {
 
 	journal := b.cfg.FeeInputJournal
 	if journal == nil || !feeInput.Confirmed || feeInput.Output == nil {
-		return
+		return nil
 	}
 
-	err := journal.SaveFeeInput(ctx, parentTxid, feeInput)
-	if err != nil {
-		b.log.WarnS(ctx, "Unable to record CPFP fee input", err,
-			"parent", parentTxid,
-			"outpoint", feeInput.Outpoint,
-		)
-	}
+	return journal.SaveFeeInput(ctx, parentTxid, feeInput)
 }
 
 // forgetJournaledFeeInput removes one recorded reservation.

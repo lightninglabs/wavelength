@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -420,6 +421,10 @@ type CPFPBroadcaster struct {
 	// journalLoaded holds the parents whose recorded fee inputs this
 	// process already restored.
 	journalLoaded map[chainhash.Hash]struct{}
+
+	// releases tracks asynchronous wallet calls that must finish before
+	// the daemon closes its wallet on shutdown.
+	releases sync.WaitGroup
 }
 
 // NewCPFPBroadcaster creates a new generic CPFP broadcaster helper.
@@ -518,10 +523,16 @@ func (b *CPFPBroadcaster) parentState(
 // coordination. An unknown-output renewal after an accepted package is
 // diagnostic: the earlier child can already have spent the reserved input.
 func (b *CPFPBroadcaster) reserveFeeInput(ctx context.Context,
-	parentTxid chainhash.Hash, feeInput *FeeInput) {
+	parentTxid chainhash.Hash, feeInput *FeeInput) error {
 
 	if feeInput == nil {
-		return
+		return nil
+	}
+
+	// A wallet lease survives a restart. If the journal write was
+	// interrupted, leave the input available for the next attempt.
+	if err := b.journalFeeInput(ctx, parentTxid, feeInput); err != nil {
+		return fmt.Errorf("record CPFP fee input: %w", err)
 	}
 
 	state := b.parentState(parentTxid)
@@ -534,10 +545,9 @@ func (b *CPFPBroadcaster) reserveFeeInput(ctx context.Context,
 	// does not prove the wallet can renew that lease.
 	state.UsedFeeOutpoints[op] = struct{}{}
 	state.UsedFeeInputs[op] = cloneFeeInput(feeInput)
-	b.journalFeeInput(ctx, parentTxid, feeInput)
 
 	if b.cfg.Wallet == nil {
-		return
+		return nil
 	}
 
 	_, err := b.cfg.Wallet.LeaseOutput(
@@ -551,7 +561,7 @@ func (b *CPFPBroadcaster) reserveFeeInput(ctx context.Context,
 			"outpoint", op,
 		)
 
-		return
+		return nil
 	}
 
 	if err != nil {
@@ -559,6 +569,8 @@ func (b *CPFPBroadcaster) reserveFeeInput(ctx context.Context,
 			"in-memory reservation only",
 			err, "parent", parentTxid, "outpoint", op)
 	}
+
+	return nil
 }
 
 // feeOutpointReserved reports whether the parent txid already holds a
@@ -642,7 +654,7 @@ func (b *CPFPBroadcaster) releaseWalletLeasesAsync(_ context.Context,
 
 	outpoints = append([]wire.OutPoint(nil), outpoints...)
 	//nolint:contextcheck // wallet lease release is bounded independently
-	go func() { //nolint:gosec // G118: lease cleanup has a fixed timeout.
+	b.releases.Go(func() {
 		ctx, cancel := context.WithTimeout(
 			context.Background(), DefaultFeeInputLeaseExpiry,
 		)
@@ -651,7 +663,7 @@ func (b *CPFPBroadcaster) releaseWalletLeasesAsync(_ context.Context,
 		for _, op := range outpoints {
 			b.releaseWalletLease(ctx, op)
 		}
-	}()
+	})
 }
 
 // releaseFeeOutpoint removes the given wallet outpoint from the parent's
@@ -940,19 +952,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	// side, which is safer than under-estimating.
 	childVSize := estimateChildVSize(changePkScript, changePkScript)
 
-	// An operator-supplied target rate (a "bump now to this rate" request)
-	// overrides the estimator; otherwise we use the current estimate. Both
-	// are clamped to MaxFeeRateSatPerVByte inside the respective helpers so
-	// a stuck-tx bump can never blow past the configured ceiling.
-	feeRate, err := b.targetOrEstimatedFeeRate(
-		ctx, req.TargetFeeRateSatPerVByte,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("estimate fee: %w", err)
-	}
-
 	feeRate, totalFee, err := b.boundedPackageFee(
-		req.Tx, txid, feeRate, req.ParentFee, childVSize,
+		ctx, req, txid, childVSize,
 	)
 	if err != nil {
 		return nil, err
@@ -966,8 +967,8 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	// leasing a fee input, and signing a child that is doomed at relay.
 	// Zero-fee ephemeral parents (ParentFee == 0) never trip this: their
 	// child always carries the full package fee.
+	childFee := childFeeFromPackageFee(totalFee, req.ParentFee)
 	if req.ParentFee > 0 {
-		childFee := childFeeFromPackageFee(totalFee, req.ParentFee)
 		minChildFee := btcutil.Amount(
 			childVSize * minRelayFeeRateSatPerVByte,
 		)
@@ -988,7 +989,6 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	anchorOutpoint := wire.OutPoint{Hash: txid, Index: uint32(anchorIdx)}
 	anchorOutput := req.Tx.TxOut[anchorIdx]
 	anchorValue := btcutil.Amount(anchorOutput.Value)
-	childFee := childFeeFromPackageFee(totalFee, req.ParentFee)
 
 	// Select a fee input that covers the child's fee *plus* a spendable
 	// (non-dust) change output. Selecting for the fee alone can pick a
@@ -1016,7 +1016,9 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 	// replacement child to double-spend the previous child's fee input.
 	carriedOver := b.feeOutpointReserved(txid, feeInput.Outpoint)
 
-	b.reserveFeeInput(ctx, txid, feeInput)
+	if err := b.reserveFeeInput(ctx, txid, feeInput); err != nil {
+		return nil, err
+	}
 
 	// If the chosen fee-input's actual script class differs from the
 	// change script's (wallets that genuinely mix types), recompute
@@ -1060,25 +1062,21 @@ func (b *CPFPBroadcaster) broadcastWithCPFP(ctx context.Context, height int32,
 			}
 
 			if reselected.Outpoint != feeInput.Outpoint {
-				reselectedCarriedOver := b.feeOutpointReserved(
-					txid, reselected.Outpoint,
-				)
-
-				// The child will spend the reselected input, so
-				// release the abandoned original's reservation
-				// and wallet lease -- otherwise it stays locked
-				// for the parent's whole lifetime while nothing
-				// spends it (#664). Skip a carried-over input:
-				// TRUC RBF still needs the previous child's fee
-				// input reserved, so releasing it would drop an
-				// input the replacement must double-spend.
+				// Release the abandoned input unless a prior
+				// child used it. TRUC replacements still need
+				// to double-spend that child's input.
 				b.releaseNewFeeInput(
 					ctx, txid, feeInput, carriedOver,
 				)
 
 				feeInput = reselected
-				carriedOver = reselectedCarriedOver
-				b.reserveFeeInput(ctx, txid, feeInput)
+				carriedOver = b.feeOutpointReserved(
+					txid, feeInput.Outpoint,
+				)
+				err := b.reserveFeeInput(ctx, txid, feeInput)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -1235,25 +1233,33 @@ func (b *CPFPBroadcaster) feeInputReselectFailed(ctx context.Context,
 // boundedPackageFee computes the initial package fee, applies every local and
 // foreign replacement floor, and enforces the operator cap before the caller
 // selects or leases a wallet input.
-func (b *CPFPBroadcaster) boundedPackageFee(parent *wire.MsgTx,
-	parentTxid chainhash.Hash, feeRate int64, parentFee btcutil.Amount,
-	childVSize int64) (int64, btcutil.Amount, error) {
+func (b *CPFPBroadcaster) boundedPackageFee(ctx context.Context,
+	req *BroadcastRequest, parentTxid chainhash.Hash, childVSize int64) (
+	int64, btcutil.Amount, error) {
+
+	feeRate, err := b.targetOrEstimatedFeeRate(
+		ctx, req.TargetFeeRateSatPerVByte,
+	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("estimate fee: %w", err)
+	}
 
 	totalFee, err := computePackageFee(
-		parent, btcutil.Amount(feeRate), childVSize,
+		req.Tx, btcutil.Amount(feeRate), childVSize,
 	)
 	if err != nil {
 		return 0, 0, fmt.Errorf("estimate package fee: %w", err)
 	}
 
 	feeRate, totalFee = b.applyReplacementFloor(
-		parent, parentTxid, feeRate, totalFee, parentFee, childVSize,
+		req.Tx, parentTxid, feeRate, totalFee, req.ParentFee,
+		childVSize,
 	)
 
 	// A foreign child can force an absolute-fee floor above the cap without
 	// forcing the nominal package feerate above it, so check both values.
 	if err := b.validateFeeCap(
-		parent, childVSize, feeRate, totalFee,
+		req.Tx, childVSize, feeRate, totalFee,
 	); err != nil {
 		return 0, 0, err
 	}

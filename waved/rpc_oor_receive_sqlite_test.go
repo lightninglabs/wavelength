@@ -54,6 +54,94 @@ func (b *testReceiveScriptProofBackend) ProofSigner(
 	}
 }
 
+// restoredReceiveKeys models a seed scan: deriving a known locator does not
+// advance the wallet's next-key cursor.
+type restoredReceiveKeys struct {
+	recoveryKeyBackend
+	next uint32
+}
+
+// DeriveNextKey returns the next sequential wallet key.
+func (b *restoredReceiveKeys) DeriveNextKey(ctx context.Context,
+	family keychain.KeyFamily) (*keychain.KeyDescriptor, error) {
+
+	index := b.next
+	b.next++
+
+	return b.DeriveKey(ctx, keychain.KeyLocator{
+		Family: family, Index: index,
+	})
+}
+
+// TestNewReceiveScriptAfterSeedRestore verifies that a fresh single-use
+// destination cannot reuse a script recovered before the allocator restarts.
+func TestNewReceiveScriptAfterSeedRestore(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	keys := &restoredReceiveKeys{}
+	ready := make(chan struct{})
+	close(ready)
+	server := &Server{
+		walletReady:     ready,
+		clk:             clock.NewTestClock(time.Now()),
+		db:              db.NewTestDB(t),
+		proofKeyBackend: keys,
+	}
+	operator := testKeyDescriptor(t, 103)
+	server.storeOperatorTerms(&types.OperatorTerms{
+		PubKey: operator.PubKey, VTXOExitDelay: recoveryTestExitDelay,
+	})
+	rpc := NewRPCServer(server)
+	store, err := rpc.newOORReceiveScriptStore()
+	require.NoError(t, err)
+
+	var restored [][]byte
+	for i := range uint32(2) {
+		key, err := keys.DeriveKey(ctx, keychain.KeyLocator{
+			Family: oorReceiveKeyFamily, Index: i,
+		})
+		require.NoError(t, err)
+		script, err := BuildPubKeyVTXOReceiveScript(
+			key.PubKey, operator.PubKey, recoveryTestExitDelay,
+		)
+		require.NoError(t, err)
+		err = store.UpsertOwnedReceiveScript(
+			ctx, db.OwnedReceiveScriptRecord{
+				PkScript:       script,
+				ClientKey:      *key,
+				OperatorPubKey: operator.PubKey,
+				ExitDelay:      recoveryTestExitDelay,
+				Source:         db.OwnedReceiveScriptSourceSync,
+				CreatedAt:      server.clk.Now(),
+			},
+		)
+		require.NoError(t, err)
+		restored = append(restored, script)
+	}
+
+	req := &waverpc.NewReceiveScriptRequest{
+		Label:             "swap-receive-claim",
+		IdempotencyKey:    "recovered-claim",
+		SingleUse:         true,
+		DeferRegistration: true,
+	}
+	first, err := rpc.NewReceiveScript(ctx, req)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, first.GetKeyIndex())
+	replay, err := rpc.NewReceiveScript(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, first.GetPkScriptHex(), replay.GetPkScriptHex())
+	require.EqualValues(t, 3, keys.next)
+
+	for _, script := range restored {
+		rec, err := store.LookupOwnedReceiveScript(ctx, script)
+		require.NoError(t, err)
+		require.Equal(t, db.OwnedReceiveScriptSourceSync, rec.Source)
+		require.Empty(t, rec.IdempotencyKey)
+	}
+}
+
 // TestNewReceiveScriptCompletedReplayUsesDurableResult verifies exact replay
 // returns a completed allocation without current operator terms or an indexer.
 func TestNewReceiveScriptCompletedReplayUsesDurableResult(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/require"
@@ -101,7 +102,11 @@ func TestIndexerProofNextKeyOps(t *testing.T) {
 		proofKeyBackend: backend,
 	}
 
-	deriveNext, signerFactory, err := server.indexerProofNextKeyOps()
+	store := &testReceiveScriptStore{}
+	operator := testKeyDescriptor(t, 103)
+	deriveNext, signerFactory, err := server.indexerProofNextKeyOps(
+		store, operator.PubKey, recoveryTestExitDelay,
+	)
 	require.NoError(t, err)
 
 	gotDesc, err := deriveNext(t.Context())
@@ -120,4 +125,14 @@ func TestIndexerProofNextKeyOps(t *testing.T) {
 	pubKey, err := pubKeySource.ProofPubKey(nil)
 	require.NoError(t, err)
 	require.True(t, pubKey.IsEqual(privKey.PubKey()))
+
+	// A wallet that keeps returning the same occupied index must
+	// fail instead of looping forever or reusing the script.
+	script, err := BuildPubKeyVTXOReceiveScript(
+		gotDesc.PubKey, operator.PubKey, recoveryTestExitDelay,
+	)
+	require.NoError(t, err)
+	store.records = []db.OwnedReceiveScriptRecord{{PkScript: script}}
+	_, err = deriveNext(t.Context())
+	require.ErrorContains(t, err, "index did not advance")
 }
