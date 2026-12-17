@@ -63,6 +63,27 @@ type ActivityStatus struct {
 	Name string
 }
 
+type ArkChannel struct {
+	ChannelID             []byte
+	PendingChannelID      []byte
+	ReservedScid          []byte
+	ClientNodeKey         []byte
+	Phase                 int32
+	OorSessionID          []byte
+	SourceIndex           sql.NullInt64
+	ChannelPointTxid      []byte
+	ChannelPointIndex     sql.NullInt64
+	HasCoopClose          bool
+	AuthorizedBackingTxid []byte
+	FundingSignature      []byte
+	SnapshotVersion       int32
+	SnapshotBlob          []byte
+	PrePonrStartedAt      sql.NullInt64
+	Revision              int64
+	CreatedAt             int64
+	UpdatedAt             int64
+}
+
 type AssetDeposit struct {
 	RequestID          string
 	Status             string
