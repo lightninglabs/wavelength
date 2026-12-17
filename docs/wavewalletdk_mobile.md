@@ -34,7 +34,7 @@ The package is gated behind three build tags — `mobile`, `wavewalletrpc`, and
 
 | Shape | Convention | Verbs |
 |-------|-----------|-------|
-| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `NewAssetBoardingAddress`, `ListAssetBoardingAddresses`, `SyncAssetDeposits`, `ListAssetDeposits`, `BoardAssetDeposit`, `ClaimAssetDeposit` |
+| RPC verbs | **JSON `[]byte` in / out** (throwing) | `GetInfo`, `GenerateSeed`, `CreateWallet`, `UnlockWallet`, `OpenWalletFromPasskey`, `Balance`, `Deposit`, `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `Refresh`, `SweepWallet`, `Status`, `NewAssetBoardingAddress`, `ListAssetBoardingAddresses`, `SyncAssetDeposits`, `ListAssetDeposits`, `BoardAssetDeposit`, `ClaimAssetDeposit` |
 | Lifecycle JSON | **JSON `[]byte` in / out** (throwing) | `StartExternalSeedWallet` |
 | Streaming | **pull handle** `Subscription{ next() []byte; close() }` | `Subscribe` |
 | Hot-path scalars | **plain `int64`/`bool`** | `ConfirmedBalanceSat`, `PendingInboundSat`, `WalletReady`, `IsRunning` |
@@ -89,6 +89,31 @@ host a sendable intent. The unused daemon intent expires after five minutes.
 Until then its credit earmark delays automatic redemption only. It reserves
 neither spend inputs nor server credit and does not reduce subsequent quotes.
 
+
+## Refresh
+
+The wallet refreshes VTXOs on its own, but only when it is free. To refresh
+when the operator charges a fee, call `Refresh` yourself, in two steps:
+
+1. Call it with `DryRun: true`. Leave `Outpoints` empty to pick every live or
+   expired VTXO, or list them as `txid:index`. You get back the VTXOs it would
+   refresh in `QueuedOutpoints`, and the fee in `FeeEstimate`, which has
+   `TotalFeeSat`, `FreeRefreshEligible` and `EstimateError`.
+2. Show the user the fee. If they agree, call `Refresh` again without
+   `DryRun`, with `QueuedOutpoints` as `Outpoints`.
+
+Good to know:
+
+- The fee is an estimate. The operator sets the real fee when the round
+  closes, so it can differ.
+- If `TotalFeeSat` is null, the wallet could not get a quote, and
+  `EstimateError` says why. Do not show this as a free refresh.
+- If nothing is selected, `QueuedOutpoints` and `FeeEstimate` are null.
+- A dry run times out after 10 seconds. A real refresh waits for the next
+  round and has no time limit.
+- If the real call fails with "refresh queued but joining the next round
+  failed", do not retry. The refresh is still queued and goes out with the
+  next round. Restarting the wallet cancels it and frees the VTXOs.
 
 ## Lifecycle
 
