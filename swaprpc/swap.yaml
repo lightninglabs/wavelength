@@ -39,3 +39,6 @@ http:
     - selector: swaprpc.SwapService.SubmitOutSwapForfeitSignature
       post: /v1/swap/submit-out-swap-forfeit-signature
       body: "*"
+    - selector: swaprpc.SwapService.GetInfo
+      post: /v1/swap/get-info
+      body: "*"

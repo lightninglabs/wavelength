@@ -17,6 +17,9 @@ because they are part of the wire contract, not of either side's logic.
 
 - `SwapServiceClient` / `SwapServiceServer` — standard gRPC client/server
   interfaces.
+- `SwapService.GetInfo` (`POST /v1/swap/get-info`) returns the Bitcoin
+  `network` and `ark_channels_enabled`. Use `GetSwapRecoveryInfo` for the
+  recovery signing audience.
 - `SwapServiceMailboxClient` / `SwapServiceMailboxServer` — durable-mailbox
   transport bindings (`mailbox/rpc.RPCClient`/`Router`) for the same RPCs.
 - `SettlementType` — which path backs a swap: `LIGHTNING`, `IN_ARK`,
