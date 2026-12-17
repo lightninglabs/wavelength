@@ -492,6 +492,49 @@ func SweepWallet(reqJSON []byte) ([]byte, error) {
 	return marshal(res)
 }
 
+// Refresh moves VTXOs into a new batch, which gives them a fresh expiry.
+//
+// The wallet already refreshes VTXOs on its own, but only when it is free.
+// Once the operator charges a fee, for example because the wallet was
+// offline through its free window, nothing happens until the host asks.
+// This is how it asks.
+//
+// reqJSON is a wavewalletdk.RefreshRequest. Leave Outpoints empty to pick
+// every live or expired VTXO, or list the ones you want. Set DryRun to see
+// the fee without queuing anything. The answer is a
+// wavewalletdk.RefreshResult.
+//
+// The usual flow is two calls: a dry run to show the user the fee, then the
+// real call with the dry run's QueuedOutpoints as Outpoints.
+//
+// A dry run only reads, so it gets the usual 10 second read limit. A real
+// refresh waits to join a round, which can take a while, so it has no time
+// limit and only stops when the wallet stops.
+func Refresh(reqJSON []byte) ([]byte, error) {
+	client, ctx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	var req wavewalletdk.RefreshRequest
+	if err := decode(reqJSON, &req); err != nil {
+		return nil, err
+	}
+
+	if req.DryRun {
+		var cancel context.CancelFunc
+		ctx, cancel = readContext(ctx)
+		defer cancel()
+	}
+
+	res, err := client.Refresh(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(res)
+}
+
 // Status returns wallet readiness, balance, and pending counts as JSON
 // (wavewalletdk.Status).
 func Status() ([]byte, error) {

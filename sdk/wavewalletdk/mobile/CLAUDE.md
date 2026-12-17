@@ -39,7 +39,7 @@ application-facing wallet API.
   projected onto `wavewalletdk.ReceiveRequest` after deadline validation.
 - RPC verbs (`GetInfo`, `CreateWallet`, `UnlockWallet`, `Balance`, `Deposit`,
   `Receive`, `PrepareSend`, `SendPrepared`, `List`, `Exit`, `ExitBatch`, `ExitStatus`,
-  `ExitSummary`, `GetExitPlan`, `SweepWallet`, `Status`, `Subscribe`,
+  `ExitSummary`, `GetExitPlan`, `Refresh`, `SweepWallet`, `Status`, `Subscribe`,
   `OpenWalletFromPasskey`) — each dereferences the singleton `wavewalletdk.Client`
   via `activeClient()`, decodes a JSON request into the matching
   `wavewalletdk.*Request`, and marshals the `wavewalletdk.*Result` response.
@@ -88,7 +88,9 @@ application-facing wallet API.
   `ExitStatus`, `ExitSummary`, `GetExitPlan`, `Status`, and the scalar
   balance/readiness helpers) use `readContext`'s 10-second deadline. `Receive`
   uses `TimeoutSeconds`, defaults to 20 seconds when zero or omitted, and
-  rejects negative values or values above five minutes.
+  rejects negative values or values above five minutes. A `Refresh` dry run
+  uses `readContext`; a real refresh joins a round and keeps the lifecycle
+  context.
 - A `Receive` canceled by its binding-owned deadline or the parent lifecycle is
   returned with the stable `receiveUncertainErrorPrefix`. The result is
   uncertain: the host must reconcile Activity before deliberately requesting

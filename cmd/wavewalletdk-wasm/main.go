@@ -159,6 +159,9 @@ func walletCall(_ js.Value, args []js.Value) any {
 	case "getExitPlan":
 		return promise(jsonVerb(req, mobile.GetExitPlan))
 
+	case "refresh":
+		return promise(jsonVerb(req, mobile.Refresh))
+
 	case "sweepWallet":
 		return promise(jsonVerb(req, mobile.SweepWallet))
 
