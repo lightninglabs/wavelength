@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,11 @@ func newFundedLwWallet(t *testing.T) *lwwallet.Wallet {
 		default:
 			// Start-block discovery probes the wallet's
 			// scripts; neither block has seen any.
+			if strings.HasSuffix(r.URL.Path, "/txs/chain") {
+				_, _ = rw.Write([]byte("[]"))
+
+				return
+			}
 			if isScriptStatsPath(r.URL.Path) {
 				_, _ = rw.Write([]byte(emptyScriptStats))
 

@@ -3,6 +3,7 @@ package waved
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/btcsuite/btcd/address/v2"
@@ -11,6 +12,7 @@ import (
 	"github.com/btcsuite/btcwallet/rpc/walletrpc"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/walletdb"
+	"github.com/lightninglabs/wavelength/walletcore"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -81,5 +83,29 @@ func TestBtcwalletImportPrivateKey(t *testing.T) {
 			},
 		)
 		require.NoError(t, err)
+	}
+}
+
+// TestCommittedImportError distinguishes a failure after the durable
+// write from a cancellation that prevented the write.
+func TestCommittedImportError(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range []error{
+		walletcore.ErrImportWatch, walletcore.ErrImportRescan,
+	} {
+		for _, cause := range []error{
+			context.Canceled, context.DeadlineExceeded,
+		} {
+			err := nativeAccountError(
+				fmt.Errorf("%w: %w", step, cause),
+			)
+			require.Equal(
+				t, codes.FailedPrecondition, status.Code(err),
+			)
+			require.Equal(
+				t, step.Error(), status.Convert(err).Message(),
+			)
+		}
 	}
 }

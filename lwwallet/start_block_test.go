@@ -2,6 +2,7 @@ package lwwallet
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -13,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/address/v2"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/walletdb"
+	"github.com/lightninglabs/wavelength/walletcore"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -867,4 +872,68 @@ func TestStartFailsAndRestampsOnIndexFailure(t *testing.T) {
 	block, verified := readStamp(t, reopened)
 	require.True(t, verified)
 	require.Equal(t, int32(tip)-startBlockReorgMargin, block.Height)
+}
+
+// TestImportStartHeight verifies that imported keys use the index even
+// when their history predates the seed. Empty history needs no block scan.
+func TestImportStartHeight(t *testing.T) {
+	t.Parallel()
+
+	index := newIndexEsplora(t, 900_000)
+	service := &EsploraChainService{
+		esplora: NewEsploraClient(index.URL, btclog.Disabled),
+	}
+	addr, err := address.NewAddressPubKeyHash(
+		make([]byte, 20), &chaincfg.RegressionNetParams,
+	)
+	require.NoError(t, err)
+	script, err := txscript.PayToAddrScript(addr)
+	require.NoError(t, err)
+
+	height, err := service.ImportStartHeight(t.Context(), addr)
+	require.NoError(t, err)
+	require.True(t, height.IsNone())
+
+	index.markUsed(script, 899_999, 871_234)
+	height, err = service.ImportStartHeight(t.Context(), addr)
+	require.NoError(t, err)
+	require.EqualValues(t, 871_234, height.UnwrapOr(0))
+
+	index.Close()
+	_, err = service.ImportStartHeight(t.Context(), addr)
+	require.Error(t, err)
+}
+
+// TestImportRescanIndexError exercises the committed-key boundary with
+// a real wallet. A failed index read must not silently launch a genesis
+// scan or tell the caller it can repeat the import.
+func TestImportRescanIndexError(t *testing.T) {
+	t.Parallel()
+
+	index := newSyncIndexEsplora(t, 12)
+	cfg := testWalletConfig(
+		index.URL, t.TempDir(),
+		bytes.Repeat(
+			[]byte{1}, 32,
+		),
+		[]byte("index-test"),
+	)
+	w, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, w.WaitForSync(ctx))
+
+	key, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	wif, err := btcutil.NewWIF(key, cfg.ChainParams, true)
+	require.NoError(t, err)
+	index.Close()
+	err = w.ImportPrivateKey(ctx, wif, true)
+	require.ErrorIs(t, err, walletcore.ErrImportRescan)
+
+	err = w.ImportPrivateKey(ctx, wif, false)
+	require.True(t, waddrmgr.IsError(err, waddrmgr.ErrDuplicateAddress))
 }

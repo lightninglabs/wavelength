@@ -19,6 +19,18 @@ import (
 // managed wallet requests and reads of the KVDB account namespace.
 func nativeAccountError(err error) error {
 	switch {
+	case errors.Is(err, walletcore.ErrImportWatch):
+		return status.Error(
+			codes.FailedPrecondition,
+			walletcore.ErrImportWatch.Error(),
+		)
+
+	case errors.Is(err, walletcore.ErrImportRescan):
+		return status.Error(
+			codes.FailedPrecondition,
+			walletcore.ErrImportRescan.Error(),
+		)
+
 	case errors.Is(err, context.Canceled),
 		errors.Is(err, context.DeadlineExceeded):
 		return status.FromContextError(err).Err()

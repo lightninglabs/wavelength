@@ -2,6 +2,7 @@ package walletcore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
@@ -11,7 +12,23 @@ import (
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/wallet"
 	"github.com/btcsuite/btcwallet/walletdb"
+	fn "github.com/lightningnetwork/lnd/fn/v2"
 )
+
+// ErrImportWatch indicates that the key is durable but the current
+// subscription could not start watching it.
+var ErrImportWatch = errors.New("private key imported, live watch pending")
+
+// ErrImportRescan indicates that the key is durable but the requested
+// history scan could not be started.
+var ErrImportRescan = errors.New("private key imported, rescan not started")
+
+// importIndex bounds full-block scans on chains with a script index.
+// An empty result means the script has no confirmed history.
+type importIndex interface {
+	ImportStartHeight(context.Context,
+		address.Address) (fn.Option[int32], error)
+}
 
 // walletChain exposes just this wallet's live subscription for WIF imports.
 // The manager has no private-key import API, and NotifyReceived targets
@@ -84,18 +101,39 @@ func (w *Wallet) ImportPrivateKey(ctx context.Context, wif *btcutil.WIF,
 	if live := w.storage.source.live.Load(); live != nil {
 		err = (*live).WatchAddrs(ctx, []address.Address{addr})
 		if err != nil {
-			return fmt.Errorf("watch imported key: %w", err)
+			return fmt.Errorf("%w: %w", ErrImportWatch, err)
 		}
 	}
 	if !rescan {
 		return nil
 	}
 
+	// Install the watch first so blocks arriving during the index
+	// lookup are covered. Compact-filter backends scan from genesis.
+	var start uint32
+	index, ok := w.storage.source.ChainSource.(importIndex)
+	if ok {
+		height, err := index.ImportStartHeight(ctx, addr)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrImportRescan, err)
+		}
+		if height.IsNone() {
+			return nil
+		}
+
+		start = uint32(height.UnwrapOr(0))
+	}
+
 	target := wallet.NewAccountSelectorByNumber(
 		scope, waddrmgr.ImportedAddrAccount,
 	)
 
-	return w.BtcWallet.InternalWallet().Rescan(
-		ctx, 0, []wallet.AccountSelector{target},
+	err = w.BtcWallet.InternalWallet().Rescan(
+		ctx, start, []wallet.AccountSelector{target},
 	)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrImportRescan, err)
+	}
+
+	return nil
 }
