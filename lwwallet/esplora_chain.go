@@ -2,8 +2,11 @@ package lwwallet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 
 	btcaddr "github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/btcjson"
+	"github.com/btcsuite/btcd/btcutil/v2/gcs"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -23,9 +27,8 @@ import (
 // EsploraChainService implements btcwallet's chain.Interface using the
 // Esplora REST API. It is a passive consumer of a shared TipPoller: it
 // does not poll Esplora for new blocks itself, but instead subscribes
-// to the poller's tip stream and translates each TipBlock event into
-// the FilteredBlockConnected + BlockConnected notification pair that
-// btcwallet's wallet syncer expects.
+// to the poller's ordered stream and delivers both scoped chain events
+// and the legacy FilteredBlockConnected + BlockConnected pair.
 type EsploraChainService struct {
 	esplora *EsploraClient
 
@@ -37,37 +40,32 @@ type EsploraChainService struct {
 	// log is the structured logger for this chain service instance.
 	log btclog.Logger
 
-	// notifications is the channel for sending chain events to
-	// btcwallet's wallet syncer. btcwallet reads from this channel
-	// in its handleChainNotifications goroutine.
+	// The managed syncer never drains the legacy queue. Bound it until
+	// Notifications or Rescan activates lossless legacy delivery.
 	notifications chan interface{}
+	legacyActive  bool
+	legacyPending []any
 
-	// mu protects watchedAddrs, watchedOutpoints and bestBlock.
+	// mu serializes watch registration, publication and retirement. Never
+	// hold it across Esplora requests or blocking channel operations.
 	mu sync.Mutex
 
-	// watchedAddrs holds addresses registered via NotifyReceived or Rescan.
-	// These are used during block processing to detect relevant
-	// transactions for RelevantTx notifications.
-	watchedAddrs map[string]btcaddr.Address
-
-	// watchedOutpoints includes restored coins and outputs learned during
-	// historical or live delivery. Retain spent entries for reorg replay.
-	watchedOutpoints map[wire.OutPoint]struct{}
+	// Legacy watches are independent of each managed wallet's watches.
+	esploraWatches
+	subs map[*esploraSubscription]struct{}
 
 	// bestBlock caches the current chain tip, updated on each
 	// processed TipBlock event.
 	bestBlock waddrmgr.BlockStamp
 
-	// runCtx is the service lifecycle context captured at Start. It
-	// bounds Esplora HTTP calls made through btcwallet's chain.Interface,
-	// whose methods do not accept a context parameter.
-	runCtx context.Context //nolint:containedctx
-
-	// runCancel cancels runCtx before btcwallet waits for its recovery
-	// goroutine. Without this explicit cancellation, a first-start recovery
-	// can remain blocked in an Esplora request while wallet shutdown waits
-	// for that same recovery to finish.
+	// runCtx owns the event stream until the chain source is stopped.
+	runCtx    context.Context //nolint:containedctx
 	runCancel context.CancelFunc
+
+	// requestCtx is a child of runCtx. Manager shutdown can interrupt
+	// blocking recovery calls without retiring its chain subscription.
+	requestCtx context.Context //nolint:containedctx
+	cancelHTTP context.CancelFunc
 
 	// maxGapFillPerTipEvent caps the number of missed heights that a
 	// single processTipEvent invocation will walk before yielding
@@ -107,9 +105,8 @@ func NewEsploraChainService(esplora *EsploraClient, tipPoller *TipPoller,
 		esplora:               esplora,
 		tipPoller:             tipPoller,
 		log:                   logger,
-		notifications:         make(chan interface{}, 100),
-		watchedAddrs:          make(map[string]btcaddr.Address),
-		watchedOutpoints:      make(map[wire.OutPoint]struct{}),
+		notifications:         make(chan interface{}, 20),
+		esploraWatches:        newEsploraWatches(),
 		maxGapFillPerTipEvent: defaultMaxGapFillPerTipEvent,
 		quit:                  make(chan struct{}),
 	}
@@ -136,9 +133,15 @@ func (s *EsploraChainService) Start(ctx context.Context) error {
 		return fmt.Errorf("subscribe to tip poller: %w", err)
 	}
 
-	runCtx, runCancel := context.WithCancel(ctx)
-
 	s.mu.Lock()
+	if s.runCtx != nil {
+		s.mu.Unlock()
+		chainSub.Cancel()
+
+		return errors.New("Esplora chain service already started")
+	}
+
+	runCtx, runCancel := context.WithCancel(ctx)
 	s.bestBlock = waddrmgr.BlockStamp{
 		Height:    tipHeight,
 		Hash:      tipHash,
@@ -146,11 +149,10 @@ func (s *EsploraChainService) Start(ctx context.Context) error {
 	}
 	s.runCtx = runCtx
 	s.runCancel = runCancel
+	s.requestCtx, s.cancelHTTP = context.WithCancel(runCtx)
+	s.subs = make(map[*esploraSubscription]struct{})
+	s.queueLegacy(chain.ClientConnected{})
 	s.mu.Unlock()
-
-	// Send ClientConnected so btcwallet knows the chain backend
-	// is ready.
-	s.notifications <- chain.ClientConnected{}
 
 	s.wg.Add(1)
 	go s.handleChainEvents(runCtx, chainSub)
@@ -191,13 +193,27 @@ func (s *EsploraChainService) WaitForShutdown() {
 	s.wg.Wait()
 }
 
-// requestContext returns the service lifecycle context captured by Start.
-// Chain interface methods do not receive caller contexts, so they use this
-// root to let daemon shutdown cancel in-flight Esplora HTTP requests.
+// cancelRequests interrupts chain.Interface HTTP calls before Manager.Stop
+// waits for the syncer. The event stream remains on runCtx.
+func (s *EsploraChainService) cancelRequests() {
+	s.mu.Lock()
+	cancel := s.cancelHTTP
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// requestContext supplies a shutdown signal to chain.Interface methods
+// that do not receive a caller context.
 func (s *EsploraChainService) requestContext() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.requestCtx != nil {
+		return s.requestCtx
+	}
 	if s.runCtx != nil {
 		return s.runCtx
 	}
@@ -229,6 +245,11 @@ func (s *EsploraChainService) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock,
 func (s *EsploraChainService) GetBlockHash(height int64) (*chainhash.Hash,
 	error) {
 
+	if height < 0 || height > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: height %d", chain.ErrInvalidParam,
+			height)
+	}
+
 	hash, err := s.esplora.GetBlockHashByHeight(
 		s.requestContext(), int32(height),
 	)
@@ -239,12 +260,106 @@ func (s *EsploraChainService) GetBlockHash(height int64) (*chainhash.Hash,
 	return &hash, nil
 }
 
+// GetBlockHeight resolves a history query by hash. GetBlockHeader on the
+// Esplora client verifies the response ID before caching the metadata.
+func (s *EsploraChainService) GetBlockHeight(hash *chainhash.Hash) (int32,
+	error) {
+
+	if hash == nil {
+		return 0, fmt.Errorf("%w: nil hash", chain.ErrInvalidParam)
+	}
+
+	block, err := s.esplora.GetBlockHeader(s.requestContext(), *hash)
+	if err != nil {
+		return 0, fmt.Errorf("height for block %s: %w", hash, err)
+	}
+	if block.Height < 0 {
+		return 0, fmt.Errorf("negative height %d for block %s",
+			block.Height, hash)
+	}
+
+	return block.Height, nil
+}
+
 // GetBlockHeader returns the deserialized block header for the given
 // hash. This calls the Esplora /block/:hash/header endpoint.
 func (s *EsploraChainService) GetBlockHeader(hash *chainhash.Hash) (
 	*wire.BlockHeader, error) {
 
 	return s.esplora.GetRawBlockHeader(s.requestContext(), *hash)
+}
+
+// GetBlockHashes resolves an inclusive range against the live height index.
+// Unlike hash-addressed blocks, these mappings can change during a reorg.
+func (s *EsploraChainService) GetBlockHashes(start, end int64) (
+	[]chainhash.Hash, error) {
+
+	if start < 0 || end < start || end > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: height range %d..%d",
+			chain.ErrInvalidParam, start, end)
+	}
+
+	var hashes []chainhash.Hash
+	for h := start; h <= end; h++ {
+		hash, err := s.GetBlockHash(h)
+		if err != nil {
+			return nil, fmt.Errorf("block hash at %d: %w", h, err)
+		}
+
+		hashes = append(hashes, *hash)
+	}
+
+	return hashes, nil
+}
+
+// GetBlocks returns complete blocks in request order for managed recovery.
+func (s *EsploraChainService) GetBlocks(hashes []chainhash.Hash) (
+	[]*wire.MsgBlock, error) {
+
+	blocks := make([]*wire.MsgBlock, len(hashes))
+	for i := range hashes {
+		block, err := s.GetBlock(&hashes[i])
+		if err != nil {
+			return nil, fmt.Errorf("block %s: %w", hashes[i], err)
+		}
+
+		blocks[i] = block
+	}
+
+	return blocks, nil
+}
+
+// GetBlockHeaders returns verified headers in request order.
+func (s *EsploraChainService) GetBlockHeaders(hashes []chainhash.Hash) (
+	[]*wire.BlockHeader, error) {
+
+	headers := make([]*wire.BlockHeader, len(hashes))
+	for i := range hashes {
+		header, err := s.GetBlockHeader(&hashes[i])
+		if err != nil {
+			return nil, fmt.Errorf("header %s: %w", hashes[i], err)
+		}
+
+		headers[i] = header
+	}
+
+	return headers, nil
+}
+
+// GetCFilter reports that Esplora has no BIP 157 filter endpoint.
+func (s *EsploraChainService) GetCFilter(_ *chainhash.Hash, _ wire.FilterType) (
+	*gcs.Filter, error) {
+
+	return nil, fmt.Errorf("Esplora compact filters: %w",
+		errors.ErrUnsupported)
+}
+
+// GetCFilters explicitly signals that the syncer must scan full blocks.
+func (s *EsploraChainService) GetCFilters(_ []chainhash.Hash,
+	_ wire.FilterType) ([]*gcs.Filter, error) {
+
+	return nil, fmt.Errorf("Esplora compact filters: %w",
+		errors.ErrUnsupported)
 }
 
 // IsCurrent returns true because the Esplora backend is assumed to
@@ -792,31 +907,22 @@ func (s *EsploraChainService) Rescan(startHash *chainhash.Hash,
 
 	ctx := s.requestContext()
 
-	// Wallet restart supplies existing receive and change addresses through
-	// Rescan, not another NewAddress notification. Keep them in the live
-	// filter too, or future fee spends leave stale credits and miss change.
-	if err := s.NotifyReceived(addrs); err != nil {
+	// Keep recovery's evolving outpoints separate from live watches:
+	// a rescan can overlap both tip delivery and address registration.
+	scan := newEsploraWatches()
+	scripts, err := watchScripts(addrs)
+	if err != nil {
 		return fmt.Errorf("register rescan addresses: %w", err)
 	}
-	s.mu.Lock()
-	if s.watchedOutpoints == nil {
-		s.watchedOutpoints = make(map[wire.OutPoint]struct{})
-	}
+	scan.scripts = scripts
 	for outpoint := range outpoints {
-		s.watchedOutpoints[outpoint] = struct{}{}
+		scan.watchedOutpoints[outpoint] = struct{}{}
 	}
+
+	s.mu.Lock()
+	s.legacyActive = true
+	s.addWatches(scan)
 	s.mu.Unlock()
-
-	// Build the pkScript lookup from addresses.
-	addrScripts := make(map[string]struct{})
-	for _, addr := range addrs {
-		pkScript, err := txscript.PayToAddrScript(addr)
-		if err != nil {
-			continue
-		}
-
-		addrScripts[string(pkScript)] = struct{}{}
-	}
 
 	// Look up the starting block height.
 	startBlock, err := s.esplora.GetBlockHeader(
@@ -862,7 +968,7 @@ func (s *EsploraChainService) Rescan(startHash *chainhash.Hash,
 	// block per height versus a handful of history lookups for the
 	// whole range.
 	relevantByHeight, err := s.rescanRelevantTxs(
-		ctx, addrScripts, outpoints, startHeight, tipHeight,
+		ctx, scan.scripts, outpoints, startHeight, tipHeight,
 	)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -927,31 +1033,17 @@ func (s *EsploraChainService) Rescan(startHash *chainhash.Hash,
 					err)
 			}
 
-			for _, tx := range block.Transactions {
-				if !s.txMatchesRescan(
-					tx, addrScripts, outpoints,
-				) {
-
-					continue
-				}
-
-				matchedTxs = append(matchedTxs, tx)
-			}
+			matchedTxs = block.Transactions
 		} else if hasIndexed {
 			matchedTxs = indexed.txs
 		}
 
-		var relevantTxs []*wtxmgr.TxRecord
-		for _, tx := range matchedTxs {
-			rec, err := wtxmgr.NewTxRecordFromMsgTx(
-				tx, blockMeta.Time,
-			)
-			if err != nil {
-				continue
-			}
-
-			relevantTxs = append(relevantTxs, rec)
-			s.watchTransactionOutputs(tx, addrScripts)
+		relevantTxs, err := scan.filterBlockTxs(
+			matchedTxs, blockMeta.Time,
+		)
+		if err != nil {
+			return fmt.Errorf("filter rescan block %d: %w", height,
+				err)
 		}
 
 		// Queue FilteredBlockConnected so btcwallet processes
@@ -987,21 +1079,10 @@ func (s *EsploraChainService) Rescan(startHash *chainhash.Hash,
 		slog.Int("pending_notifications", len(pending)),
 	)
 
-	// Flush collected notifications in a background goroutine
-	// so this function returns without blocking on channel
-	// capacity.
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-
-		for _, n := range pending {
-			select {
-			case s.notifications <- n:
-			case <-s.quit:
-				return
-			}
-		}
-	}()
+	s.mu.Lock()
+	s.addWatches(scan)
+	s.queueLegacy(pending...)
+	s.mu.Unlock()
 
 	return nil
 }
@@ -1099,14 +1180,8 @@ func (s *EsploraChainService) rescanRelevantTxs(ctx context.Context,
 					txid, err)
 			}
 
-			// The index says this script appears in the tx; keep
-			// the authoritative match check so what lands in the
-			// wallet is exactly what the scanning path would have
-			// accepted.
-			if !s.txMatchesRescan(tx, addrScripts, outpoints) {
-				continue
-			}
-
+			// Match after ordering: a later transaction can spend
+			// a wallet output first discovered in this very scan.
 			indexed := byHeight[height]
 			if len(indexed.txs) > 0 &&
 				indexed.blockHash != blockHash {
@@ -1132,53 +1207,61 @@ func (s *EsploraChainService) rescanRelevantTxs(ctx context.Context,
 	return byHeight, nil
 }
 
-// txMatchesRescan checks whether a transaction matches any of the
-// rescan criteria (address scripts or watched outpoints).
-func (s *EsploraChainService) txMatchesRescan(tx *wire.MsgTx,
-	addrScripts map[string]struct{},
-	outpoints map[wire.OutPoint]btcaddr.Address) bool {
-
-	// Check outputs against watched address scripts.
-	for _, txOut := range tx.TxOut {
-		if _, ok := addrScripts[string(txOut.PkScript)]; ok {
-			return true
-		}
+// addWatches merges a validated watch set under the service lock.
+func (s *EsploraChainService) addWatches(w esploraWatches) {
+	if s.scripts == nil {
+		s.esploraWatches = newEsploraWatches()
 	}
 
-	// Check inputs against watched outpoints.
-	for _, txIn := range tx.TxIn {
-		if _, ok := outpoints[txIn.PreviousOutPoint]; ok {
-			return true
-		}
-	}
-
-	return false
+	maps.Copy(s.scripts, w.scripts)
+	maps.Copy(s.watchedOutpoints, w.watchedOutpoints)
 }
 
-// NotifyReceived registers addresses for transaction notifications.
-// When a new block arrives and contains a transaction paying to one of
-// these addresses, a RelevantTx notification is sent. btcwallet calls
-// this for each new address it generates (NewAddress,
-// ImportTaprootScript, etc.) so the chain backend can include
-// transactions to those addresses in FilteredBlockConnected
-// notifications.
+// NotifyReceived registers live addresses on the legacy stream.
 func (s *EsploraChainService) NotifyReceived(addrs []btcaddr.Address) error {
-	s.mu.Lock()
-	if s.watchedAddrs == nil {
-		s.watchedAddrs = make(map[string]btcaddr.Address)
-	}
-	for _, addr := range addrs {
-		s.watchedAddrs[addr.String()] = addr
-	}
-	totalWatched := len(s.watchedAddrs)
-	s.mu.Unlock()
+	return s.WatchAddrsFromTip(s.requestContext(), addrs)
+}
 
-	s.log.DebugS(
-		s.requestContext(),
-		"Registered addresses for notifications",
-		slog.Int("new_addrs", len(addrs)),
-		slog.Int("total_watched", totalWatched),
-	)
+// WatchAddrsFromTip registers live addresses without a historical rescan.
+func (s *EsploraChainService) WatchAddrsFromTip(ctx context.Context,
+	addrs []btcaddr.Address) error {
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	scripts, err := watchScripts(addrs)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	s.addWatches(esploraWatches{scripts: scripts})
+
+	return nil
+}
+
+// NotifySpent watches for confirmed spends on the legacy stream.
+func (s *EsploraChainService) NotifySpent(points []*wire.OutPoint) error {
+	watches := newEsploraWatches()
+	for i, point := range points {
+		if point == nil {
+			return fmt.Errorf("%w: nil outpoint %d",
+				chain.ErrInvalidParam, i)
+		}
+
+		watches.watchedOutpoints[*point] = struct{}{}
+	}
+
+	s.mu.Lock()
+	s.addWatches(watches)
+	s.mu.Unlock()
 
 	return nil
 }
@@ -1193,6 +1276,10 @@ func (s *EsploraChainService) NotifyBlocks() error {
 // receive chain events (BlockConnected, FilteredBlockConnected,
 // RelevantTx, RescanProgress, RescanFinished, ClientConnected).
 func (s *EsploraChainService) Notifications() <-chan interface{} {
+	s.mu.Lock()
+	s.legacyActive = true
+	s.mu.Unlock()
+
 	return s.notifications
 }
 
@@ -1283,6 +1370,15 @@ func (s *EsploraChainService) handleChainEvents(ctx context.Context,
 
 	defer s.wg.Done()
 	defer sub.Cancel()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		for reader := range s.subs {
+			reader.closeLocked(nil)
+		}
+		s.subs = nil
+	}()
 
 	for {
 		select {
@@ -1300,6 +1396,9 @@ func (s *EsploraChainService) handleChainEvents(ctx context.Context,
 			}
 
 		case <-sub.Quit():
+			return
+
+		case <-ctx.Done():
 			return
 
 		case <-s.quit:
@@ -1347,6 +1446,7 @@ func (s *EsploraChainService) processReorgEvent(ctx context.Context,
 		return
 	}
 
+	s.mu.Lock()
 	for i := len(event.Disconnected) - 1; i >= 0; i-- {
 		hash := event.Disconnected[i]
 		height := event.ForkHeight + int32(i) + 1
@@ -1358,14 +1458,15 @@ func (s *EsploraChainService) processReorgEvent(ctx context.Context,
 			},
 		}
 
-		select {
-		case s.notifications <- chain.BlockDisconnected(meta):
-		case <-s.quit:
-			return
+		s.queueLegacy(chain.BlockDisconnected(meta))
+		for sub := range s.subs {
+			sub.sendLocked(chain.Event{
+				Type:  chain.EventBlockDisconnected,
+				Block: &meta,
+			})
 		}
 	}
 
-	s.mu.Lock()
 	if s.bestBlock.Height > event.ForkHeight {
 		s.bestBlock = waddrmgr.BlockStamp{
 			Height: event.ForkHeight,
@@ -1401,22 +1502,8 @@ func (s *EsploraChainService) processTipEvent(ctx context.Context,
 		return
 	}
 
-	// Build pkScript lookup from currently watched addresses once
-	// and pass it through gap-fill and live-event delivery so every
-	// block processed in this invocation sees the same watch set;
-	// without this, an address added mid-walk would be visible only
-	// for the live event and not for back-filled heights.
 	s.mu.Lock()
 	lastDelivered := s.bestBlock.Height
-	watchedScripts := make(map[string]struct{}, len(s.watchedAddrs))
-	for _, addr := range s.watchedAddrs {
-		pkScript, err := txscript.PayToAddrScript(addr)
-		if err != nil {
-			continue
-		}
-
-		watchedScripts[string(pkScript)] = struct{}{}
-	}
 	s.mu.Unlock()
 
 	// Duplicate or out-of-order event. This can happen on a
@@ -1426,44 +1513,33 @@ func (s *EsploraChainService) processTipEvent(ctx context.Context,
 		return
 	}
 
-	// Re-emit anything between the last successful delivery and
-	// the live event. fillGap returns false either because a per-
-	// height fetch or send failed (in which case s.bestBlock is
-	// left at the last delivered height and the next TipBlock
-	// event will retry) or because the gap exceeded the per-event
-	// cap (same outcome, the remaining stretch picks up next tick).
-	if event.Height > lastDelivered+1 {
-		if !s.fillGap(
-			ctx, lastDelivered, event.Height-1, watchedScripts,
-		) {
-			return
-		}
+	// Keep the legacy cursor pinned on failure. A managed syncer waits
+	// indefinitely for the next event, so retire it with the error to
+	// trigger catch-up even if no further blocks arrive.
+	err := s.fillGap(ctx, lastDelivered, event.Height-1)
+	if err == nil {
+		err = s.deliverHeight(ctx, event)
+	}
+	if err == nil || ctx.Err() != nil {
+		return
 	}
 
-	// Deliver the live event. Failure here leaves s.bestBlock at
-	// the height the gap-fill walked up to, so the next event
-	// retries this one — we intentionally drop the return value
-	// because processTipEvent has no further work to do either way.
-	_ = s.deliverHeight(
-		ctx, event.Height, event.Hash,
-		time.Unix(event.Header.Timestamp, 0), watchedScripts,
+	s.log.WarnS(ctx, "Chain service block delivery failed",
+		err,
+		slog.Int("tip_height", int(event.Height)),
 	)
+	s.mu.Lock()
+	for sub := range s.subs {
+		sub.closeLocked(err)
+	}
+	s.mu.Unlock()
 }
 
-// fillGap delivers every height in (start, end] in order. For each
-// intermediate height the block header is served warm from
-// EsploraClient.blockHeaderCache (TipPoller already populated it
-// during its own per-height walk), but the height→hash lookup is a
-// live /block-height/:h request — EsploraClient deliberately does not
-// cache mutable height→hash mappings, so gap-fill pays one small HTTP
-// round trip per missed height for that step. Work is bounded by
-// defaultMaxGapFillPerTipEvent so a very deep gap does not hold the
-// handleTipEvents goroutine for longer than one poll interval.
-// Returns true only when the full (start, end] range was delivered;
-// a false return means the caller should yield and rely on the next
-// TipBlock event to continue from s.bestBlock.
-func (s *EsploraChainService) fillGap(ctx context.Context,
-	start, end int32, watchedScripts map[string]struct{}) bool {
+// fillGap walks missed heights in order, bounding work per tip event. Only
+// hash-addressed headers are cacheable; resolve heights against the live
+// chain so a reorg during an outage cannot replay a stale height mapping.
+func (s *EsploraChainService) fillGap(ctx context.Context, start,
+	end int32) error {
 
 	walkEnd := end
 	if end-start > s.maxGapFillPerTipEvent {
@@ -1473,182 +1549,38 @@ func (s *EsploraChainService) fillGap(ctx context.Context,
 	for h := start + 1; h <= walkEnd; h++ {
 		hash, err := s.esplora.GetBlockHashByHeight(ctx, h)
 		if err != nil {
-			s.log.WarnS(
-				ctx,
-				"Chain service gap-fill hash fetch failed",
-				err,
-				slog.Int("height", int(h)),
-			)
-
-			return false
+			return fmt.Errorf("gap hash at %d: %w", h, err)
 		}
 
 		header, err := s.esplora.GetBlockHeader(ctx, hash)
 		if err != nil {
-			s.log.WarnS(
-				ctx,
-				"Chain service gap-fill header fetch failed",
-				err,
-				slog.Int("height", int(h)),
-				slog.String("hash", hash.String()),
-			)
-
-			return false
+			return fmt.Errorf("gap header at %d: %w", h, err)
 		}
 
-		ok := s.deliverHeight(
-			ctx, h, hash, time.Unix(header.Timestamp, 0),
-			watchedScripts,
-		)
-		if !ok {
-			return false
-		}
-	}
-
-	return walkEnd == end
-}
-
-// deliverHeight emits the FilteredBlockConnected + BlockConnected
-// notification pair for a single height and advances s.bestBlock on
-// success. Returns true iff both notifications were sent and
-// s.bestBlock was advanced. A failure leaves s.bestBlock untouched so
-// processTipEvent / fillGap can retry the same height on the next
-// tip event.
-//
-// We use a select with quit on each send to prevent blocking
-// indefinitely if the notification channel is full during initial
-// sync (when handleChainNotifications is busy with syncWithChain /
-// recovery). A shutdown mid-send returns without advancing
-// s.bestBlock, so the next startup's first TipBlock event re-emits
-// the same height — the cursor invariant survives crashes.
-func (s *EsploraChainService) deliverHeight(ctx context.Context,
-	height int32, hash chainhash.Hash, blockTime time.Time,
-	watchedScripts map[string]struct{}) bool {
-
-	blockMeta := wtxmgr.BlockMeta{
-		Block: wtxmgr.Block{
-			Hash:   hash,
-			Height: height,
-		},
-		Time: blockTime,
-	}
-
-	// Filter for relevant transactions if we watch addresses or outpoints.
-	// This requires fetching the full block
-	// from Esplora; the EsploraClient memoizes the raw block by
-	// hash so concurrent consumers (e.g. boarding tx-proof
-	// builders) reuse the response.
-	var relevantTxs []*wtxmgr.TxRecord
-	s.mu.Lock()
-	hasOutpoints := len(s.watchedOutpoints) > 0
-	s.mu.Unlock()
-	if len(watchedScripts) > 0 || hasOutpoints {
-		block, err := s.esplora.GetRawBlock(ctx, hash)
+		err = s.deliverHeight(ctx, &TipBlock{
+			Height: h, Hash: hash, Header: header,
+		})
 		if err != nil {
-			s.log.WarnS(ctx, "Chain service block fetch failed",
-				err,
-				slog.Int("height", int(height)),
-			)
-
-			return false
+			return err
 		}
-
-		relevantTxs = s.filterBlockTxs(
-			ctx, block, watchedScripts, blockTime,
-		)
+	}
+	if walkEnd < end {
+		return fmt.Errorf("gap fill reached limit at %d of %d", walkEnd,
+			end)
 	}
 
-	// Send FilteredBlockConnected with relevant transactions so
-	// btcwallet processes them via addRelevantTx. This is how
-	// btcwallet learns about transactions paying to wallet-owned
-	// addresses. ctx.Done() gives the goroutine a second exit if the
-	// caller cancels the lifecycle context without going through
-	// Stop, so a full notifications buffer cannot wedge shutdown.
-	select {
-	case s.notifications <- chain.FilteredBlockConnected{
-		Block:       &blockMeta,
-		RelevantTxs: relevantTxs,
-	}:
-
-	case <-ctx.Done():
-		return false
-
-	case <-s.quit:
-		return false
-	}
-
-	// Send BlockConnected to update btcwallet's sync height.
-	// FilteredBlockConnected only processes transactions but does
-	// not update the sync height.
-	select {
-	case s.notifications <- chain.BlockConnected(blockMeta):
-	case <-ctx.Done():
-		return false
-
-	case <-s.quit:
-		return false
-	}
-
-	s.mu.Lock()
-	s.bestBlock = waddrmgr.BlockStamp{
-		Height:    height,
-		Hash:      hash,
-		Timestamp: blockTime,
-	}
-	s.mu.Unlock()
-
-	return true
+	return nil
 }
 
-// filterBlockTxs checks all transactions in the block against the
-// watched scripts and outpoints, returning TxRecords for matching transactions.
-func (s *EsploraChainService) filterBlockTxs(ctx context.Context,
-	block *wire.MsgBlock,
-	watchedScripts map[string]struct{},
-	blockTime time.Time) []*wtxmgr.TxRecord {
-
-	var records []*wtxmgr.TxRecord
-
-	for _, tx := range block.Transactions {
-		if !s.txMatchesLiveWatches(tx, watchedScripts) {
-			continue
-		}
-
-		rec, err := wtxmgr.NewTxRecordFromMsgTx(tx, blockTime)
-		if err != nil {
-			continue
-		}
-
-		txHash := tx.TxHash()
-		s.log.DebugS(ctx, "Found relevant transaction in block",
-			slog.String("txid", txHash.String()),
-			slog.Int("num_outputs", len(tx.TxOut)),
-		)
-
-		records = append(records, rec)
-		s.watchTransactionOutputs(tx, watchedScripts)
+// hasWatches reports whether any reader needs a block body. Caller holds mu.
+func (s *EsploraChainService) hasWatches() bool {
+	if len(s.scripts)+len(s.watchedOutpoints) > 0 {
+		return true
 	}
 
-	return records
-}
-
-// txMatchesLiveWatches includes spends with no owned output, so btcwallet
-// removes the old credit even for a full external sweep or changeless CPFP.
-func (s *EsploraChainService) txMatchesLiveWatches(tx *wire.MsgTx,
-	watchedScripts map[string]struct{}) bool {
-
-	s.mu.Lock()
-	for _, input := range tx.TxIn {
-		if _, ok := s.watchedOutpoints[input.PreviousOutPoint]; ok {
-			s.mu.Unlock()
-
-			return true
-		}
-	}
-	s.mu.Unlock()
-
-	for _, txOut := range tx.TxOut {
-		if _, ok := watchedScripts[string(txOut.PkScript)]; ok {
+	for sub := range s.subs {
+		w := &sub.watches
+		if len(w.scripts)+len(w.watchedOutpoints) > 0 {
 			return true
 		}
 	}
@@ -1656,26 +1588,144 @@ func (s *EsploraChainService) txMatchesLiveWatches(tx *wire.MsgTx,
 	return false
 }
 
-// watchTransactionOutputs learns only owned outputs, not every output of a
-// relevant transaction. Keep the set monotonic so reorgs and delivery retries
-// can still recognize a spend; a match is notification, not spend authority.
-func (s *EsploraChainService) watchTransactionOutputs(tx *wire.MsgTx,
-	watchedScripts map[string]struct{}) {
+// deliverHeight uses the hash-verified block or header for the parent link.
+// A first watch installed during a header request must be included before
+// publishing, otherwise the wallet could advance past a matching payment.
+func (s *EsploraChainService) deliverHeight(ctx context.Context,
+	tip *TipBlock) error {
+
+	s.mu.Lock()
+	needBlock := s.hasWatches()
+	s.mu.Unlock()
+
+	if !needBlock {
+		header, err := s.esplora.GetRawBlockHeader(ctx, tip.Hash)
+		if err != nil {
+			return fmt.Errorf("header at %d: %w", tip.Height, err)
+		}
+
+		s.mu.Lock()
+		if !s.hasWatches() {
+			defer s.mu.Unlock()
+
+			return s.publishBlock(tip, header.PrevBlock, nil)
+		}
+		s.mu.Unlock()
+	}
+
+	block, err := s.esplora.GetRawBlock(ctx, tip.Hash)
+	if err != nil {
+		return fmt.Errorf("block at %d: %w", tip.Height, err)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.watchedOutpoints == nil {
-		s.watchedOutpoints = make(map[wire.OutPoint]struct{})
+
+	return s.publishBlock(tip, block.Header.PrevBlock, block.Transactions)
+}
+
+// publishBlock filters independently under mu so a watch cannot race the
+// cursor advance. Only legacy consumers receive a separate BlockConnected.
+func (s *EsploraChainService) publishBlock(tip *TipBlock, prev chainhash.Hash,
+	txs []*wire.MsgTx) error {
+
+	meta := wtxmgr.BlockMeta{
+		Block: wtxmgr.Block{
+			Hash:   tip.Hash,
+			Height: tip.Height,
+		},
+		Time: time.Unix(tip.Header.Timestamp, 0),
 	}
-	hash := tx.TxHash()
-	for index, output := range tx.TxOut {
-		if _, ok := watchedScripts[string(output.PkScript)]; !ok {
+
+	legacy, err := s.filterBlockTxs(txs, meta.Time)
+	if err != nil {
+		return err
+	}
+
+	for sub := range s.subs {
+		records, err := sub.watches.filterBlockTxs(txs, meta.Time)
+		if err != nil {
+			sub.closeLocked(err)
+
 			continue
 		}
-		s.watchedOutpoints[wire.OutPoint{
-			Hash: hash, Index: uint32(index),
-		}] = struct{}{}
+
+		sub.sendLocked(chain.Event{
+			Type:        chain.EventBlockConnected,
+			Block:       &meta,
+			PrevBlock:   prev,
+			RelevantTxs: records,
+		})
 	}
+
+	s.queueLegacy(chain.FilteredBlockConnected{
+		Block:       &meta,
+		PrevBlock:   prev,
+		RelevantTxs: legacy,
+	}, chain.BlockConnected(meta))
+
+	s.bestBlock = waddrmgr.BlockStamp{
+		Height:    meta.Height,
+		Hash:      meta.Hash,
+		Timestamp: meta.Time,
+	}
+
+	return nil
+}
+
+// filterBlockTxs learns only owned outputs, in block order, so a later
+// transaction spending one of them matches even within the same block.
+func (w *esploraWatches) filterBlockTxs(txs []*wire.MsgTx,
+	blockTime time.Time) ([]*wtxmgr.TxRecord, error) {
+
+	if len(w.scripts)+len(w.watchedOutpoints) == 0 {
+		return nil, nil
+	}
+
+	var records []*wtxmgr.TxRecord
+	for _, tx := range txs {
+		if !w.txMatchesLiveWatches(tx, w.scripts) {
+			continue
+		}
+
+		rec, err := wtxmgr.NewTxRecordFromMsgTx(tx, blockTime)
+		if err != nil {
+			return nil, fmt.Errorf("record %s: %w", tx.TxHash(),
+				err)
+		}
+
+		records = append(records, rec)
+		for i, out := range tx.TxOut {
+			if _, ok := w.scripts[string(out.PkScript)]; !ok {
+				continue
+			}
+
+			w.watchedOutpoints[wire.OutPoint{
+				Hash: rec.Hash, Index: uint32(i),
+			}] = struct{}{}
+		}
+	}
+
+	return records, nil
+}
+
+// txMatchesLiveWatches includes input-only spends such as external sweeps.
+func (w *esploraWatches) txMatchesLiveWatches(tx *wire.MsgTx,
+	scripts map[string]struct{}) bool {
+
+	for _, in := range tx.TxIn {
+		if _, ok := w.watchedOutpoints[in.PreviousOutPoint]; ok {
+			return true
+		}
+	}
+
+	for _, out := range tx.TxOut {
+		if _, ok := scripts[string(out.PkScript)]; ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Compile-time check that EsploraChainService implements

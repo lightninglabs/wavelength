@@ -187,7 +187,12 @@ func newRawBlockStubChain(tipHeight int32) *rawBlockStubChain {
 		failHeaderRemaining: make(map[chainhash.Hash]int),
 	}
 
-	for h := int32(0); h <= tipHeight; h++ {
+	// Wallet sync starts at the configured network's genesis hash.
+	genesis := chaincfg.RegressionNetParams.GenesisBlock
+	c.blockAt[0] = genesis
+	c.hashAt[0] = genesis.BlockHash()
+	c.heightFor[c.hashAt[0]] = 0
+	for h := int32(1); h <= tipHeight; h++ {
 		c.mintLocked(h)
 	}
 
@@ -200,16 +205,13 @@ func newRawBlockStubChain(tipHeight int32) *rawBlockStubChain {
 // serializes to a small, deterministic byte string. Caller must hold
 // c.mu.
 func (c *rawBlockStubChain) mintLocked(height int32) {
-	var prev chainhash.Hash
-	if height > 0 {
-		prev = c.hashAt[height-1]
-	}
-
+	prevTime := c.blockAt[height-1].Header.Timestamp
+	interval := chaincfg.RegressionNetParams.TargetTimePerBlock
 	hdr := wire.BlockHeader{
 		Version:    1,
-		PrevBlock:  prev,
+		PrevBlock:  c.hashAt[height-1],
 		MerkleRoot: chainhash.Hash{},
-		Timestamp:  time.Unix(int64(height)*600, 0),
+		Timestamp:  prevTime.Add(interval),
 		Bits:       0x207fffff,
 		Nonce:      uint32(height),
 	}
@@ -397,7 +399,7 @@ func (c *rawBlockStubChain) serveBlockRoute(t *testing.T, w http.ResponseWriter,
 		resp := esploraBlock{
 			ID:        hash.String(),
 			Height:    height,
-			Timestamp: int64(height) * 600,
+			Timestamp: block.Header.Timestamp.Unix(),
 		}
 		err := json.NewEncoder(w).Encode(resp)
 		require.NoError(t, err)
@@ -599,7 +601,10 @@ func seedCursor(svc *EsploraChainService, height int32, hash chainhash.Hash) {
 // header) shape TipPoller emits in production so processTipEvent
 // sees the same input it would see end-to-end.
 func tipEventFor(c *rawBlockStubChain, height int32) *TipBlock {
-	hash := c.hashFor(height)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	hash := c.hashAt[height]
 
 	return &TipBlock{
 		Height: height,
@@ -607,7 +612,7 @@ func tipEventFor(c *rawBlockStubChain, height int32) *TipBlock {
 		Header: &esploraBlock{
 			ID:        hash.String(),
 			Height:    height,
-			Timestamp: int64(height) * 600,
+			Timestamp: c.blockAt[height].Header.Timestamp.Unix(),
 		},
 	}
 }

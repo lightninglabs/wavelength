@@ -3,19 +3,19 @@
 package btcwbackend
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"time"
 
-	btcaddr "github.com/btcsuite/btcd/address/v2"
-	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
+	basewallet "github.com/btcsuite/btcwallet/wallet"
 	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/lightninglabs/neutrino"
 	"github.com/lightninglabs/wavelength/wallet"
@@ -36,6 +36,10 @@ type BoardingBackendAdapter struct {
 	// ImportTaprootScript, and address tracking.
 	walletcore.BoardingBackendBase
 
+	// managed provides native wallet reads, including watched scripts
+	// excluded by LND's automatic coin selection.
+	managed btcwallet.ManagedWallet
+
 	neutrinoCS *neutrino.ChainService
 	blockCache *blockcache.BlockCache
 
@@ -53,6 +57,7 @@ func NewBoardingBackendAdapter(btcw *btcwallet.BtcWallet,
 		BoardingBackendBase: walletcore.NewBoardingBackendBase(
 			btcw, coinType, logger,
 		),
+		managed:     btcw.InternalWallet(),
 		neutrinoCS:  neutrinoCS,
 		blockCache:  blockCache,
 		chainParams: chainParams,
@@ -68,9 +73,12 @@ func NewBoardingBackendAdapter(btcw *btcwallet.BtcWallet,
 func (b *BoardingBackendAdapter) ListUnspent(ctx context.Context, minConfs,
 	maxConfs int32) ([]*wallet.Utxo, error) {
 
-	internalWallet := b.BtcWallet.InternalWallet()
-	if !internalWallet.ChainSynced() {
-		syncedTo := internalWallet.SyncedTo()
+	syncInfo, err := b.managed.SyncInfo(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wallet sync info: %w", err)
+	}
+	if !syncInfo.Synced {
+		syncedTo := syncInfo.SyncedTo
 		b.Log.DebugS(ctx, "ListUnspent skipped while btcwallet syncing",
 			slog.Int("sync_height", int(syncedTo.Height)),
 			slog.String("sync_hash", syncedTo.Hash.String()),
@@ -89,65 +97,31 @@ func (b *BoardingBackendAdapter) ListUnspent(ctx context.Context, minConfs,
 	// scopes results to watched scripts (including those imported
 	// via ImportTaprootScript), so no additional address filtering
 	// is needed.
-	results, err := internalWallet.ListUnspent(minConfs, maxConfs, "")
+	results, err := b.managed.ListUnspent(
+		ctx, basewallet.UtxoQuery{
+			MinConfs: minConfs,
+			MaxConfs: maxConfs,
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("list unspent: %w", err)
 	}
 
+	// The managed API reports leases and immature coinbases rather
+	// than excluding them. Do not filter on Spendable: imported
+	// boarding scripts are watched even without a wallet spend key.
+	maturity := int32(b.chainParams.CoinbaseMaturity)
 	var utxos []*wallet.Utxo
-
 	for _, r := range results {
-		addr, err := btcaddr.DecodeAddress(
-			r.Address, b.chainParams,
-		)
-		if err != nil {
-			b.Log.WarnS(ctx, "Failed to decode UTXO address",
-				err,
-				slog.String("address", r.Address),
-			)
-
-			continue
-		}
-
-		pkScript, err := txscript.PayToAddrScript(addr)
-		if err != nil {
-			b.Log.WarnS(
-				ctx,
-				"Failed to create pkScript for address",
-				err,
-				slog.String("address", r.Address),
-			)
-
-			continue
-		}
-
-		txid, err := chainhash.NewHashFromStr(r.TxID)
-		if err != nil {
-			b.Log.WarnS(ctx, "Failed to parse UTXO txid",
-				err,
-				slog.String("txid", r.TxID),
-			)
-
-			continue
-		}
-
-		// Convert BTC amount to satoshis.
-		amount, err := btcutil.NewAmount(r.Amount)
-		if err != nil {
-			b.Log.WarnS(ctx,
-				"Failed to parse UTXO amount", err)
-
+		if r.Locked || (r.IsCoinbase && r.Confirmations < maturity) {
 			continue
 		}
 
 		utxos = append(utxos, &wallet.Utxo{
-			Outpoint: wire.OutPoint{
-				Hash:  *txid,
-				Index: r.Vout,
-			},
-			PkScript:      pkScript,
-			Amount:        amount,
-			Confirmations: int32(r.Confirmations),
+			Outpoint:      r.OutPoint,
+			PkScript:      r.PkScript,
+			Amount:        r.Amount,
+			Confirmations: r.Confirmations,
 		})
 	}
 
@@ -166,9 +140,9 @@ func (b *BoardingBackendAdapter) ListUnspent(ctx context.Context, minConfs,
 func (b *BoardingBackendAdapter) GetTransaction(ctx context.Context,
 	txid chainhash.Hash) (*wallet.TxInfo, error) {
 
-	// Fetch the raw transaction from btcwallet's store.
-	tx, err := b.BtcWallet.FetchTx(txid)
-	if err != nil || tx == nil {
+	// Read the transaction and its confirmation metadata together.
+	detail, err := b.managed.GetTx(ctx, txid)
+	if errors.Is(err, basewallet.ErrTxNotFound) {
 		b.Log.DebugS(ctx, "Transaction not in wallet store",
 			slog.String("txid", txid.String()),
 		)
@@ -177,22 +151,21 @@ func (b *BoardingBackendAdapter) GetTransaction(ctx context.Context,
 			txid)
 	}
 
-	info := &wallet.TxInfo{Tx: tx}
-
-	// Look up the transaction details from btcwallet to get the
-	// confirmation block hash and height.
-	txDetails, err := b.BtcWallet.InternalWallet().GetTransaction(
-		txid,
-	)
 	if err != nil {
-
-		// We have the tx but no details — return without
-		// confirmation metadata.
-		return info, nil //nolint:nilerr
+		return nil, fmt.Errorf("get transaction %s: %w", txid, err)
 	}
 
-	info.BlockHash = txDetails.BlockHash
-	info.BlockHeight = txDetails.Height
+	var tx wire.MsgTx
+	if err := tx.Deserialize(bytes.NewReader(detail.RawTx)); err != nil {
+		return nil, fmt.Errorf("decode transaction %s: %w", txid, err)
+	}
+
+	// Preserve btcwallet's unmined height when no block is known.
+	info := &wallet.TxInfo{Tx: &tx, BlockHeight: -1}
+	if detail.Block != nil {
+		info.BlockHash = &detail.Block.Hash
+		info.BlockHeight = detail.Block.Height
+	}
 
 	return info, nil
 }

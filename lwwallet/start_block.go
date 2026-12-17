@@ -143,9 +143,8 @@ type scopeBranch struct {
 // revisited. Deployments that care about restore correctness should
 // point EsploraURL at an endpoint they control.
 func (w *Wallet) stampStartBlock(ctx context.Context) error {
-	btcw := w.BtcWallet.InternalWallet()
-	db := btcw.Database()
-	mgr := btcw.AddrManager()
+	db := w.Database()
+	mgr := w.AddressStore()
 
 	// A birthday block that is already present is btcwallet's to
 	// manage: it either came from a completed sync or from a
@@ -423,7 +422,7 @@ func (w *Wallet) usedScripts(ctx context.Context) ([][]byte, error) {
 			errGapLimitTooWide, gapLimit, w.maxDiscoveryIndex)
 	}
 
-	mgr := w.BtcWallet.InternalWallet().AddrManager()
+	mgr := w.AddressStore()
 
 	scopes := mgr.ActiveScopedKeyManagers()
 
@@ -550,9 +549,7 @@ func (w *Wallet) discoveryGapLimit() uint32 {
 func (w *Wallet) deriveBranchScripts(sb scopeBranch, start, count uint32) (
 	[][]byte, error) {
 
-	btcw := w.BtcWallet.InternalWallet()
-
-	scoped, err := btcw.AddrManager().FetchScopedKeyManager(sb.scope)
+	scoped, err := w.AddressStore().FetchScopedKeyManager(sb.scope)
 	if err != nil {
 		return nil, fmt.Errorf("fetch scoped manager: %w", err)
 	}
@@ -562,7 +559,7 @@ func (w *Wallet) deriveBranchScripts(sb scopeBranch, start, count uint32) (
 	const acct = waddrmgr.DefaultAccountNum
 
 	scripts := make([][]byte, 0, count)
-	err = walletdb.View(btcw.Database(), func(tx walletdb.ReadTx) error {
+	err = walletdb.View(w.Database(), func(tx walletdb.ReadTx) error {
 		ns := tx.ReadBucket(waddrmgrNamespaceKey)
 
 		for i := start; i < start+count; i++ {

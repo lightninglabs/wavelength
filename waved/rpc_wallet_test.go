@@ -2,6 +2,7 @@ package waved
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -255,8 +256,8 @@ func TestSignCreditAccountAuthorizationSignsDigest(t *testing.T) {
 
 // TestWrongPassphraseErrorMapping pins the wrong-password
 // classification that UnlockWallet relies on to return
-// codes.InvalidArgument instead of codes.Internal. The waddrmgr error
-// must survive errors.As through the real wrap chain: btcwallet's
+// codes.InvalidArgument instead of codes.Internal. The passphrase error
+// must survive errors.Is through the real wrap chain: btcwallet's
 // unlock failure, lwwallet's "start btcwallet: %w", and the daemon's
 // "start lwwallet: %w". A refactor that switches any hop to %v would
 // silently degrade the RPC error code; this test catches that.
@@ -274,6 +275,11 @@ func TestWrongPassphraseErrorMapping(t *testing.T) {
 
 		case "/block-height/0":
 			_, err := w.Write([]byte(tipHash))
+			require.NoError(t, err)
+
+		case "/block/" + tipHash + "/header":
+			genesis := chaincfg.RegressionNetParams.GenesisBlock
+			err := genesis.Header.Serialize(hex.NewEncoder(w))
 			require.NoError(t, err)
 
 		case "/block/" + tipHash:
