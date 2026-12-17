@@ -229,6 +229,76 @@ func upsertRegistryRowContext(ctx context.Context, t *testing.T,
 	require.NoError(t, store.UpsertSession(ctx, rec))
 }
 
+// TestOORRegistryGetStateReadsCommittedSnapshot checks both sides of the
+// gap between a terminal commit and removal of the child from the registry.
+func TestOORRegistryGetStateReadsCommittedSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeRegistryStore()
+	id := oorSessionID(0x7a)
+	record, err := outgoingRegistryRecord(id, &Completed{
+		IdempotencyKey: "ark-channel:test",
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertSession(ctx, record))
+
+	registry, recorder := newTestRegistryBehavior(store)
+	_, err = registry.ensureChild(id, record.Direction)
+	require.NoError(t, err)
+	recorder.askErr = errors.New("terminal child stopped")
+
+	for _, reaped := range []bool{false, true} {
+		if reaped {
+			delete(registry.active, id)
+		}
+
+		result := registry.Receive(ctx, &GetStateRequest{
+			SessionID: id,
+		}, nil)
+		require.True(t, result.IsOk(), result.Err())
+		require.Equal(t, 1, recorder.spawns)
+
+		response, ok := result.UnwrapOr(nil).(*GetStateResponse)
+		require.True(t, ok)
+		completed, ok := response.State.(*Completed)
+		require.True(t, ok)
+		require.Equal(t, "ark-channel:test", completed.IdempotencyKey)
+	}
+}
+
+// TestOORRegistryOutgoingStateLimits verifies a persisted status query
+// enforces the registry's configured mailbox bounds before restoring state.
+func TestOORRegistryOutgoingStateLimits(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeRegistryStore()
+	ark, checkpoints := testOutboxPSBTPair(t)
+	id, err := sessionIDFromArk(ark)
+	require.NoError(t, err)
+	record, err := outgoingRegistryRecord(id, &Prepared{
+		ArkPSBT:         ark,
+		CheckpointPSBTs: checkpoints,
+		TransferInputs:  testRetryTransferInputs(t),
+		RecipientOutputs: []oortx.RecipientOutput{
+			{PkScript: []byte{0x51}, Value: 2},
+			{PkScript: []byte{0x52}, Value: 3},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertSession(ctx, record))
+
+	registry, _ := newTestRegistryBehavior(store)
+	_, found, err := registry.persistedState(ctx, id)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	registry.cfg.Limits.MaxMailboxItems = 1
+	_, _, err = registry.persistedState(ctx, id)
+	require.ErrorContains(t, err, "max mailbox items exceeded")
+}
+
 // TestOORRegistryRestoreNonTerminal verifies restore spawns one child per
 // non-terminal row and skips terminal ones.
 func TestOORRegistryRestoreNonTerminal(t *testing.T) {
@@ -303,6 +373,52 @@ func TestOORRegistryStartTransferDedup(t *testing.T) {
 	require.True(t, resp.Existing)
 	require.Equal(t, existing, resp.SessionID)
 	require.Equal(t, 0, rec.spawns)
+}
+
+// TestOORRegistryPreparedTransferDedupAfterRestart verifies that a prepared
+// session remains the keyed winner even though it has not emitted transport
+// work and therefore has no immutable dispatch-attempt row yet.
+func TestOORRegistryPreparedTransferDedupAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newFakeRegistryStore()
+	existing := oorSessionID(0x11)
+	record := clientdb.OORSessionRegistryRecord{
+		SessionID:      chainHashOf(existing),
+		ActorID:        ActorIDForSession(existing),
+		Direction:      clientdb.OORSessionDirectionOutgoing,
+		Phase:          "prepared",
+		IdempotencyKey: "prepared-key",
+		Status:         clientdb.OORSessionStatusPending,
+		SnapshotData: []byte{
+			0x01,
+		},
+	}
+	require.NoError(t, store.UpsertSession(ctx, record))
+
+	// A fresh behavior has no process-local pending key map. Both the retry
+	// and explicit lookup must still find the durable prepared winner.
+	b, rec := newTestRegistryBehavior(store)
+	started := b.handleStartTransfer(ctx, &StartTransferRequest{
+		IdempotencyKey: record.IdempotencyKey,
+	})
+	require.True(t, started.IsOk(), started.Err())
+	startResp, ok := started.UnwrapOr(nil).(*StartTransferResponse)
+	require.True(t, ok)
+	require.True(t, startResp.Existing)
+	require.Equal(t, existing, startResp.SessionID)
+	require.Zero(t, rec.spawns)
+
+	lookedUp := b.handleLookupTransfer(ctx, &LookupTransferRequest{
+		IdempotencyKey: record.IdempotencyKey,
+	})
+	require.True(t, lookedUp.IsOk(), lookedUp.Err())
+	lookupResp, ok := lookedUp.UnwrapOr(nil).(*LookupTransferResponse)
+	require.True(t, ok)
+	require.True(t, lookupResp.Found)
+	require.False(t, lookupResp.Pending)
+	require.Equal(t, existing, lookupResp.SessionID)
 }
 
 // TestOORRegistryAdmissionDeadline verifies a new transfer cannot cross its
@@ -1297,7 +1413,7 @@ func TestOORRegistryDurableEndToEnd(t *testing.T) {
 			record.Phase == string(IncomingPhaseResolvePending)
 	}, 5*time.Second, 20*time.Millisecond)
 
-	// A state probe Asks through the registry into the resident child.
+	// A resident session is visible once its first snapshot commits.
 	res := registry.Ref().Ask(ctx, &GetStateRequest{
 		SessionID: sid,
 	}).Await(ctx)

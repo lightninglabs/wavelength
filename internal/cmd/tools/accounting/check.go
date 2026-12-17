@@ -548,10 +548,12 @@ var synchronousVTXOStatuses = map[int32]struct{}{
 // later. Failed has no removing leg at all. Reporting either as a violation
 // would make the tool cry wolf on a healthy database, so the check names them
 // as reconciling items and accepts a vtxo_balance anywhere in the band they
-// span.
+// span. Recovery-only outputs belong to an application lifecycle and need
+// not have a corresponding wallet receive leg.
 var reconcilingVTXOStatuses = map[int32]string{
 	int32(vtxo.VTXOStatusUnilateralExit): "exiting",
 	int32(vtxo.VTXOStatusFailed):         "failed",
+	int32(vtxo.VTXOStatusRecoveryOnly):   "recovery_only",
 }
 
 // checkVTXOBalanceMatchesInventory verifies the ledger's vtxo_balance against
@@ -594,7 +596,7 @@ func checkVTXOBalanceMatchesInventory(snap *checkSnapshot) checkResult {
 		// band grew.
 		name, ok := reconcilingVTXOStatuses[row.Status]
 		if !ok {
-			name = fmt.Sprintf("unrecognised status %q", row.Status)
+			name = fmt.Sprintf("unrecognised status %d", row.Status)
 		}
 
 		reconciling += row.AmountSat

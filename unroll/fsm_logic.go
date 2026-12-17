@@ -89,6 +89,13 @@ func processEventWithJob(ctx context.Context, job *JobState, event Event,
 		applyConfirmedEvent(nextJob, e, env)
 		deferralAnchor = fn.Some(e.Height)
 
+	case *preSignedSpendConfirmedEvent:
+		// Record the proof ancestry and the winning spend in one
+		// transition. A mature target alone would emit a sweep build.
+		applyConfirmedEvent(nextJob, &e.parent, env)
+		recordSweepBroadcast(nextJob, e.spend.Txid)
+		applyConfirmedEvent(nextJob, &e.spend, env)
+
 	case *TxFailedEvent:
 		applyFailedEvent(nextJob, e)
 
@@ -106,12 +113,7 @@ func processEventWithJob(ctx context.Context, job *JobState, event Event,
 		nextJob.PlannerState.Sweep.Txid = fn.None[chainhash.Hash]()
 
 	case *SweepBroadcastedEvent:
-		nextJob.RejectedSweep = fn.None[chainhash.Hash]()
-		nextJob.RepriceAfter = 0
-		nextJob.RetrySame = false
-		nextJob.PlannerState.Sweep.Status =
-			unrollplan.SweepStatusBroadcasted
-		nextJob.PlannerState.Sweep.Txid = fn.Some(e.Txid)
+		recordSweepBroadcast(nextJob, e.Txid)
 
 	case *SweepBuildFailedEvent:
 		applySweepBuildFailed(nextJob, e.Reason)
@@ -137,6 +139,16 @@ func processEventWithJob(ctx context.Context, job *JobState, event Event,
 	}
 
 	return deriveStateTransition(ctx, nextJob, env, reissue, deferralAnchor)
+}
+
+// recordSweepBroadcast selects the published sweep and retires any pending
+// repricing, regardless of which participant published the transaction.
+func recordSweepBroadcast(job *JobState, txid chainhash.Hash) {
+	job.RejectedSweep = fn.None[chainhash.Hash]()
+	job.RepriceAfter = 0
+	job.RetrySame = false
+	job.PlannerState.Sweep.Status = unrollplan.SweepStatusBroadcasted
+	job.PlannerState.Sweep.Txid = fn.Some(txid)
 }
 
 // deriveStateTransition is the core "what FSM state should we be in

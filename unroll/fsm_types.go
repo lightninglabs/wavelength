@@ -217,6 +217,16 @@ type TxConfirmedEvent struct {
 // eventSealed marks TxConfirmedEvent as an FSM event.
 func (e *TxConfirmedEvent) eventSealed() {}
 
+// preSignedSpendConfirmedEvent records both confirmations proved by a
+// peer's final spend before the planner can request a local sweep.
+type preSignedSpendConfirmedEvent struct {
+	parent TxConfirmedEvent
+	spend  TxConfirmedEvent
+}
+
+// eventSealed marks preSignedSpendConfirmedEvent as an FSM event.
+func (e *preSignedSpendConfirmedEvent) eventSealed() {}
+
 // TxFailedEvent records terminal failure of one proof or sweep transaction.
 type TxFailedEvent struct {
 	// Txid identifies the failed transaction when known.
