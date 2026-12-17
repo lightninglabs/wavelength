@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/lightninglabs/wavelength/swaprpc"
 	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/stretchr/testify/require"
@@ -114,6 +115,34 @@ func TestChannelDiscovery(t *testing.T) {
 			require.Equal(t, 2, peer.infoCalls)
 		})
 	}
+}
+
+// TestChannelDiscoveryNetwork rejects an enabled hub on a different
+// chain before requesting a route and accepts a matching network.
+func TestChannelDiscoveryNetwork(t *testing.T) {
+	t.Parallel()
+
+	peer := &testSwapServiceClient{
+		info: &swaprpc.GetInfoResponse{
+			ArkChannelsEnabled: true,
+			Network:            "testnet3",
+		},
+	}
+	client := NewSwapClient(newSwapServerConn(peer), nil, nil, nil)
+	client.SetChainParams(&chaincfg.RegressionNetParams)
+	client.SetArkChannelPaymentBridge(&testArkChannelPaymentBridge{}, true)
+
+	session, err := client.StartReceiveViaArkChannel(t.Context(), 1_000)
+	require.Nil(t, session)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "testnet3")
+	require.ErrorContains(t, err, "regtest")
+	require.Equal(t, 1, peer.infoCalls)
+
+	peer.info.Network = "regtest"
+	require.NoError(t, client.CheckArkChannels(t.Context()))
+	peer.info.Network = ""
+	require.NoError(t, client.CheckArkChannels(t.Context()))
 }
 
 func (c *testSwapServiceClient) AuthorizeInSwapRefund(context.Context,

@@ -490,6 +490,16 @@ func (c *SwapClient) CheckArkChannels(ctx context.Context) error {
 		)
 	}
 
+	// Both peers use canonical chain parameter names, even when the
+	// wallet was configured with an alias such as "testnet".
+	network := info.GetNetwork()
+	if c.chainParams != nil && network != "" &&
+		network != c.chainParams.Name {
+		return status.Errorf(codes.FailedPrecondition, "swap server "+
+			"network %q differs from wallet network %q", network,
+			c.chainParams.Name)
+	}
+
 	return nil
 }
 

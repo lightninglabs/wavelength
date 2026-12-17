@@ -25,8 +25,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/swap
   `ArkChannelPaymentBridge` installed via
   `SetArkChannelPaymentBridge`.
 - `SwapClient.CheckArkChannels` calls the swap transport's `GetInfo` for
-  explicit channel operations. A disabled hub or missing discovery RPC
-  returns `FailedPrecondition` before allocating a receive route. Ordinary
+  explicit channel operations. A disabled hub, missing discovery RPC or
+  mismatched network fails before allocating a receive route. Ordinary
   invoices and recovered sessions skip this check.
 - `PaySession` — Ark-to-Lightning pay FSM:
   `Created → SwapCreated → FundingInitiated → VHTLCFunded →

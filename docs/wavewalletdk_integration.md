@@ -269,9 +269,10 @@ readiness. The daemon authenticates its operator and swap mailbox requests
 with wallet-owned keys; the application does not supply a channel signer.
 
 Opening, paying and receiving on a channel each query the swap server's
-`SwapService.GetInfo`. If the server disables channels or lacks this RPC,
-the request fails with `FailedPrecondition`. Retrying the same request
-will only help after the server configuration or version changes.
+`SwapService.GetInfo`. If the server disables channels, lacks this RPC
+or advertises a different network, the request fails with
+`FailedPrecondition`. Check the wallet and server configuration before
+retrying.
 
 1. **Fund outbound capacity.** Persist a distinct idempotency key for the
    promotion, then call
