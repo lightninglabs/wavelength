@@ -215,11 +215,13 @@ func (w *Wallet) StartWallet(ctx context.Context) error {
 		return err
 	}
 
+	// StopWallet owns the controller even if Start only partially
+	// initializes it. Publish the signing interfaces after success.
+	w.BtcWallet = controller
 	if err := controller.Start(); err != nil {
 		return err
 	}
 
-	w.BtcWallet = controller
 	w.Signer = controller
 	w.KeyRing = keychain.NewBtcWalletKeyRing(active, coinType)
 
