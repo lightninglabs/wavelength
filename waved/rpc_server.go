@@ -676,15 +676,18 @@ func operatorTermsError(msg string, err error) error {
 func (r *RPCServer) GetInfo(ctx context.Context, _ *waverpc.GetInfoRequest) (
 	*waverpc.GetInfoResponse, error) {
 
+	// The unlock path installs shutdown handles before the key ring
+	// and notifier exist. Only Syncing and Ready publish those handles
+	// to readers. Use the same snapshot for the response and all reads.
+	state := r.server.WalletLifecycleState()
+	started := state == WalletStateSyncing || state == WalletStateReady
 	resp := &waverpc.GetInfoResponse{
 		Version:         build.Version(),
 		Commit:          build.CommitHash,
 		Network:         r.server.cfg.Network,
 		ServerConnected: r.server.isServerConnected(),
 		WalletType:      r.server.cfg.Wallet.Type,
-		WalletState: walletStateToProto(
-			r.server.WalletLifecycleState(),
-		),
+		WalletState:     walletStateToProto(state),
 	}
 
 	// A best-block lookup failure must fail this call instead of reporting
@@ -730,7 +733,7 @@ func (r *RPCServer) GetInfo(ctx context.Context, _ *waverpc.GetInfoRequest) (
 		// call behind an unrelated wallet writer.
 		resp.IdentityPubkey = fmt.Sprintf("%x",
 			identityKey.SerializeCompressed())
-	} else {
+	} else if started || !r.server.isSelfManagedWallet() {
 		identityPubkey, err := r.deriveIdentityPubkey(ctx)
 		if err != nil {
 			r.server.log.WarnS(
@@ -743,50 +746,17 @@ func (r *RPCServer) GetInfo(ctx context.Context, _ *waverpc.GetInfoRequest) (
 		}
 	}
 
-	// Populate lwwallet fields if the lightweight wallet is active.
-	r.server.lwWallet.WhenSome(
-		func(w *lwwallet.Wallet) {
-			// Get block height from the chain backend.
-			if r.server.chainBackend != nil {
-				height, _, err :=
-					r.server.chainBackend.BestBlock(
-						ctx,
-					)
-				if err != nil {
-					heightErr = fmt.Errorf("get best "+
-						"block height from chain "+
-						"backend: %w", err)
+	if started && r.server.isSelfManagedWallet() &&
+		r.server.chainBackend != nil {
 
-					return
-				}
-
-				resp.BlockHeight = uint32(height)
-			}
-		},
-	)
-
-	// Populate btcwallet fields if the neutrino-backed wallet is
-	// active.
-	r.server.btcwWallet.WhenSome(
-		func(w *btcwbackend.Wallet) {
-			// Get block height from the chain backend.
-			if r.server.chainBackend != nil {
-				height, _, err :=
-					r.server.chainBackend.BestBlock(
-						ctx,
-					)
-				if err != nil {
-					heightErr = fmt.Errorf("get best "+
-						"block height from chain "+
-						"backend: %w", err)
-
-					return
-				}
-
-				resp.BlockHeight = uint32(height)
-			}
-		},
-	)
+		height, _, err := r.server.chainBackend.BestBlock(ctx)
+		if err != nil {
+			heightErr = fmt.Errorf("get best block height from "+
+				"chain backend: %w", err)
+		} else {
+			resp.BlockHeight = uint32(height)
+		}
+	}
 
 	if heightErr != nil {
 		r.server.log.DebugS(ctx, "Unable to fetch block height",
