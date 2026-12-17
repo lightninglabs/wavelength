@@ -831,6 +831,74 @@ func TestSendAssetOORIdempotencyIdentityAndReplayFigures(t *testing.T) {
 	require.EqualValues(t, 3, replayResp.SelectedInputCount)
 	require.EqualValues(t, 75, replayResp.AssetChangeAmount)
 	require.EqualValues(t, 1_500, replayResp.SenderBtcChangeSat)
+	require.Empty(t, replayResp.TaprootAssetRoot)
+	require.Empty(t, replayResp.RecipientPkScript)
+
+	// V3 asset replay persists taproot_asset_root and reconstructs the
+	// composed recipient_pk_script from recipientPolicy.
+	v3Root := chainhash.HashH([]byte("asset-oor-v3-replay-root"))
+	expectedPkScript, err := composedPolicyPkScript(recipPolicy, v3Root)
+	require.NoError(t, err)
+
+	v3SessionID := chainhash.Hash{0xee, 0xff}
+	v3ReplayRaw, err := oor.NewOutgoingAssetReplayData(
+		oor.OutgoingAssetReplay{
+			OutputIndex:        1,
+			SelectedInputCount: 2,
+			AssetRef:           testAssetOORRef,
+			AssetAmount:        250,
+			AssetChangeAmount:  50,
+			RecipientPolicy:    recipPolicy,
+			TaprootAssetRoot:   &v3Root,
+		},
+	)
+	require.NoError(t, err)
+	v3Record := db.OORSessionRegistryRecord{
+		SessionID:           v3SessionID,
+		ActorID:             "asset-session-v3",
+		Direction:           db.OORSessionDirectionOutgoing,
+		Phase:               "Completed",
+		Status:              db.OORSessionStatusCompleted,
+		IdempotencyKey:      "asset-key-v3",
+		DispatchRequestData: v3ReplayRaw,
+	}
+	err = registryStore.UpsertSession(t.Context(), v3Record)
+	require.NoError(t, err)
+
+	v3Resp, err := rpcSrv.SendAssetOOR(
+		t.Context(), &waverpc.SendAssetOORRequest{
+			AssetRef: testAssetOORRef,
+			Amount:   250,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: schnorr.SerializePubKey(
+					recipPriv.PubKey(),
+				),
+			},
+			IdempotencyKey: "asset-key-v3",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, v3Root[:], v3Resp.TaprootAssetRoot)
+	require.Equal(t, expectedPkScript, v3Resp.RecipientPkScript)
+
+	// Live submitted response builder populates and defensively clones both
+	// taproot_asset_root and recipient_pk_script.
+	livePkScript := bytes.Clone(expectedPkScript)
+	liveResp := buildSendAssetOORSubmittedResponse(
+		oor.SessionID(v3SessionID),
+		wire.OutPoint{Hash: v3SessionID, Index: 1}, 2, 50,
+		oortx.RecipientOutput{
+			PkScript: livePkScript,
+			Asset: &oortx.RecipientAsset{
+				Root:   v3Root,
+				Ref:    testAssetOORRef,
+				Amount: 250,
+			},
+		},
+	)
+	livePkScript[0] ^= 0xff
+	require.Equal(t, v3Root[:], liveResp.TaprootAssetRoot)
+	require.Equal(t, expectedPkScript, liveResp.RecipientPkScript)
 
 	// Reusing the key with a different amount or destination returns
 	// AlreadyExists.

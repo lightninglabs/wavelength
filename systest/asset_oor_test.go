@@ -171,13 +171,15 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 	bobPubkeyBytes, err := hex.DecodeString(bobRecv.PubkeyXonlyHex)
 	require.NoError(t, err)
 
+	sendKey := "systest-asset-oor-merge-and-claim"
 	sendResp, err := alice.client.SendAssetOOR(
 		ctx, &waverpc.SendAssetOORRequest{
 			Destination: &waverpc.SendAssetOORRequest_Pubkey{
 				Pubkey: bobPubkeyBytes,
 			},
-			AssetRef: ref.String(),
-			Amount:   assetOORSendUnits,
+			AssetRef:       ref.String(),
+			Amount:         assetOORSendUnits,
+			IdempotencyKey: sendKey,
 		},
 	)
 	require.NoError(t, err)
@@ -190,6 +192,29 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 	require.Zero(t, sendResp.SenderBtcChangeSat)
 	require.False(t, sendResp.FailedBeforePonr)
 	require.NotEmpty(t, sendResp.RecipientOutpoint)
+	require.Len(t, sendResp.TaprootAssetRoot, chainhash.HashSize)
+	require.NotEmpty(t, sendResp.RecipientPkScript)
+
+	// Re-sending with the same idempotency key returns the identical
+	// session ID, taproot_asset_root, and composed recipient_pk_script.
+	replayResp, err := alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: bobPubkeyBytes,
+			},
+			AssetRef:       ref.String(),
+			Amount:         assetOORSendUnits,
+			IdempotencyKey: sendKey,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, sendResp.SessionId, replayResp.SessionId)
+	require.Equal(
+		t, sendResp.TaprootAssetRoot, replayResp.TaprootAssetRoot,
+	)
+	require.Equal(
+		t, sendResp.RecipientPkScript, replayResp.RecipientPkScript,
+	)
 
 	bobOutpoint, err := wire.NewOutPointFromString(
 		sendResp.RecipientOutpoint,
@@ -216,7 +241,10 @@ func TestAssetOORMergeAndClaim(t *testing.T) {
 	require.EqualValues(t, assetOORMinVTXOSat, bobVTXO.AmountSat)
 	require.EqualValues(t, assetOORSendUnits, bobVTXO.AssetAmount)
 	require.Equal(t, ref.String(), bobVTXO.AssetRef)
-	require.NotEmpty(t, bobVTXO.AssetRoot)
+	require.Equal(
+		t, hex.EncodeToString(sendResp.TaprootAssetRoot),
+		bobVTXO.AssetRoot,
+	)
 
 	// Also verify Alice's two old asset VTXOs are spent and she received
 	// her 150-unit asset change VTXO with no plain BTC change VTXO (spent
