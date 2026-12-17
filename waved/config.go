@@ -838,6 +838,10 @@ type SwapConfig struct {
 	// published by swapclientserver for the channel control runtime. It is
 	// process wiring, never user configuration.
 	ArkChannelMailbox mailboxpb.MailboxServiceClient `mapstructure:"-"`
+
+	// CheckArkChannels queries the swap server before opening or paying.
+	// Recovery must remain available even if discovery is offline.
+	CheckArkChannels func(context.Context) error `mapstructure:"-"`
 }
 
 // CreditConfig configures the daemon-owned credit subsystem.

@@ -792,7 +792,7 @@ func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
 	}
 	service.pendingReceiveSet = make(map[string]struct{})
 	releaseArkChannelMailbox := bindArkChannelMailbox(
-		cfg, swapClients.mailbox,
+		cfg, swapClients.mailbox, swapClient.CheckArkChannels,
 	)
 
 	cleanup := func() {
@@ -823,18 +823,22 @@ func configureArkChannelReceiveBridge(client arkChannelPaymentBridgeSetter,
 	}, cfg.ArkChannelsEnabled && !cfg.SuppressArkChannelRuntime)
 }
 
-// bindArkChannelMailbox publishes the authenticated swap-server transport for
-// the daemon-owned channel process and returns its matching release function.
+// bindArkChannelMailbox keeps discovery and peer traffic on the same swap
+// server for the lifetime of its transport.
 func bindArkChannelMailbox(cfg *waved.SwapConfig,
-	client mailboxpb.MailboxServiceClient) func() {
+	client mailboxpb.MailboxServiceClient,
+	check func(context.Context) error) func() {
 
 	if cfg.SuppressArkChannelRuntime {
 		client = nil
+		check = nil
 	}
 	cfg.ArkChannelMailbox = client
+	cfg.CheckArkChannels = check
 
 	return func() {
 		cfg.ArkChannelMailbox = nil
+		cfg.CheckArkChannels = nil
 	}
 }
 

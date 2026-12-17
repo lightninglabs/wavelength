@@ -209,6 +209,25 @@ func TestPromoteVTXOWithRetryReusesRequest(t *testing.T) {
 	require.Same(t, client.requests[0], client.requests[1])
 }
 
+// TestPromoteVTXOWithRetryDisabledServer verifies that a configuration
+// mismatch reaches the caller on the first attempt.
+func TestPromoteVTXOWithRetryDisabledServer(t *testing.T) {
+	t.Parallel()
+
+	disabled := status.Error(
+		codes.FailedPrecondition,
+		"Ark channels are disabled on the swap server",
+	)
+	client := &retryArkChannelClient{errors: []error{disabled}}
+	_, err := promoteVTXOWithRetry(
+		&cobra.Command{}, client, &arkchannelrpc.PromoteVTXORequest{
+			AmountSat: 100_000, IdempotencyKey: "create-disabled",
+		},
+	)
+	require.ErrorIs(t, err, disabled)
+	require.Len(t, client.requests, 1)
+}
+
 // TestPromoteVTXOWithRetryHonorsCancellation verifies an interrupted command
 // returns its caller's cancellation instead of starting another RPC attempt.
 func TestPromoteVTXOWithRetryHonorsCancellation(t *testing.T) {

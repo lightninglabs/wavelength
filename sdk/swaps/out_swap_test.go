@@ -1993,6 +1993,13 @@ type testSwapServerConn struct {
 	lastRecoverableProof *swaprpc.SwapOwnerProof
 }
 
+// GetInfo makes the test peer available for explicit channel invoices.
+func (s *testSwapServerConn) GetInfo(context.Context) (*swaprpc.GetInfoResponse,
+	error) {
+
+	return &swaprpc.GetInfoResponse{ArkChannelsEnabled: true}, nil
+}
+
 type testArkChannelPaymentBridge struct {
 	onRegister       func()
 	preparePreimage  lntypes.Preimage

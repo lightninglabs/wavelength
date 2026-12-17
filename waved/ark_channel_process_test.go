@@ -269,6 +269,9 @@ func TestArkChannelRPCPreservesRetryablePromotionStatus(t *testing.T) {
 		cfg: &Config{
 			Swap: &SwapConfig{
 				ArkChannelsEnabled: true,
+				CheckArkChannels: func(context.Context) error {
+					return nil
+				},
 			},
 		},
 		arkChannelMailboxRuntime: &serverconn.Runtime{},
@@ -282,12 +285,57 @@ func TestArkChannelRPCPreservesRetryablePromotionStatus(t *testing.T) {
 	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
+// TestDisabledChannelServerLeavesWalletDormant checks the RPC boundary
+// before any controller, peer worker or funding operation can start.
+func TestDisabledChannelServerLeavesWalletDormant(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	cfg := &SwapConfig{
+		ArkChannelsEnabled: true,
+		CheckArkChannels: func(context.Context) error {
+			calls++
+
+			return status.Error(
+				codes.FailedPrecondition,
+				"disabled by swap server",
+			)
+		},
+	}
+	s := &Server{cfg: &Config{Swap: cfg}}
+	s.arkChannelStart = func() {
+		t.Fatal("started channel runtime despite disabled server")
+	}
+	rpc := &arkChannelRPCServer{server: s}
+	_, err := rpc.PromoteVTXO(
+		t.Context(), &arkchannelrpc.PromoteVTXORequest{
+			AmountSat: 50_000, IdempotencyKey: "test-open",
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "disabled by swap server")
+	_, err = rpc.PayLightningInvoice(
+		t.Context(), &arkchannelrpc.PayLightningInvoiceRequest{
+			PaymentRequest: "invoice",
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "disabled by swap server")
+	require.Equal(t, 2, calls)
+	require.NotNil(t, s.arkChannelStart)
+}
+
 // TestChannelAdmissionDoesNotStartRecovery verifies that permission alone,
 // rejected opens and all pay attempts leave an empty wallet dormant.
 func TestChannelAdmissionDoesNotStartRecovery(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		s := &Server{cfg: &Config{Swap: &SwapConfig{
 			ArkChannelsEnabled: enabled,
+			CheckArkChannels: func(context.Context) error {
+				require.True(t, enabled)
+
+				return nil
+			},
 			ArkChannelMailbox: mailboxpb.NewMailboxServiceClient(
 				nil,
 			),
@@ -301,11 +349,13 @@ func TestChannelAdmissionDoesNotStartRecovery(t *testing.T) {
 			s.arkChannelController = &arkChannelControllerStub{}
 			s.arkChannelMailboxRuntime = &serverconn.Runtime{}
 		}
-		_, err := s.channelActionController(t.Context(), false)
+		_, err := s.channelActionController(t.Context(), channelPay)
 		require.Error(t, err)
 		require.Zero(t, calls)
 		for range 2 {
-			_, err = s.channelActionController(t.Context(), true)
+			_, err = s.channelActionController(
+				t.Context(), channelOpen,
+			)
 			if enabled {
 				require.NoError(t, err)
 				require.Equal(t, 1, calls)
@@ -345,7 +395,7 @@ func TestReceiveRecoveryWithoutOpenChannels(t *testing.T) {
 		require.Same(t, controller, got)
 	}
 	require.Equal(t, 1, starts)
-	_, err := s.channelActionController(ctx, true)
+	_, err := s.channelActionController(ctx, channelOpen)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 

@@ -125,7 +125,7 @@ func (s *arkChannelRPCServer) PromoteVTXO(ctx context.Context,
 			"key exceeds %d bytes",
 			maxArkChannelIdempotencyKeyLength)
 	}
-	controller, err := s.server.channelActionController(ctx, true)
+	controller, err := s.server.channelActionController(ctx, channelOpen)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (s *arkChannelRPCServer) PayLightningInvoice(ctx context.Context,
 			"maximum fee exceeds maximum money",
 		)
 	}
-	controller, err := s.server.channelActionController(ctx, false)
+	controller, err := s.server.channelActionController(ctx, channelPay)
 	if err != nil {
 		return nil, err
 	}
@@ -561,10 +561,20 @@ func (s *Server) armArkChannelStartup(ctx context.Context) {
 	}
 }
 
-// channelActionController checks admission independently of recovery.
-// Paying an invoice never creates a channel or initializes an empty wallet.
-func (s *Server) channelActionController(ctx context.Context, open bool) (
-	ArkChannelController, error) {
+// channelAction distinguishes fresh requests from receive setup that the
+// swap SDK already admitted before reserving a route.
+type channelAction uint8
+
+const (
+	channelOpen channelAction = iota
+	channelPay
+	channelReceive
+)
+
+// channelActionController checks admission independently of recovery. Only
+// an open may start the process, after the server confirms support.
+func (s *Server) channelActionController(ctx context.Context,
+	action channelAction) (ArkChannelController, error) {
 
 	if s.cfg == nil || s.cfg.Swap == nil ||
 		!s.cfg.Swap.ArkChannelsEnabled ||
@@ -574,8 +584,24 @@ func (s *Server) channelActionController(ctx context.Context, open bool) (
 			"explicit Ark channel operations are disabled",
 		)
 	}
+
+	// Keep the network round trip outside the controller lock. Receive
+	// preparation and registration share the SDK's earlier check.
+	if action != channelReceive {
+		check := s.cfg.Swap.CheckArkChannels
+		if check == nil {
+			return nil, status.Error(
+				codes.FailedPrecondition,
+				"Ark channel discovery is not configured",
+			)
+		}
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
+	}
+
 	s.arkChannelMu.Lock()
-	if open && s.arkChannelStart != nil {
+	if action == channelOpen && s.arkChannelStart != nil {
 		s.arkChannelStart()
 		s.arkChannelStart = nil
 	}
@@ -873,7 +899,7 @@ func (s *Server) stopArkChannelProcess(ctx context.Context) error {
 func (r *RPCServer) PrepareArkChannelIncomingPayment(ctx context.Context,
 	preimage lntypes.Preimage, amount btcutil.Amount) error {
 
-	controller, err := r.server.channelActionController(ctx, false)
+	controller, err := r.server.channelActionController(ctx, channelReceive)
 	if err != nil {
 		return err
 	}
@@ -889,7 +915,7 @@ func (r *RPCServer) RegisterArkChannelIncomingPayment(ctx context.Context,
 	hash lntypes.Hash, amount btcutil.Amount, reservedSCID uint64) (
 	arkchannel.ID, uint32, error) {
 
-	controller, err := r.server.channelActionController(ctx, false)
+	controller, err := r.server.channelActionController(ctx, channelReceive)
 	if err != nil {
 		return arkchannel.ID{}, 0, err
 	}

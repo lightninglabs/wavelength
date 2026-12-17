@@ -84,6 +84,22 @@ func newSwapServerConn(client swaprpc.SwapServiceClient) *GRPCSwapServerConn {
 	}
 }
 
+// GetInfo reads the swap server's current feature settings. Normalize a
+// missing REST discovery route to the gRPC method's absence.
+func (g *GRPCSwapServerConn) GetInfo(ctx context.Context) (
+	*swaprpc.GetInfoResponse, error) {
+
+	info, err := g.client.GetInfo(ctx, &swaprpc.GetInfoRequest{})
+	if g.isREST && status.Code(err) == codes.NotFound {
+		return nil, status.Error(
+			codes.Unimplemented,
+			"swap server does not expose GetInfo",
+		)
+	}
+
+	return info, err
+}
+
 // RequestChannelID asks the swap server for one route hint for a
 // Lightning-to-Ark receive flow. Receive routes are account-scoped and always
 // require a credit-account authorization signer.

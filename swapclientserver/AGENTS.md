@@ -51,9 +51,9 @@ protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
   per-swap mailbox from client identity + payment hash) on the
   `SwapClient` so out-swap HTLC events flow over the mailbox transport,
   installs the channel bridge for durable settlement but admits new channel
-  invoices only when `SwapConfig.ArkChannelsEnabled` is true, and publishes the
-  authenticated swap-server mailbox as `cfg.Swap.ArkChannelMailbox` for the
-  daemon-owned channel process. Cleanup clears that mailbox handle,
+  invoices only when `SwapConfig.ArkChannelsEnabled` is true. It binds
+  `cfg.Swap.ArkChannelMailbox` and `cfg.Swap.CheckArkChannels` to the same
+  server and clears both during cleanup. Registration also
   publishes `cfg.Swap.Backend`/`CreditServer`/`CreditDaemon` bridges,
   registers the gRPC subserver, calls `resumePending` (unless
   `cfg.Swap.SuppressResume`), and returns a cleanup function.

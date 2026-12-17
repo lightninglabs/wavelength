@@ -452,6 +452,40 @@ func (c *SwapClient) StartReceiveWithRequestID(ctx context.Context,
 	return c.startReceive(ctx, amountSat, false, memo, requestID)
 }
 
+// CheckArkChannels verifies server support before a new open, payment or
+// receive. Ordinary swaps and recovery never depend on feature discovery.
+func (c *SwapClient) CheckArkChannels(ctx context.Context) error {
+	server, ok := c.server.(interface {
+		GetInfo(context.Context) (*swaprpc.GetInfoResponse, error)
+	})
+	if !ok {
+		return status.Error(
+			codes.FailedPrecondition,
+			"Ark channels require a swap transport with GetInfo",
+		)
+	}
+
+	info, err := server.GetInfo(ctx)
+	if status.Code(err) == codes.Unimplemented {
+		return status.Error(
+			codes.FailedPrecondition, "Ark channels require a "+
+				"swap server that supports GetInfo",
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("query swap server GetInfo: %w", err)
+	}
+	if !info.GetArkChannelsEnabled() {
+		return status.Error(
+			codes.FailedPrecondition, "Ark channels are "+
+				"disabled on the swap server. Ask the "+
+				"server operator to enable them",
+		)
+	}
+
+	return nil
+}
+
 // StartReceiveViaArkChannel creates an invoice payable only through an already
 // active channel. Failure does not publish an invoice for another rail.
 func (c *SwapClient) StartReceiveViaArkChannel(ctx context.Context,
@@ -462,6 +496,9 @@ func (c *SwapClient) StartReceiveViaArkChannel(ctx context.Context,
 			codes.FailedPrecondition,
 			"active-channel receive is not enabled",
 		)
+	}
+	if err := c.CheckArkChannels(ctx); err != nil {
+		return nil, err
 	}
 
 	return c.startReceive(

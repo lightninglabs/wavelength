@@ -1609,11 +1609,18 @@ func TestBindArkChannelMailbox(t *testing.T) {
 
 	cfg := &waved.SwapConfig{}
 	client := mailboxpb.NewMailboxServiceClient(nil)
-	release := bindArkChannelMailbox(cfg, client)
+	checkErr := errors.New("discovery offline")
+	release := bindArkChannelMailbox(
+		cfg, client, func(context.Context) error {
+			return checkErr
+		},
+	)
 	require.Equal(t, client, cfg.ArkChannelMailbox)
+	require.ErrorIs(t, cfg.CheckArkChannels(t.Context()), checkErr)
 
 	release()
 	require.Nil(t, cfg.ArkChannelMailbox)
+	require.Nil(t, cfg.CheckArkChannels)
 }
 
 // recordingArkChannelBridgeSetter records whether daemon wiring exposes the
