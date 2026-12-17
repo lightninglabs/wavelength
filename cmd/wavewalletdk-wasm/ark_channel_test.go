@@ -4,6 +4,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"syscall/js"
 	"testing"
 
@@ -44,6 +48,22 @@ func callWalletJS(method string, body map[string]any) (js.Value, error) {
 func TestWASMArkChannelDispatch(t *testing.T) {
 	call := installWalletCall()
 	defer call.Release()
+
+	// Exercise the real discovery path on the Node test network before
+	// checking the unfunded wallet's local runtime errors.
+	var enabled atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/swap/get-info", func(w http.ResponseWriter,
+		_ *http.Request) {
+
+		_, _ = fmt.Fprintf(
+			w, `{"network":"regtest","ark_channels_enabled":%t}`,
+			enabled.Load(),
+		)
+	})
+	hub := httptest.NewServer(mux)
+	defer hub.Close()
+
 	cfg := map[string]any{
 		"data_dir":              t.TempDir(),
 		"network":               "regtest",
@@ -52,7 +72,7 @@ func TestWASMArkChannelDispatch(t *testing.T) {
 		"server_address":        "http://127.0.0.1:1",
 		"server_transport":      "rest",
 		"server_insecure":       true,
-		"swap_server_address":   "http://127.0.0.1:1",
+		"swap_server_address":   hub.URL,
 		"swap_server_transport": "rest",
 		"swap_server_insecure":  true,
 	}
@@ -75,6 +95,12 @@ func TestWASMArkChannelDispatch(t *testing.T) {
 		_, err := callWalletJS("stop", nil)
 		require.NoError(t, err)
 	}()
+
+	_, err = callWalletJS("promoteVTXO", map[string]any{
+		"AmountSat": 5000, "IdempotencyKey": "disabled-hub",
+	})
+	require.ErrorContains(t, err, "disabled on the swap server")
+	enabled.Store(true)
 
 	for _, tc := range []struct {
 		method string
