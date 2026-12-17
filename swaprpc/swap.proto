@@ -125,6 +125,10 @@ service SwapService {
     // Fetch over authenticated TLS before producing an owner proof.
     rpc GetSwapRecoveryInfo (GetSwapRecoveryInfoRequest)
         returns (GetSwapRecoveryInfoResponse);
+
+    // GetInfo reports the server's enabled features without allocating a
+    // receive route or starting a channel session.
+    rpc GetInfo (GetInfoRequest) returns (GetInfoResponse);
 }
 
 // SwapOwnerProof proves control of one client identity key for swap recovery
@@ -903,4 +907,16 @@ message TaprootScriptSignature {
 
     // sighash is the tapscript sighash type. Zero means SIGHASH_DEFAULT.
     uint32 sighash = 4;
+}
+
+message GetInfoRequest {
+}
+
+message GetInfoResponse {
+    // ark_channels_enabled indicates that the server runs an Ark channel
+    // hub. Individual payments still require an active channel and liquidity.
+    bool ark_channels_enabled = 1;
+
+    // network is the canonical Bitcoin network name, such as testnet3.
+    string network = 2;
 }

@@ -170,6 +170,17 @@ type SwapServiceClient struct {
 	client *Client
 }
 
+// GetInfo queries the swap server directly so discovery needs no mailbox.
+func (c *SwapServiceClient) GetInfo(ctx context.Context,
+	in *swaprpc.GetInfoRequest, _ ...grpc.CallOption) (
+	*swaprpc.GetInfoResponse, error) {
+
+	out := new(swaprpc.GetInfoResponse)
+	err := c.client.Post(ctx, "/v1/swap/get-info", in, out)
+
+	return out, err
+}
+
 // RequestChannelId asks the swap server to allocate a channel id.
 func (c *SwapServiceClient) RequestChannelId(ctx context.Context,
 	in *swaprpc.RequestChannelIdRequest, _ ...grpc.CallOption) (

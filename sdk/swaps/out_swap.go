@@ -72,6 +72,10 @@ const (
 	// allocated for claiming funded receive-swap vHTLCs.
 	swapReceiveClaimScriptLabel = "swap-receive-claim"
 
+	// channelDiscoveryTimeout limits how long an explicit channel request
+	// can spend waiting for the swap server to reconnect and answer.
+	channelDiscoveryTimeout = 5 * time.Second
+
 	// defaultArkChannelReceiveSetupTimeout bounds active-channel
 	// registration.
 	defaultArkChannelReceiveSetupTimeout = 5 * time.Second
@@ -452,6 +456,53 @@ func (c *SwapClient) StartReceiveWithRequestID(ctx context.Context,
 	return c.startReceive(ctx, amountSat, false, memo, requestID)
 }
 
+// CheckArkChannels verifies server support before a new open, payment or
+// receive. Ordinary swaps and recovery never depend on feature discovery.
+func (c *SwapClient) CheckArkChannels(ctx context.Context) error {
+	server, ok := c.server.(interface {
+		GetInfo(context.Context) (*swaprpc.GetInfoResponse, error)
+	})
+	if !ok {
+		return status.Error(
+			codes.FailedPrecondition,
+			"Ark channels require a swap transport with GetInfo",
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, channelDiscoveryTimeout)
+	defer cancel()
+
+	info, err := server.GetInfo(ctx)
+	if status.Code(err) == codes.Unimplemented {
+		return status.Error(
+			codes.FailedPrecondition, "Ark channels require a "+
+				"swap server that supports GetInfo",
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("query swap server GetInfo: %w", err)
+	}
+	if !info.GetArkChannelsEnabled() {
+		return status.Error(
+			codes.FailedPrecondition, "Ark channels are "+
+				"disabled on the swap server. Ask the "+
+				"server operator to enable them",
+		)
+	}
+
+	// Both peers use canonical chain parameter names, even when the
+	// wallet was configured with an alias such as "testnet".
+	network := info.GetNetwork()
+	if c.chainParams != nil && network != "" &&
+		network != c.chainParams.Name {
+		return status.Errorf(codes.FailedPrecondition, "swap server "+
+			"network %q differs from wallet network %q", network,
+			c.chainParams.Name)
+	}
+
+	return nil
+}
+
 // StartReceiveViaArkChannel creates an invoice payable only through an already
 // active channel. Failure does not publish an invoice for another rail.
 func (c *SwapClient) StartReceiveViaArkChannel(ctx context.Context,
@@ -462,6 +513,9 @@ func (c *SwapClient) StartReceiveViaArkChannel(ctx context.Context,
 			codes.FailedPrecondition,
 			"active-channel receive is not enabled",
 		)
+	}
+	if err := c.CheckArkChannels(ctx); err != nil {
+		return nil, err
 	}
 
 	return c.startReceive(

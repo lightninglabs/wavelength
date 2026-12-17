@@ -268,6 +268,12 @@ Create or unlock the wallet and wait for
 readiness. The daemon authenticates its operator and swap mailbox requests
 with wallet-owned keys; the application does not supply a channel signer.
 
+Opening, paying and receiving on a channel each query the swap server's
+`SwapService.GetInfo`. If the server disables channels, lacks this RPC
+or advertises a different network, the request fails with
+`FailedPrecondition`. Check the wallet and server configuration before
+retrying.
+
 1. **Fund outbound capacity.** Persist a distinct idempotency key for the
    promotion, then call
    `client.PromoteVTXO(ctx, wavewalletdk.PromoteVTXORequest{AmountSat: 50000, IdempotencyKey: key})`.

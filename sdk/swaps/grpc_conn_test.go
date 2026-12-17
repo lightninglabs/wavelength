@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/lightninglabs/wavelength/swaprpc"
 	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,9 @@ import (
 type testSwapServiceClient struct {
 	swaprpc.SwapServiceClient
 
+	info             *swaprpc.GetInfoResponse
+	infoErr          error
+	infoCalls        int
 	authorizeErr     error
 	authorizeReply   *swaprpc.AuthorizeInSwapRefundResponse
 	recoveryInfo     *swaprpc.GetSwapRecoveryInfoResponse
@@ -32,6 +36,113 @@ type testSwapServiceClient struct {
 	lastSignReq      *swaprpc.SignInSwapForfeitRequest
 	lastSubmitSigReq *swaprpc.SubmitOutSwapForfeitSignatureRequest
 	listCreditReqs   []*swaprpc.ListCreditsRequest
+}
+
+// GetInfo records every discovery attempt so a disabled server cannot
+// silently turn one channel operation into a retry loop.
+func (c *testSwapServiceClient) GetInfo(context.Context,
+	*swaprpc.GetInfoRequest, ...grpc.CallOption) (*swaprpc.GetInfoResponse,
+	error) {
+
+	c.infoCalls++
+
+	return c.info, c.infoErr
+}
+
+// TestChannelDiscovery checks the distinction between an explicit server
+// setting, a missing method and a failed request on both transports.
+func TestChannelDiscovery(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name string
+		rest bool
+		code codes.Code
+		want codes.Code
+		text string
+	}{
+		{
+			name: "disabled", want: codes.FailedPrecondition,
+			text: "Ark channels are disabled on the swap server",
+		},
+		{
+			name: "missing grpc method", code: codes.Unimplemented,
+			want: codes.FailedPrecondition,
+			text: "supports GetInfo",
+		},
+		{
+			name: "missing rest route", rest: true,
+			code: codes.NotFound, want: codes.FailedPrecondition,
+			text: "supports GetInfo",
+		},
+		{
+			name: "offline", code: codes.Unavailable,
+			want: codes.Unavailable, text: "transport failure",
+		},
+		{
+			name: "unauthorized", code: codes.PermissionDenied,
+			want: codes.PermissionDenied, text: "transport failure",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			peer := &testSwapServiceClient{
+				info: &swaprpc.GetInfoResponse{},
+				infoErr: status.Error(
+					test.code, "transport failure",
+				),
+			}
+			conn := newSwapServerConn(peer)
+			conn.isREST = test.rest
+			client := NewSwapClient(conn, nil, nil, nil)
+			client.SetArkChannelPaymentBridge(
+				&testArkChannelPaymentBridge{}, true,
+			)
+
+			// Reject before creating a route or invoice.
+			session, err := client.StartReceiveViaArkChannel(
+				t.Context(), 1_000,
+			)
+			require.Nil(t, session)
+			require.Equal(t, test.want, status.Code(err))
+			require.ErrorContains(t, err, test.text)
+			require.Equal(t, 1, peer.infoCalls)
+
+			// A new user request observes a newly enabled hub.
+			peer.infoErr = nil
+			peer.info.ArkChannelsEnabled = true
+			require.NoError(t, client.CheckArkChannels(t.Context()))
+			require.Equal(t, 2, peer.infoCalls)
+		})
+	}
+}
+
+// TestChannelDiscoveryNetwork rejects an enabled hub on a different
+// chain before requesting a route and accepts a matching network.
+func TestChannelDiscoveryNetwork(t *testing.T) {
+	t.Parallel()
+
+	peer := &testSwapServiceClient{
+		info: &swaprpc.GetInfoResponse{
+			ArkChannelsEnabled: true,
+			Network:            "testnet3",
+		},
+	}
+	client := NewSwapClient(newSwapServerConn(peer), nil, nil, nil)
+	client.SetChainParams(&chaincfg.RegressionNetParams)
+	client.SetArkChannelPaymentBridge(&testArkChannelPaymentBridge{}, true)
+
+	session, err := client.StartReceiveViaArkChannel(t.Context(), 1_000)
+	require.Nil(t, session)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "testnet3")
+	require.ErrorContains(t, err, "regtest")
+	require.Equal(t, 1, peer.infoCalls)
+
+	peer.info.Network = "regtest"
+	require.NoError(t, client.CheckArkChannels(t.Context()))
+	peer.info.Network = ""
+	require.NoError(t, client.CheckArkChannels(t.Context()))
 }
 
 func (c *testSwapServiceClient) AuthorizeInSwapRefund(context.Context,

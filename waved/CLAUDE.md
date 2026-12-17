@@ -375,6 +375,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   enabled only when the swap registrar supplies `SwapConfig.ArkChannelMailbox`;
   the field cannot come from a config file. A transient channel or indexer
   failure is retried without blocking unrelated wallet services.
+- Explicit opens and payments use `SwapConfig.CheckArkChannels` before
+  accessing the channel controller. The SDK checks channel receives before
+  reserving a route. Discovery never gates recovery or force-close.
 - `initArkChannelProcess` starts a dedicated durable `serverconn.Runtime`,
   constructs the native controller, starts its peer-message ingress, and
   publishes all three together under `arkChannelMu`. Only then does

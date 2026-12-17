@@ -31,6 +31,7 @@ const (
 	SwapService_SubmitOutSwapForfeitSignature_FullMethodName = "/swaprpc.SwapService/SubmitOutSwapForfeitSignature"
 	SwapService_ListRecoverableSwaps_FullMethodName          = "/swaprpc.SwapService/ListRecoverableSwaps"
 	SwapService_GetSwapRecoveryInfo_FullMethodName           = "/swaprpc.SwapService/GetSwapRecoveryInfo"
+	SwapService_GetInfo_FullMethodName                       = "/swaprpc.SwapService/GetInfo"
 )
 
 // SwapServiceClient is the client API for SwapService service.
@@ -83,6 +84,9 @@ type SwapServiceClient interface {
 	// GetSwapRecoveryInfo returns the signing audience for recovery listing.
 	// Fetch over authenticated TLS before producing an owner proof.
 	GetSwapRecoveryInfo(ctx context.Context, in *GetSwapRecoveryInfoRequest, opts ...grpc.CallOption) (*GetSwapRecoveryInfoResponse, error)
+	// GetInfo reports the server's enabled features without allocating a
+	// receive route or starting a channel session.
+	GetInfo(ctx context.Context, in *GetInfoRequest, opts ...grpc.CallOption) (*GetInfoResponse, error)
 }
 
 type swapServiceClient struct {
@@ -213,6 +217,16 @@ func (c *swapServiceClient) GetSwapRecoveryInfo(ctx context.Context, in *GetSwap
 	return out, nil
 }
 
+func (c *swapServiceClient) GetInfo(ctx context.Context, in *GetInfoRequest, opts ...grpc.CallOption) (*GetInfoResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetInfoResponse)
+	err := c.cc.Invoke(ctx, SwapService_GetInfo_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SwapServiceServer is the server API for SwapService service.
 // All implementations must embed UnimplementedSwapServiceServer
 // for forward compatibility.
@@ -263,6 +277,9 @@ type SwapServiceServer interface {
 	// GetSwapRecoveryInfo returns the signing audience for recovery listing.
 	// Fetch over authenticated TLS before producing an owner proof.
 	GetSwapRecoveryInfo(context.Context, *GetSwapRecoveryInfoRequest) (*GetSwapRecoveryInfoResponse, error)
+	// GetInfo reports the server's enabled features without allocating a
+	// receive route or starting a channel session.
+	GetInfo(context.Context, *GetInfoRequest) (*GetInfoResponse, error)
 	mustEmbedUnimplementedSwapServiceServer()
 }
 
@@ -308,6 +325,9 @@ func (UnimplementedSwapServiceServer) ListRecoverableSwaps(context.Context, *Lis
 }
 func (UnimplementedSwapServiceServer) GetSwapRecoveryInfo(context.Context, *GetSwapRecoveryInfoRequest) (*GetSwapRecoveryInfoResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSwapRecoveryInfo not implemented")
+}
+func (UnimplementedSwapServiceServer) GetInfo(context.Context, *GetInfoRequest) (*GetInfoResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetInfo not implemented")
 }
 func (UnimplementedSwapServiceServer) mustEmbedUnimplementedSwapServiceServer() {}
 func (UnimplementedSwapServiceServer) testEmbeddedByValue()                     {}
@@ -546,6 +566,24 @@ func _SwapService_GetSwapRecoveryInfo_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SwapService_GetInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetInfoRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SwapServiceServer).GetInfo(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SwapService_GetInfo_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SwapServiceServer).GetInfo(ctx, req.(*GetInfoRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SwapService_ServiceDesc is the grpc.ServiceDesc for SwapService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -600,6 +638,10 @@ var SwapService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSwapRecoveryInfo",
 			Handler:    _SwapService_GetSwapRecoveryInfo_Handler,
+		},
+		{
+			MethodName: "GetInfo",
+			Handler:    _SwapService_GetInfo_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -792,7 +792,7 @@ func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
 	}
 	service.pendingReceiveSet = make(map[string]struct{})
 	releaseArkChannelMailbox := bindArkChannelMailbox(
-		cfg, swapClients.mailbox,
+		cfg, swapClients.mailbox, swapClient.CheckArkChannels,
 	)
 
 	cleanup := func() {
@@ -823,18 +823,22 @@ func configureArkChannelReceiveBridge(client arkChannelPaymentBridgeSetter,
 	}, cfg.ArkChannelsEnabled && !cfg.SuppressArkChannelRuntime)
 }
 
-// bindArkChannelMailbox publishes the authenticated swap-server transport for
-// the daemon-owned channel process and returns its matching release function.
+// bindArkChannelMailbox keeps discovery and peer traffic on the same swap
+// server for the lifetime of its transport.
 func bindArkChannelMailbox(cfg *waved.SwapConfig,
-	client mailboxpb.MailboxServiceClient) func() {
+	client mailboxpb.MailboxServiceClient,
+	check func(context.Context) error) func() {
 
 	if cfg.SuppressArkChannelRuntime {
 		client = nil
+		check = nil
 	}
 	cfg.ArkChannelMailbox = client
+	cfg.CheckArkChannels = check
 
 	return func() {
 		cfg.ArkChannelMailbox = nil
+		cfg.CheckArkChannels = nil
 	}
 }
 
@@ -1312,8 +1316,8 @@ func swapServerDialOptions(cfg *waved.SwapConfig, addr string,
 	}
 }
 
-// swapServerWaitForReadyInterceptor applies reconnect waiting only to swap and
-// mailbox operations that create or advance protocol state. User operations
+// swapServerWaitForReadyInterceptor lets protocol operations and required
+// channel admission checks wait for the connection to recover. User operations
 // remain bounded by their request context, while background resume operations
 // remain bounded by the daemon root context. Read-only quotes, mailbox pulls,
 // and credit snapshots retain gRPC's fail-fast behavior.
@@ -1334,6 +1338,7 @@ func swapServerWaitForReadyInterceptor(ctx context.Context, method string, req,
 func swapServerOperationWaitsForReady(method string) bool {
 	switch method {
 	case mailboxpb.MailboxService_Send_FullMethodName,
+		swaprpc.SwapService_GetInfo_FullMethodName,
 		swaprpc.SwapService_RequestChannelId_FullMethodName,
 		swaprpc.SwapService_CreateInSwap_FullMethodName,
 		swaprpc.SwapService_CreateCredit_FullMethodName,

@@ -25,6 +25,8 @@ interface, and per-service factory functions so callers are channel-agnostic
 - Per-service client types with `New*ServiceClient(addr, ...Option)` factories:
   `ArkServiceClient`, `DaemonServiceClient`, `MailboxServiceClient`,
   `SwapClientServiceClient`, `SwapServiceClient`, `WalletServiceClient`.
+- `SwapServiceClient.GetInfo` posts to `/v1/swap/get-info` to discover the
+  swap server's network and Ark channel setting.
 
 ## Relationships
 
