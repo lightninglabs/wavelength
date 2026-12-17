@@ -72,6 +72,10 @@ const (
 	// allocated for claiming funded receive-swap vHTLCs.
 	swapReceiveClaimScriptLabel = "swap-receive-claim"
 
+	// channelDiscoveryTimeout limits how long an explicit channel request
+	// can spend waiting for the swap server to reconnect and answer.
+	channelDiscoveryTimeout = 5 * time.Second
+
 	// defaultArkChannelReceiveSetupTimeout bounds active-channel
 	// registration.
 	defaultArkChannelReceiveSetupTimeout = 5 * time.Second
@@ -464,6 +468,9 @@ func (c *SwapClient) CheckArkChannels(ctx context.Context) error {
 			"Ark channels require a swap transport with GetInfo",
 		)
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, channelDiscoveryTimeout)
+	defer cancel()
 
 	info, err := server.GetInfo(ctx)
 	if status.Code(err) == codes.Unimplemented {

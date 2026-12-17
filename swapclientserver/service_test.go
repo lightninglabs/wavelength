@@ -1856,6 +1856,13 @@ type lateSwapServiceServer struct {
 	serverPubKey []byte
 }
 
+// GetInfo advertises a channel hub once the transport reconnects.
+func (s *lateSwapServiceServer) GetInfo(context.Context,
+	*swaprpc.GetInfoRequest) (*swaprpc.GetInfoResponse, error) {
+
+	return &swaprpc.GetInfoResponse{ArkChannelsEnabled: true}, nil
+}
+
 // CreateInSwap returns one valid response once the fake swap server is
 // reachable.
 func (s *lateSwapServiceServer) CreateInSwap(context.Context,
@@ -1915,6 +1922,11 @@ func TestSwapServerClientsWaitForLateGRPCServer(t *testing.T) {
 	defer cancel()
 
 	resultChan := make(chan createInSwapResult, 1)
+	discovery := make(chan error, 1)
+	go func() {
+		client := swaps.NewSwapClient(clients.server, nil, nil, nil)
+		discovery <- client.CheckArkChannels(ctx)
+	}()
 	go func() {
 		cfg, err := clients.server.CreateInSwap(
 			ctx, "invoice", 1_000, clientKey.PubKey(), nil,
@@ -1937,6 +1949,10 @@ func TestSwapServerClientsWaitForLateGRPCServer(t *testing.T) {
 
 	stopServer := startLateSwapServer(t, addr)
 	defer stopServer()
+
+	// The check shares the reconnecting transport. A refusal before the
+	// server starts must not surface as a channel operation failure.
+	require.NoError(t, <-discovery)
 
 	select {
 	case result := <-resultChan:
@@ -2015,7 +2031,7 @@ func TestSwapServerClientsBestEffortReadsFailFast(t *testing.T) {
 }
 
 // TestSwapServerOperationWaitsForReady verifies the reconnect policy includes
-// protocol operations while excluding read-only and unrelated RPCs.
+// required admission checks while excluding optional and unrelated RPCs.
 func TestSwapServerOperationWaitsForReady(t *testing.T) {
 	t.Parallel()
 
@@ -2024,6 +2040,11 @@ func TestSwapServerOperationWaitsForReady(t *testing.T) {
 		method string
 		wait   bool
 	}{
+		{
+			name:   "channel admission",
+			method: swaprpc.SwapService_GetInfo_FullMethodName,
+			wait:   true,
+		},
 		{
 			name: "request channel ID",
 			method: swaprpc.

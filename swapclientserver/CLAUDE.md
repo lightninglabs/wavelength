@@ -161,10 +161,10 @@ protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
   "no filesystem here". It mirrors `waved.ensureDataDir`; keep the two in
   step, since a Node host given an unwritable path should fail there rather
   than at the first database open.
-- `swapServerOperationWaitsForReady` enables gRPC reconnect waiting only for
-  methods that create or advance durable protocol state. Mailbox `Send` is
-  included because a receive acknowledgement must survive a reconnect;
-  mailbox `Pull`, quote RPCs, and credit snapshots remain fail-fast. New
+- `swapServerOperationWaitsForReady` enables gRPC reconnect waiting for
+  methods that advance protocol state and for the required `GetInfo` check
+  before a channel operation. Discovery has a five-second deadline.
+  Mailbox `Pull`, quote RPCs, and credit snapshots remain fail-fast. New
   state-changing RPCs must be classified explicitly.
 - `StartReceive(active_channel_only=true)` requires the opt-in daemon bridge.
   It must reserve an existing active channel or fail without an invoice.

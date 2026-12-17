@@ -1316,8 +1316,8 @@ func swapServerDialOptions(cfg *waved.SwapConfig, addr string,
 	}
 }
 
-// swapServerWaitForReadyInterceptor applies reconnect waiting only to swap and
-// mailbox operations that create or advance protocol state. User operations
+// swapServerWaitForReadyInterceptor lets protocol operations and required
+// channel admission checks wait for the connection to recover. User operations
 // remain bounded by their request context, while background resume operations
 // remain bounded by the daemon root context. Read-only quotes, mailbox pulls,
 // and credit snapshots retain gRPC's fail-fast behavior.
@@ -1338,6 +1338,7 @@ func swapServerWaitForReadyInterceptor(ctx context.Context, method string, req,
 func swapServerOperationWaitsForReady(method string) bool {
 	switch method {
 	case mailboxpb.MailboxService_Send_FullMethodName,
+		swaprpc.SwapService_GetInfo_FullMethodName,
 		swaprpc.SwapService_RequestChannelId_FullMethodName,
 		swaprpc.SwapService_CreateInSwap_FullMethodName,
 		swaprpc.SwapService_CreateCredit_FullMethodName,
