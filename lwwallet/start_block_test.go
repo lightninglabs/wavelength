@@ -922,15 +922,18 @@ func TestImportRescanIndexError(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(t, w.WaitForSync(ctx))
+
+	// Initial sync derives real keys and scans the chain. Give it
+	// the test runner's budget before timing the import itself.
+	require.NoError(t, w.WaitForSync(t.Context()))
 
 	key, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
 	wif, err := btcutil.NewWIF(key, cfg.ChainParams, true)
 	require.NoError(t, err)
 	index.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	err = w.ImportPrivateKey(ctx, wif, true)
 	require.ErrorIs(t, err, walletcore.ErrImportRescan)
 
