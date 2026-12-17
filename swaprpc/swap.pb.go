@@ -3796,6 +3796,97 @@ func (x *TaprootScriptSignature) GetSighash() uint32 {
 	return 0
 }
 
+type GetInfoRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetInfoRequest) Reset() {
+	*x = GetInfoRequest{}
+	mi := &file_swap_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetInfoRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetInfoRequest) ProtoMessage() {}
+
+func (x *GetInfoRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_swap_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetInfoRequest.ProtoReflect.Descriptor instead.
+func (*GetInfoRequest) Descriptor() ([]byte, []int) {
+	return file_swap_proto_rawDescGZIP(), []int{41}
+}
+
+type GetInfoResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ark_channels_enabled indicates that the server runs an Ark channel
+	// hub. Individual payments still require an active channel and liquidity.
+	ArkChannelsEnabled bool `protobuf:"varint,1,opt,name=ark_channels_enabled,json=arkChannelsEnabled,proto3" json:"ark_channels_enabled,omitempty"`
+	// network is the canonical Bitcoin network name, such as testnet3.
+	Network       string `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetInfoResponse) Reset() {
+	*x = GetInfoResponse{}
+	mi := &file_swap_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetInfoResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetInfoResponse) ProtoMessage() {}
+
+func (x *GetInfoResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_swap_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetInfoResponse.ProtoReflect.Descriptor instead.
+func (*GetInfoResponse) Descriptor() ([]byte, []int) {
+	return file_swap_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *GetInfoResponse) GetArkChannelsEnabled() bool {
+	if x != nil {
+		return x.ArkChannelsEnabled
+	}
+	return false
+}
+
+func (x *GetInfoResponse) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
 var File_swap_proto protoreflect.FileDescriptor
 
 const file_swap_proto_rawDesc = "" +
@@ -4090,7 +4181,11 @@ const file_swap_proto_rawDesc = "" +
 	"\x06pubkey\x18\x01 \x01(\fR\x06pubkey\x12%\n" +
 	"\x0ewitness_script\x18\x02 \x01(\fR\rwitnessScript\x12\x1c\n" +
 	"\tsignature\x18\x03 \x01(\fR\tsignature\x12\x18\n" +
-	"\asighash\x18\x04 \x01(\rR\asighash*\xa3\x01\n" +
+	"\asighash\x18\x04 \x01(\rR\asighash\"\x10\n" +
+	"\x0eGetInfoRequest\"]\n" +
+	"\x0fGetInfoResponse\x120\n" +
+	"\x14ark_channels_enabled\x18\x01 \x01(\bR\x12arkChannelsEnabled\x12\x18\n" +
+	"\anetwork\x18\x02 \x01(\tR\anetwork*\xa3\x01\n" +
 	"\x0eSettlementType\x12\x1f\n" +
 	"\x1bSETTLEMENT_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19SETTLEMENT_TYPE_LIGHTNING\x10\x01\x12\x1a\n" +
@@ -4124,7 +4219,7 @@ const file_swap_proto_rawDesc = "" +
 	"\x18RecoverableSwapDirection\x12*\n" +
 	"&RECOVERABLE_SWAP_DIRECTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dRECOVERABLE_SWAP_DIRECTION_IN\x10\x01\x12\"\n" +
-	"\x1eRECOVERABLE_SWAP_DIRECTION_OUT\x10\x022\xd7\b\n" +
+	"\x1eRECOVERABLE_SWAP_DIRECTION_OUT\x10\x022\x95\t\n" +
 	"\vSwapService\x12W\n" +
 	"\x10RequestChannelId\x12 .swaprpc.RequestChannelIdRequest\x1a!.swaprpc.RequestChannelIdResponse\x12K\n" +
 	"\fCreateInSwap\x12\x1c.swaprpc.CreateInSwapRequest\x1a\x1d.swaprpc.CreateInSwapResponse\x12H\n" +
@@ -4137,7 +4232,8 @@ const file_swap_proto_rawDesc = "" +
 	"\x11SignInSwapForfeit\x12!.swaprpc.SignInSwapForfeitRequest\x1a\".swaprpc.SignInSwapForfeitResponse\x12~\n" +
 	"\x1dSubmitOutSwapForfeitSignature\x12-.swaprpc.SubmitOutSwapForfeitSignatureRequest\x1a..swaprpc.SubmitOutSwapForfeitSignatureResponse\x12c\n" +
 	"\x14ListRecoverableSwaps\x12$.swaprpc.ListRecoverableSwapsRequest\x1a%.swaprpc.ListRecoverableSwapsResponse\x12`\n" +
-	"\x13GetSwapRecoveryInfo\x12#.swaprpc.GetSwapRecoveryInfoRequest\x1a$.swaprpc.GetSwapRecoveryInfoResponseB-Z+github.com/lightninglabs/wavelength/swaprpcb\x06proto3"
+	"\x13GetSwapRecoveryInfo\x12#.swaprpc.GetSwapRecoveryInfoRequest\x1a$.swaprpc.GetSwapRecoveryInfoResponse\x12<\n" +
+	"\aGetInfo\x12\x17.swaprpc.GetInfoRequest\x1a\x18.swaprpc.GetInfoResponseB-Z+github.com/lightninglabs/wavelength/swaprpcb\x06proto3"
 
 var (
 	file_swap_proto_rawDescOnce sync.Once
@@ -4152,7 +4248,7 @@ func file_swap_proto_rawDescGZIP() []byte {
 }
 
 var file_swap_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_swap_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_swap_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_swap_proto_goTypes = []any{
 	(SettlementType)(0),                           // 0: swaprpc.SettlementType
 	(CreditFundingSource)(0),                      // 1: swaprpc.CreditFundingSource
@@ -4200,7 +4296,9 @@ var file_swap_proto_goTypes = []any{
 	(*SubmitOutSwapForfeitSignatureRequest)(nil),  // 43: swaprpc.SubmitOutSwapForfeitSignatureRequest
 	(*SubmitOutSwapForfeitSignatureResponse)(nil), // 44: swaprpc.SubmitOutSwapForfeitSignatureResponse
 	(*TaprootScriptSignature)(nil),                // 45: swaprpc.TaprootScriptSignature
-	(*timestamppb.Timestamp)(nil),                 // 46: google.protobuf.Timestamp
+	(*GetInfoRequest)(nil),                        // 46: swaprpc.GetInfoRequest
+	(*GetInfoResponse)(nil),                       // 47: swaprpc.GetInfoResponse
+	(*timestamppb.Timestamp)(nil),                 // 48: google.protobuf.Timestamp
 }
 var file_swap_proto_depIdxs = []int32{
 	27, // 0: swaprpc.RequestChannelIdRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
@@ -4219,19 +4317,19 @@ var file_swap_proto_depIdxs = []int32{
 	5,  // 13: swaprpc.ListRecoverableSwapsRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
 	22, // 14: swaprpc.ListRecoverableSwapsResponse.swaps:type_name -> swaprpc.RecoverableSwap
 	4,  // 15: swaprpc.RecoverableSwap.direction:type_name -> swaprpc.RecoverableSwapDirection
-	46, // 16: swaprpc.RecoverableSwap.expires_at:type_name -> google.protobuf.Timestamp
+	48, // 16: swaprpc.RecoverableSwap.expires_at:type_name -> google.protobuf.Timestamp
 	16, // 17: swaprpc.CreateInSwapResponse.vhtlc_config:type_name -> swaprpc.VHTLCConfig
-	46, // 18: swaprpc.CreateInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
+	48, // 18: swaprpc.CreateInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
 	0,  // 19: swaprpc.CreateInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
 	26, // 20: swaprpc.CreateInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
 	27, // 21: swaprpc.QuoteInSwapRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
 	0,  // 22: swaprpc.QuoteInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
-	46, // 23: swaprpc.QuoteInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
+	48, // 23: swaprpc.QuoteInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
 	26, // 24: swaprpc.QuoteInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
 	1,  // 25: swaprpc.CreateCreditRequest.source:type_name -> swaprpc.CreditFundingSource
 	27, // 26: swaprpc.CreateCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
 	3,  // 27: swaprpc.CreateCreditResponse.state:type_name -> swaprpc.CreditOperationState
-	46, // 28: swaprpc.CreateCreditResponse.expires_at:type_name -> google.protobuf.Timestamp
+	48, // 28: swaprpc.CreateCreditResponse.expires_at:type_name -> google.protobuf.Timestamp
 	27, // 29: swaprpc.RedeemCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
 	3,  // 30: swaprpc.RedeemCreditResponse.state:type_name -> swaprpc.CreditOperationState
 	27, // 31: swaprpc.ListCreditsRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
@@ -4239,10 +4337,10 @@ var file_swap_proto_depIdxs = []int32{
 	35, // 33: swaprpc.ListCreditsResponse.ledger_entries:type_name -> swaprpc.CreditLedgerEntry
 	2,  // 34: swaprpc.CreditOperation.type:type_name -> swaprpc.CreditOperationType
 	3,  // 35: swaprpc.CreditOperation.state:type_name -> swaprpc.CreditOperationState
-	46, // 36: swaprpc.CreditOperation.created_at:type_name -> google.protobuf.Timestamp
-	46, // 37: swaprpc.CreditOperation.updated_at:type_name -> google.protobuf.Timestamp
-	46, // 38: swaprpc.CreditOperation.completed_at:type_name -> google.protobuf.Timestamp
-	46, // 39: swaprpc.CreditLedgerEntry.created_at:type_name -> google.protobuf.Timestamp
+	48, // 36: swaprpc.CreditOperation.created_at:type_name -> google.protobuf.Timestamp
+	48, // 37: swaprpc.CreditOperation.updated_at:type_name -> google.protobuf.Timestamp
+	48, // 38: swaprpc.CreditOperation.completed_at:type_name -> google.protobuf.Timestamp
+	48, // 39: swaprpc.CreditLedgerEntry.created_at:type_name -> google.protobuf.Timestamp
 	5,  // 40: swaprpc.AuthorizeInSwapRefundRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
 	45, // 41: swaprpc.AuthorizeInSwapRefundResponse.signature:type_name -> swaprpc.TaprootScriptSignature
 	45, // 42: swaprpc.AuthorizeInSwapRefundResponse.payout_signature:type_name -> swaprpc.TaprootScriptSignature
@@ -4263,20 +4361,22 @@ var file_swap_proto_depIdxs = []int32{
 	43, // 57: swaprpc.SwapService.SubmitOutSwapForfeitSignature:input_type -> swaprpc.SubmitOutSwapForfeitSignatureRequest
 	18, // 58: swaprpc.SwapService.ListRecoverableSwaps:input_type -> swaprpc.ListRecoverableSwapsRequest
 	20, // 59: swaprpc.SwapService.GetSwapRecoveryInfo:input_type -> swaprpc.GetSwapRecoveryInfoRequest
-	7,  // 60: swaprpc.SwapService.RequestChannelId:output_type -> swaprpc.RequestChannelIdResponse
-	23, // 61: swaprpc.SwapService.CreateInSwap:output_type -> swaprpc.CreateInSwapResponse
-	25, // 62: swaprpc.SwapService.QuoteInSwap:output_type -> swaprpc.QuoteInSwapResponse
-	29, // 63: swaprpc.SwapService.CreateCredit:output_type -> swaprpc.CreateCreditResponse
-	31, // 64: swaprpc.SwapService.RedeemCredit:output_type -> swaprpc.RedeemCreditResponse
-	33, // 65: swaprpc.SwapService.ListCredits:output_type -> swaprpc.ListCreditsResponse
-	37, // 66: swaprpc.SwapService.AuthorizeInSwapRefund:output_type -> swaprpc.AuthorizeInSwapRefundResponse
-	9,  // 67: swaprpc.SwapService.AcknowledgeOutSwapHtlc:output_type -> swaprpc.AcknowledgeOutSwapHtlcResponse
-	41, // 68: swaprpc.SwapService.SignInSwapForfeit:output_type -> swaprpc.SignInSwapForfeitResponse
-	44, // 69: swaprpc.SwapService.SubmitOutSwapForfeitSignature:output_type -> swaprpc.SubmitOutSwapForfeitSignatureResponse
-	19, // 70: swaprpc.SwapService.ListRecoverableSwaps:output_type -> swaprpc.ListRecoverableSwapsResponse
-	21, // 71: swaprpc.SwapService.GetSwapRecoveryInfo:output_type -> swaprpc.GetSwapRecoveryInfoResponse
-	60, // [60:72] is the sub-list for method output_type
-	48, // [48:60] is the sub-list for method input_type
+	46, // 60: swaprpc.SwapService.GetInfo:input_type -> swaprpc.GetInfoRequest
+	7,  // 61: swaprpc.SwapService.RequestChannelId:output_type -> swaprpc.RequestChannelIdResponse
+	23, // 62: swaprpc.SwapService.CreateInSwap:output_type -> swaprpc.CreateInSwapResponse
+	25, // 63: swaprpc.SwapService.QuoteInSwap:output_type -> swaprpc.QuoteInSwapResponse
+	29, // 64: swaprpc.SwapService.CreateCredit:output_type -> swaprpc.CreateCreditResponse
+	31, // 65: swaprpc.SwapService.RedeemCredit:output_type -> swaprpc.RedeemCreditResponse
+	33, // 66: swaprpc.SwapService.ListCredits:output_type -> swaprpc.ListCreditsResponse
+	37, // 67: swaprpc.SwapService.AuthorizeInSwapRefund:output_type -> swaprpc.AuthorizeInSwapRefundResponse
+	9,  // 68: swaprpc.SwapService.AcknowledgeOutSwapHtlc:output_type -> swaprpc.AcknowledgeOutSwapHtlcResponse
+	41, // 69: swaprpc.SwapService.SignInSwapForfeit:output_type -> swaprpc.SignInSwapForfeitResponse
+	44, // 70: swaprpc.SwapService.SubmitOutSwapForfeitSignature:output_type -> swaprpc.SubmitOutSwapForfeitSignatureResponse
+	19, // 71: swaprpc.SwapService.ListRecoverableSwaps:output_type -> swaprpc.ListRecoverableSwapsResponse
+	21, // 72: swaprpc.SwapService.GetSwapRecoveryInfo:output_type -> swaprpc.GetSwapRecoveryInfoResponse
+	47, // 73: swaprpc.SwapService.GetInfo:output_type -> swaprpc.GetInfoResponse
+	61, // [61:74] is the sub-list for method output_type
+	48, // [48:61] is the sub-list for method input_type
 	48, // [48:48] is the sub-list for extension type_name
 	48, // [48:48] is the sub-list for extension extendee
 	0,  // [0:48] is the sub-list for field type_name
@@ -4298,7 +4398,7 @@ func file_swap_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_swap_proto_rawDesc), len(file_swap_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   41,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

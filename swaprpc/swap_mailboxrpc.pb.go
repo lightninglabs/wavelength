@@ -48,6 +48,8 @@ type SwapServiceMailboxServer interface {
 	ListRecoverableSwaps(ctx context.Context, req *ListRecoverableSwapsRequest) (*ListRecoverableSwapsResponse, error)
 	// GetSwapRecoveryInfo handles GetSwapRecoveryInfo.
 	GetSwapRecoveryInfo(ctx context.Context, req *GetSwapRecoveryInfoRequest) (*GetSwapRecoveryInfoResponse, error)
+	// GetInfo handles GetInfo.
+	GetInfo(ctx context.Context, req *GetInfoRequest) (*GetInfoResponse, error)
 }
 
 // RegisterSwapServiceMailboxServer registers handlers for SwapService.
@@ -171,6 +173,16 @@ func RegisterSwapServiceMailboxServer(r rpc.Router, impl SwapServiceMailboxServe
 		}
 
 		return impl.GetSwapRecoveryInfo(ctx, req)
+	})
+	r.Handle("swaprpc.SwapService", "GetInfo", func() proto.Message {
+		return &GetInfoRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*GetInfoRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.GetInfo(ctx, req)
 	})
 }
 
@@ -443,6 +455,29 @@ func (c *SwapServiceMailboxClient) GetSwapRecoveryInfo(ctx context.Context, req 
 	}
 
 	resp := new(GetSwapRecoveryInfoResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// GetInfo calls the GetInfo RPC.
+func (c *SwapServiceMailboxClient) GetInfo(ctx context.Context, req *GetInfoRequest, opts ...rpc.RPCOptions) (*GetInfoResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "swaprpc.SwapService",
+		Method:  "GetInfo",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(GetInfoResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}
