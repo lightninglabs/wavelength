@@ -74,6 +74,57 @@ ABI. Its startup envelope is snake_case (`config`, `seed_entropy`,
 is the PascalCase `ExternalSeedWalletOpenResult`. Typed SDKs map their public
 request types onto this wire shape.
 
+## Ark channel operations
+
+Set `"ark_channels_enabled": true` in the startup config (nested `config`
+for `StartExternalSeedWallet`). Use `"wallet_type": "lwwallet"` and leave
+`host_driven_ingress` off. In WASM set both `server_transport` and
+`swap_server_transport` to `"rest"` and use browser-trusted HTTPS endpoints
+in production; the browser cannot pin PEM files. Keep the wallet running
+while serving invoices.
+
+The host sets this flag at wallet startup, not on an ordinary invoice.
+Mobile and WASM both decode it into `wavewalletdk.Config.ArkChannelsEnabled`;
+an embedded Go host may set that field directly. Omitted or false leaves
+new channel operations disabled. Even with it set, only an explicit open
+creates a channel. Existing obligations in the same data directory restore
+without opting in again.
+
+**Embedded dependencies.** The daemon, mobile bindings and WASM wallet use
+the same LND runtime even when new channel operations are disabled.
+Wavelength pins both `github.com/lightningnetwork/lnd` and its separate
+`kvdb` module to commit `916c2a918665` on
+[`wavelength-chans`](https://github.com/lightningnetwork/lnd/tree/916c2a918665).
+The matching `sqldb` module is `v1.1.3`. These are official module paths,
+not a tagged LND release.
+
+When embedding Wavelength, remove previous LND, KVDB and btcwallet
+overrides. Go selects the pinned versions through the module graph unless
+another dependency requires a newer revision. Check the effective versions
+in the application module before building:
+
+```sh
+GOWORK=off go list -m github.com/lightningnetwork/lnd \
+  github.com/lightningnetwork/lnd/kvdb github.com/lightningnetwork/lnd/sqldb
+```
+
+These pins do not affect a client that connects to an already-built daemon
+over RPC.
+
+| Go mobile binding | WASM worker method | Request JSON |
+| --- | --- | --- |
+| `PromoteVTXO` | `promoteVTXO` | `{"AmountSat":50000,"IdempotencyKey":"order-17-channel"}` |
+| `PayOnActiveChannel` | `payOnActiveChannel` | `{"Invoice":"<BOLT-11>","MaxFeeSat":10}` |
+| `ReceiveOnActiveChannel` | `receiveOnActiveChannel` | `{"AmountSat":1000,"Memo":"refund","TimeoutSeconds":30}` |
+
+The first result contains `ChannelID`, `Phase`, and `CapacitySat`. Channel pay
+returns `PaymentHash`, `Preimage`, `ChannelID`, `PrivateAmountSat`, and
+`FeeSat`. IDs and preimages are hex strings. Channel receive returns the same
+invoice, entry and receipt reference as `Receive`, with the same deadline
+and uncertainty contract. Never retry a timed-out payment on a different rail.
+Neither receiving nor ordinary prepared sends will implicitly promote funds.
+See the [ordered payment flow](wavewalletdk_integration.md#payments-on-an-existing-ark-channel).
+
 ## Maximum send
 
 For an amountless BOLT-11 payment, `PrepareSend` accepts `MaxAmount: true`
