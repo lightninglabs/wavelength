@@ -64,15 +64,38 @@ func (s *KeyRingSchnorrSigner) ProofPubKey(_ []byte) (*btcec.PublicKey, error) {
 func (s *KeyRingSchnorrSigner) SignSchnorrMessage(ctx context.Context, _ []byte,
 	message []byte, tag []byte) ([]byte, error) {
 
-	_ = ctx
-
 	if s.keyRing == nil {
 		return nil, fmt.Errorf("secret key ring not configured")
 	}
 
+	loc := s.keyDesc.KeyLocator
 	sig, err := s.keyRing.SignMessageSchnorr(
-		s.keyDesc.KeyLocator, message, false, nil, nil, tag,
+		loc, message, false, nil, nil, tag,
 	)
+
+	// A seed restore can recover the receive descriptor before the
+	// managed wallet has its custom key family. DeriveKey provisions
+	// that account without advancing the next receive index. Signing
+	// alone does not. Retry only for the original owner.
+	if keychain.IsAccountNotFoundErr(err) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		key, deriveErr := s.keyRing.DeriveKey(loc)
+		if deriveErr != nil {
+			return nil, fmt.Errorf("restore proof key: %w",
+				deriveErr)
+		}
+		if key.PubKey == nil || s.keyDesc.PubKey == nil ||
+			!key.PubKey.IsEqual(s.keyDesc.PubKey) {
+			return nil, fmt.Errorf("restored proof key mismatch")
+		}
+
+		sig, err = s.keyRing.SignMessageSchnorr(
+			loc, message, false, nil, nil, tag,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("sign tagged message: %w", err)
 	}

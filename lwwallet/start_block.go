@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	btcaddr "github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/walletdb"
@@ -354,7 +355,7 @@ func (w *Wallet) earliestActivityHeight(ctx context.Context) (fn.Option[int32],
 
 	earliest := int32(math.MaxInt32)
 	for _, pkScript := range used {
-		height, err := w.earliestScriptHeight(ctx, pkScript)
+		height, err := w.esplora.earliestScriptHeight(ctx, pkScript)
 		if err != nil {
 			return none, err
 		}
@@ -627,12 +628,25 @@ func (w *Wallet) probeScripts(ctx context.Context, scripts [][]byte) ([]bool,
 	return flags, nil
 }
 
+// ImportStartHeight finds the first confirmed payment to the imported
+// address. A targeted btcwallet rescan includes its starting block.
+func (s *EsploraChainService) ImportStartHeight(ctx context.Context,
+	addr btcaddr.Address) (fn.Option[int32], error) {
+
+	script, err := txscript.PayToAddrScript(addr)
+	if err != nil {
+		return fn.None[int32](), err
+	}
+
+	return s.esplora.earliestScriptHeight(ctx, script)
+}
+
 // earliestScriptHeight returns the height of the earliest confirmed
 // transaction referencing pkScript, or None when the script has only
 // unconfirmed history. Esplora serves this history newest first, so
 // reaching the earliest entry means paging to the end.
-func (w *Wallet) earliestScriptHeight(ctx context.Context, pkScript []byte) (
-	fn.Option[int32], error) {
+func (c *EsploraClient) earliestScriptHeight(ctx context.Context,
+	pkScript []byte) (fn.Option[int32], error) {
 
 	none := fn.None[int32]()
 
@@ -642,7 +656,7 @@ func (w *Wallet) earliestScriptHeight(ctx context.Context, pkScript []byte) (
 	)
 
 	for range maxScriptTxPages {
-		txs, err := w.esplora.GetScriptChainTxs(ctx, pkScript, lastSeen)
+		txs, err := c.GetScriptChainTxs(ctx, pkScript, lastSeen)
 		if err != nil {
 			return none, err
 		}

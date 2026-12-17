@@ -2,10 +2,12 @@ package waved
 
 import (
 	"context"
+	"errors"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcwallet/rpc/walletrpc"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/lightninglabs/wavelength/walletcore"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -49,6 +51,15 @@ func (p *btcwalletRPCProxy) ImportPrivateKey(ctx context.Context,
 	}
 
 	err = w.ImportPrivateKey(ctx, key, req.Rescan)
+	// The key is already committed in both cases. Notify readers and
+	// report the missing step even when the cause is cancellation.
+	if errors.Is(err, walletcore.ErrImportWatch) ||
+		errors.Is(err, walletcore.ErrImportRescan) {
+
+		p.notifyAccount(w, waddrmgr.KeyScopeBIP0044, req.Account)
+
+		return nil, nativeAccountError(err)
+	}
 	if waddrmgr.IsError(err, waddrmgr.ErrDuplicateAddress) {
 		return nil, status.Error(
 			codes.AlreadyExists, "address already exists",

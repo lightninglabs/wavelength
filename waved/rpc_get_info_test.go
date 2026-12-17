@@ -128,6 +128,8 @@ func TestGetInfoBestBlockHeightRequiresLookup(t *testing.T) {
 				log: btclog.Disabled,
 			}
 
+			server.walletState.Store(int32(WalletStateReady))
+
 			// GetInfo uses the stable identity descriptor after
 			// startup; height reads need no real wallet database in
 			// this test.
@@ -169,4 +171,34 @@ func TestGetInfoBestBlockHeightRequiresLookup(t *testing.T) {
 			require.Equal(t, uint32(tc.height), resp.BlockHeight)
 		})
 	}
+}
+
+// TestGetInfoDuringWalletUnlock models an unlock that has installed the
+// shutdown handles but has not finished starting the key ring or notifier.
+func TestGetInfoDuringWalletUnlock(t *testing.T) {
+	t.Parallel()
+
+	server := &Server{
+		cfg: &Config{
+			Wallet: &WalletConfig{
+				Type: WalletTypeBtcwallet,
+			},
+		},
+		log: btclog.Disabled,
+	}
+	server.walletState.Store(int32(WalletStateUnlocking))
+	server.btcwWallet = fn.Some(&btcwbackend.Wallet{})
+	server.chainBackend = &heightChainBackend{
+		err: errors.New("notifier still starting"),
+	}
+
+	resp, err := NewRPCServer(server).GetInfo(
+		t.Context(), &waverpc.GetInfoRequest{},
+	)
+	require.NoError(t, err)
+	require.Equal(
+		t, waverpc.WalletState_WALLET_STATE_LOCKED, resp.WalletState,
+	)
+	require.Empty(t, resp.IdentityPubkey)
+	require.Zero(t, resp.BlockHeight)
 }
