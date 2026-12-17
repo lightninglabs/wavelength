@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 )
 
@@ -20,6 +21,12 @@ const (
 	// can be dispatched. Using a distinct version byte isolates Bitcoin
 	// and asset idempotency namespaces cleanly.
 	outgoingAssetReplayVersion byte = 2
+
+	// outgoingAssetReplayVersionV3 extends v2 with the trailing 32-byte
+	// non-zero Taproot Asset commitment root of the recipient output so
+	// idempotent replays preserve the composed output commitment even after
+	// the outgoing session reaches a terminal phase.
+	outgoingAssetReplayVersionV3 byte = 3
 
 	// maxOutgoingReplayPkScriptSize is Bitcoin's maximum script size. OOR
 	// construction validates scripts before this proof is written.
@@ -222,11 +229,16 @@ type OutgoingAssetReplay struct {
 	// sends so historical replay rows decode cleanly.
 	SenderBtcChangeSat int64
 	RecipientPolicy    []byte
+	// TaprootAssetRoot is the optional 32-byte non-zero Taproot Asset
+	// commitment sibling root composed into the recipient output. When set,
+	// NewOutgoingAssetReplayData encodes v3; when nil, it emits v2.
+	TaprootAssetRoot *chainhash.Hash
 }
 
-// IsOutgoingAssetReplayData reports whether raw is a v2 asset OOR replay proof.
+// IsOutgoingAssetReplayData reports whether raw is an asset OOR replay proof.
 func IsOutgoingAssetReplayData(raw []byte) bool {
-	return len(raw) > 0 && raw[0] == outgoingAssetReplayVersion
+	return len(raw) > 0 && (raw[0] == outgoingAssetReplayVersion ||
+		raw[0] == outgoingAssetReplayVersionV3)
 }
 
 // NewOutgoingAssetReplayData validates and serializes an asset OOR replay
@@ -249,12 +261,22 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 		len(r.RecipientPolicy) > maxOutgoingReplayPkScriptSize:
 		return nil, fmt.Errorf("invalid asset replay recipient policy "+
 			"length %d", len(r.RecipientPolicy))
+
+	case r.TaprootAssetRoot != nil &&
+		*r.TaprootAssetRoot == (chainhash.Hash{}):
+		return nil, fmt.Errorf("asset replay taproot asset root must " +
+			"be non-zero")
 	}
 
+	version := outgoingAssetReplayVersion
 	totalLen := outgoingAssetReplayHeaderSize + 4 + len(r.AssetRef) +
 		4 + len(r.RecipientPolicy)
+	if r.TaprootAssetRoot != nil {
+		version = outgoingAssetReplayVersionV3
+		totalLen += chainhash.HashSize
+	}
 	raw := make([]byte, 0, totalLen)
-	raw = append(raw, outgoingAssetReplayVersion)
+	raw = append(raw, version)
 
 	var scratch [8]byte
 	binary.BigEndian.PutUint32(scratch[:4], r.OutputIndex)
@@ -280,19 +302,25 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 	raw = append(raw, scratch[:4]...)
 	raw = append(raw, r.RecipientPolicy...)
 
+	if r.TaprootAssetRoot != nil {
+		raw = append(raw, r.TaprootAssetRoot[:]...)
+	}
+
 	return raw, nil
 }
 
-// DecodeOutgoingAssetReplayData decodes a v2 asset OOR replay proof.
+// DecodeOutgoingAssetReplayData decodes a v2 or v3 asset OOR replay proof.
 func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	var out OutgoingAssetReplay
 	if len(raw) < outgoingAssetReplayHeaderSize+8 {
 		return out, fmt.Errorf("asset outgoing replay proof is " +
 			"truncated")
 	}
-	if raw[0] != outgoingAssetReplayVersion {
+	version := raw[0]
+	if version != outgoingAssetReplayVersion &&
+		version != outgoingAssetReplayVersionV3 {
 		return out, fmt.Errorf("unknown asset outgoing replay proof "+
-			"version: %d", raw[0])
+			"version: %d", version)
 	}
 
 	offset := 1
@@ -349,6 +377,21 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 		[]byte(nil), raw[offset:offset+int(policyLen)]...,
 	)
 	offset += int(policyLen)
+
+	if version == outgoingAssetReplayVersionV3 {
+		if len(raw)-offset < chainhash.HashSize {
+			return OutgoingAssetReplay{}, fmt.Errorf("asset " +
+				"replay taproot asset root is truncated")
+		}
+		var root chainhash.Hash
+		copy(root[:], raw[offset:offset+chainhash.HashSize])
+		if root == (chainhash.Hash{}) {
+			return OutgoingAssetReplay{}, fmt.Errorf("asset " +
+				"replay taproot asset root must be non-zero")
+		}
+		out.TaprootAssetRoot = &root
+		offset += chainhash.HashSize
+	}
 
 	if offset != len(raw) {
 		return OutgoingAssetReplay{}, fmt.Errorf("asset outgoing "+
