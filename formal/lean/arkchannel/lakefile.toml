@@ -1,0 +1,9 @@
+name = "ark_channel_fsm"
+version = "0.1.0"
+defaultTargets = ["ArkChannel"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "ArkChannel"
