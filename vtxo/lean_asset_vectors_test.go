@@ -10,34 +10,25 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
-	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/internal/leanvectors"
 	"github.com/stretchr/testify/require"
 )
 
 // leanKnownDivergences lists every Lean vector on which this package is known
 // to disagree with the model, keyed by vector ID, with the exact difference
-// the replay reports. The admission vectors pin CheckForfeitAdmission to its
-// own status-only contract, which asset-preserving forfeits share, so they
-// agree; the gap of admitting asset VTXOs to a leave is pinned on the
-// daemon's leave callers in the waved replay.
-var leanKnownDivergences = map[string]leanvectors.Divergence{
-	"select_bounded/deep-largest": {
-		Diff: leanDepthRefused,
-		Reason: "selection orders by units alone and takes a " +
-			"piece with no room for two more proof steps",
-	},
-	"select_bounded/deep-tie": {
-		Diff: leanDepthRefused,
-		Reason: "selection breaks the unit tie toward a piece with " +
-			"no room for two more proof steps",
-	},
-}
-
-// leanDepthRefused is the difference the replay reports when the transfer
-// refuses a selected piece the intended selection would have skipped.
-const leanDepthRefused = `rejected with "no room for two proof steps", ` +
-	`want acceptance`
+// the replay reports. It is empty.
+//
+// The admission vectors pin CheckForfeitAdmission to its own status-only
+// contract, which asset-preserving forfeits share, so they agree; admitting
+// asset VTXOs to a leave is pinned on the daemon's leave callers in the waved
+// replay.
+//
+// Depth-blind asset selection has no vectors here. A Descriptor carries no
+// proof path depth and the refusal happens later, in the transfer builder,
+// so a replay could only compose selection with a test-local copy of that
+// refusal, and no fix to selection could clear it. The model refutes
+// depth-aware completeness in Lean (selection_incomplete) instead.
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanVTXOStatuses maps the Lean status names to durable statuses.
 var leanVTXOStatuses = map[string]VTXOStatus{
@@ -161,7 +152,6 @@ type leanCandidate struct {
 	Root     bool   `json:"root"`
 	RefMatch bool   `json:"ref_match"`
 	Pkg      bool   `json:"pkg"`
-	Depth    int    `json:"depth"`
 }
 
 // leanSelectVector is one selection vector.
@@ -189,19 +179,12 @@ var leanSelectErrors = map[string]*regexp.Regexp{
 		`\d+ asset VTXOs`),
 	"short": regexp.MustCompile(`^insufficient spendable funds: need ` +
 		`\d+ asset units`),
-	"pathCapacity": regexp.MustCompile(`^no room for two proof steps$`),
 }
 
-// errLeanPathCapacity stands for the transfer builder's refusal of a selected
-// piece whose proof path cannot take two more steps.
-var errLeanPathCapacity = errors.New("no room for two proof steps")
-
-// leanCandidates builds the descriptors of a selection vector and records
-// each one's proof path depth. A matching reference alternates case, since
-// selection matches it case-insensitively.
-func leanCandidates(cs []leanCandidate) ([]*Descriptor, map[uint32]int) {
+// leanCandidates builds the descriptors of a selection vector. A matching
+// reference alternates case, since selection matches it case-insensitively.
+func leanCandidates(cs []leanCandidate) []*Descriptor {
 	descs := make([]*Descriptor, 0, len(cs))
-	depths := make(map[uint32]int, len(cs))
 	for _, c := range cs {
 		desc := &Descriptor{
 			Outpoint: wire.OutPoint{
@@ -224,20 +207,16 @@ func leanCandidates(cs []leanCandidate) ([]*Descriptor, map[uint32]int) {
 			desc.TaprootAssetSealedPackage = []byte{0x01}
 		}
 		descs = append(descs, desc)
-		depths[c.Idx] = c.Depth
 	}
 
-	return descs, depths
+	return descs
 }
 
-// leanSelect runs SelectAssetVTXOCandidates on a vector. With bounded set, it
-// then applies the out-of-round transfer's refusal of any selected piece that
-// has no room for two more unconfirmed steps, the depth bound the
-// path_capacity vectors check against validateOORPathCapacity.
-func leanSelect(v leanSelectVector, bounded bool) (*leanSelection, error) {
-	descs, depths := leanCandidates(v.Candidates)
+// leanSelect runs SelectAssetVTXOCandidates on a vector.
+func leanSelect(v leanSelectVector) (*leanSelection, error) {
 	selected, total, err := SelectAssetVTXOCandidates(
-		descs, leanAssetRef, v.Target, v.MaxInputs,
+		leanCandidates(v.Candidates), leanAssetRef, v.Target,
+		v.MaxInputs,
 	)
 	if err != nil {
 		return nil, err
@@ -245,12 +224,7 @@ func leanSelect(v leanSelectVector, bounded bool) (*leanSelection, error) {
 
 	out := &leanSelection{Selected: []uint32{}, Total: total}
 	for _, desc := range selected {
-		idx := desc.Outpoint.Index
-		if bounded &&
-			depths[idx]+2 > customanchor.ProofPathMaxDepth {
-			return nil, errLeanPathCapacity
-		}
-		out.Selected = append(out.Selected, idx)
+		out.Selected = append(out.Selected, desc.Outpoint.Index)
 	}
 
 	return out, nil
@@ -289,9 +263,8 @@ func matchLeanSelect(t *testing.T, want leanvectors.Result, got *leanSelection,
 
 // TestLeanAssetVectors replays the Lean VTXO vectors: CheckForfeitAdmission
 // against its status-only contract, the FSM's answers to PendingForfeitEvent
-// and SpendReserveEvent, asset selection, and depth-aware selection against
-// the intended rule that selects only among pieces with room for the
-// transfer. The set of disagreements must equal leanKnownDivergences exactly.
+// and SpendReserveEvent, and asset selection. The set of disagreements must
+// equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
 
@@ -363,14 +336,11 @@ func TestLeanAssetVectors(t *testing.T) {
 		}
 	}
 
-	for _, vector := range leanvectors.Load(
-		t, "select", "select_bounded",
-	) {
-
+	for _, vector := range leanvectors.Load(t, "select") {
 		var v leanSelectVector
 		vector.Decode(t, &v)
 
-		got, err := leanSelect(v, vector.Kind == "select_bounded")
+		got, err := leanSelect(v)
 		record(vector.ID, matchLeanSelect(t, v.Result, got, err))
 	}
 
