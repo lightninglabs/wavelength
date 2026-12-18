@@ -126,3 +126,9 @@ UPDATE asset_deposit_claims SET
     status = 'claimed',
     updated_at = $2
 WHERE request_id = $1 AND status = 'claiming';
+
+-- name: DeleteAssetDepositClaim :execrows
+-- DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+-- stays.
+DELETE FROM asset_deposit_claims
+WHERE request_id = $1 AND status = 'claiming';
