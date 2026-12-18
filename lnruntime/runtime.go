@@ -751,11 +751,6 @@ func (r *Runtime) HandleChannelMessage(message lnwire.LinkUpdater,
 	return r.handleChannelMessage(message.TargetChanID(), message, peer)
 }
 
-// errDuplicateFundingOpen rejects a second open without disturbing the
-// reservation or retrying it after the first negotiation completes.
-var errDuplicateFundingOpen = errors.New("pending channel ID is already " +
-	"negotiating")
-
 // HandlePeerMessage routes one authenticated BOLT message to the native lnd
 // subsystem that owns it.
 func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
@@ -784,11 +779,14 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		}
 		// Check before entering funding.Manager. Rejecting from its
 		// acceptor would cancel the original reservation as a side
-		// effect.
+		// effect. A redelivered open needs no further work, so report
+		// it as consumed. Returning an error would make every at-least-
+		// once dispatcher retry the frame until the reservation times
+		// out, and then process it as a fresh open.
 		r.fundingMsgMu.Lock()
 		defer r.fundingMsgMu.Unlock()
 		if r.funding.IsPendingChannel(message.PendingChannelID, peer) {
-			return errDuplicateFundingOpen
+			return nil
 		}
 
 		return r.funding.ProcessMessageSync(ctx, message, peer)
