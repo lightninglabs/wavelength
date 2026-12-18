@@ -307,13 +307,17 @@ func (a *RoundClientActor) handleAssetBoarding(ctx context.Context,
 }
 
 // handleReserveAssetDepositClaim reserves an asset deposit for a claim unless
-// a tracked round spends it. Asset boarding refuses a reserved deposit, so a
-// claim and a round never both spend one. The reservation lasts for the life
-// of the process; the caller records the claim durably before publishing it.
+// a tracked round that has not yet signed spends it. Asset boarding refuses a
+// reserved deposit, so no new round takes it. A round that already signed the
+// deposit's input does not block the claim: its operator holds the signature
+// and may never broadcast or answer, and the caller claims only once the exit
+// leaf opens. The claim and the round's commitment spend the same outpoint, so
+// at most one confirms. The reservation lasts for the life of the process; the
+// caller records the claim durably before publishing it.
 func (a *RoundClientActor) handleReserveAssetDepositClaim(ctx context.Context,
 	m *ReserveAssetDepositClaimRequest) fn.Result[actormsg.RoundActorResp] {
 
-	if _, err := a.scanAssetBoarding(ctx, m.Outpoint); err != nil {
+	if _, err := a.scanAssetBoarding(ctx, m.Outpoint, true); err != nil {
 		return fn.Err[actormsg.RoundActorResp](err)
 	}
 	a.claimedDeposits[m.Outpoint] = struct{}{}
@@ -327,7 +331,7 @@ func (a *RoundClientActor) handleReserveAssetDepositClaim(ctx context.Context,
 func (a *RoundClientActor) checkAssetBoarding(ctx context.Context,
 	outpoint wire.OutPoint) error {
 
-	busy, err := a.scanAssetBoarding(ctx, outpoint)
+	busy, err := a.scanAssetBoarding(ctx, outpoint, false)
 	if err != nil {
 		return err
 	}
@@ -339,10 +343,11 @@ func (a *RoundClientActor) checkAssetBoarding(ctx context.Context,
 }
 
 // scanAssetBoarding fails with ErrBoardingInFlight if a tracked round spends
-// the deposit, and reports whether any round has a join in flight. A round
-// whose state cannot be read fails the scan.
+// the deposit, and reports whether any round has a join in flight. With
+// skipSigned, a round that already signed its inputs does not count as
+// spending the deposit. A round whose state cannot be read fails the scan.
 func (a *RoundClientActor) scanAssetBoarding(ctx context.Context,
-	outpoint wire.OutPoint) (bool, error) {
+	outpoint wire.OutPoint, skipSigned bool) (bool, error) {
 
 	scanCtx, cancel := fsmScanContext(ctx)
 	defer cancel()
@@ -353,6 +358,10 @@ func (a *RoundClientActor) scanAssetBoarding(ctx context.Context,
 		if err != nil {
 			return false, fmt.Errorf("read state of round %s: %w",
 				roundFSM.Key.KeyString(), err)
+		}
+		_, signed := state.(*InputSigSentState)
+		if skipSigned && signed {
+			continue
 		}
 		for _, intent := range stateBoarding(state) {
 			if intent.Outpoint == outpoint {
