@@ -62,6 +62,20 @@ if [ -z "${TLA2TOOLS_JAR:-}" ]; then
     fi
 fi
 
+# The model checker reads the TLA+ translation, not the PlusCal algorithm, so
+# an algorithm edited without retranslating would check a stale spec.
+# Retranslate a copy and require it to match the checked-in module.
+translation_dir="${TLC_STATE_ROOT}/translation"
+mkdir -p "$translation_dir"
+cp "$ARK_MODULE" "$translation_dir/"
+java -cp "$JAR" pcal.trans -nocfg \
+    "${translation_dir}/$(basename "$ARK_MODULE")" >/dev/null
+if ! cmp -s "$ARK_MODULE" "${translation_dir}/$(basename "$ARK_MODULE")"; then
+    echo "Error: ${ARK_MODULE} has a stale PlusCal translation."
+    echo "Run: java -cp tla2tools.jar pcal.trans -nocfg ArkChannel.tla"
+    exit 1
+fi
+
 run_tlc() {
     local config="$1"
 
