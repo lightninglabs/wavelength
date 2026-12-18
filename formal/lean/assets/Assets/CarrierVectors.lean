@@ -43,12 +43,15 @@ def carrierInputs : List (List Int) :=
   [[], [1], [330], [1000], [330, 330], [100, 250], [maxSat], [maxSat, 1],
    [maxSat - 330, 330], [0], [-5], [100, 0], [maxSat + 1]]
 
-/-- leafCounts are the new asset leaf counts in the grid. -/
-def leafCounts : List Int := [-1, 0, 1, 2, 3]
+/--
+leafCounts are the new asset leaf counts in the grid. The negative count only
+reaches `RequiredCarrierLeaseSat`'s first guard, so only its own grid uses it.
+-/
+def leafCounts : List Int := [0, 1, 2, 3]
 
-/-- floors are the output floors in the grid. -/
+/-- floors are the output floors in the grid; see `leafCounts`. -/
 def floors : List Int :=
-  [-330, 0, 1, 330, 1000, maxSat / 2, maxSat / 2 + 1, maxSat, maxSat + 1]
+  [0, 1, 330, 1000, maxSat / 2, maxSat / 2 + 1, maxSat, maxSat + 1]
 
 /--
 leasesFor lists fixed lease values plus the edges around the client's own
@@ -63,9 +66,10 @@ def leasesFor (cs : List Int) (n f : Int) : List Int :=
 
 /-- requiredVectors covers `RequiredCarrierLeaseSat`. -/
 def requiredVectors : List String :=
-  numbered "required" <| leafCounts.flatMap fun n => floors.map fun f =>
-    [("n", jint n), ("floor", jint f),
-     ("result", renderInt (requiredCarrierLeaseSat n f))]
+  numbered "required" <| (-1 :: leafCounts).flatMap fun n =>
+    (-330 :: floors).map fun f =>
+      [("n", jint n), ("floor", jint f),
+       ("result", renderInt (requiredCarrierLeaseSat n f))]
 
 /-- requiredAssetVectors covers `requiredAssetOORLeaseSat`. -/
 def requiredAssetVectors : List String :=
