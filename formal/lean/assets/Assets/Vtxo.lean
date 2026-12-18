@@ -46,7 +46,10 @@ inductive AdmitErr where
 
 /--
 checkForfeitAdmission is `CheckForfeitAdmission`. It reads only the status:
-an asset VTXO is admitted exactly like a Bitcoin one.
+an asset VTXO is admitted exactly like a Bitcoin one. That is right for its
+own contract, since an asset-preserving forfeit reserves with
+`AllowAssetTransition` set; the gap is in the leave callers below, which use
+it as their whole admission rule.
 -/
 def checkForfeitAdmission (s : Status) (_isAsset : Bool) :
     Except AdmitErr Unit :=
@@ -102,9 +105,24 @@ theorem asset_guard (s : Status) :
   cases s <;> decide
 
 /--
-leaveAdmissionIntended is the intended advisory check for a leave or a
-sweep-all, which reserve with `AllowAssetTransition` unset: admit exactly
-what the FSM would then reserve.
+leaveAdmission is what the daemon's leave callers (`admitLeaveTargets` and
+`sweepAllTargets`) admit: `CheckForfeitAdmission` and nothing else. They then
+reserve with `AllowAssetTransition` unset.
+-/
+def leaveAdmission (s : Status) (isAsset : Bool) : Except AdmitErr Unit :=
+  checkForfeitAdmission s isAsset
+
+/--
+sweepListed holds for the statuses `ListLiveVTXOs` returns, the candidates a
+sweep of every VTXO starts from.
+-/
+def sweepListed : Status → Bool
+  | .live | .pendingForfeit | .forfeiting | .spending => true
+  | _ => false
+
+/--
+leaveAdmissionIntended is the intended admission for a leave or a sweep-all:
+admit exactly what the FSM would then reserve.
 -/
 def leaveAdmissionIntended (s : Status) (isAsset : Bool) :
     Except AdmitErr Unit :=
@@ -115,16 +133,16 @@ def leaveAdmissionIntended (s : Status) (isAsset : Bool) :
     else .error .assetTransition
 
 /--
-AdmissionSound is the intended property: whatever the advisory check admits
-for a leave, the FSM reserves.
+AdmissionSound is the intended property: whatever the leave callers admit,
+the FSM reserves.
 -/
 def AdmissionSound : Prop :=
-  ∀ s isAsset, checkForfeitAdmission s isAsset = .ok () →
+  ∀ s isAsset, leaveAdmission s isAsset = .ok () →
     onPendingForfeit s isAsset false = .moved .pendingForfeit
 
 /--
-admission_unsound: a live asset VTXO passes the advisory check, then the FSM
-refuses its leave reservation, so a leave of every VTXO fails whole.
+admission_unsound: a live asset VTXO passes the leave callers' check, then
+the FSM refuses its leave reservation, so a leave of every VTXO fails whole.
 -/
 theorem admission_unsound : ¬ AdmissionSound := by
   intro h
@@ -133,9 +151,9 @@ theorem admission_unsound : ¬ AdmissionSound := by
 
 /-- admission_sound_btc: for Bitcoin VTXOs the advisory check is sound. -/
 theorem admission_sound_btc (s : Status) :
-    checkForfeitAdmission s false = .ok () →
+    leaveAdmission s false = .ok () →
       onPendingForfeit s false false = .moved .pendingForfeit := by
-  cases s <;> simp [checkForfeitAdmission, onPendingForfeit]
+  cases s <;> simp [leaveAdmission, checkForfeitAdmission, onPendingForfeit]
 
 /-- leaveIntended_sound: the intended check satisfies the property. -/
 theorem leaveIntended_sound (s : Status) (isAsset : Bool)
