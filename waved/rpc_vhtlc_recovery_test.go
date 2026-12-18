@@ -375,3 +375,132 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 	}
 	require.Len(t, store.armed, 2)
 }
+
+// TestArmVHTLCRecoveryAssetScriptChecks checks the arm-time checks that need no
+// operator lookup. An asset policy that cannot build its output script is
+// refused, and, for a VTXO the wallet holds, so is one whose script differs
+// from the held output, including an asset named for a plain Bitcoin VTXO. Each
+// wrong arm would otherwise be stored, block the right one by idempotency, and
+// fail only when recovery escalates.
+func TestArmVHTLCRecoveryAssetScriptChecks(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	job, _, composedScript, plainScript := newTestAssetVHTLCRecoveryJob(
+		t, vhtlcrecovery.ActionClaim,
+	)
+
+	walletReady := make(chan struct{})
+	close(walletReady)
+	store := &armRecoveryStore{}
+	recoveryService, err := coordinator.NewService(
+		coordinator.ServiceConfig{
+			Store:  store,
+			Unroll: noopUnrollRegistry{},
+			Exiter: noopUnrollRegistry{},
+		},
+	)
+	require.NoError(t, err)
+	f := newDepositFixture(t)
+	require.NoError(
+		t,
+		f.journal.Store(
+			ctx, vtxoClaimDestPrefix+job.VTXOOutpoint.String(),
+			[]byte(testExternalV2Dest),
+		),
+	)
+	rpcServer := &RPCServer{server: &Server{
+		cfg: &Config{
+			Assets: &AssetsConfig{
+				Enabled: true,
+			},
+		},
+		walletReady:   walletReady,
+		vhtlcRecovery: recoveryService,
+		assetClient: &fakeV2AddrDecoder{
+			backend: f.backend,
+		},
+		assetJournal: f.journal,
+	}}
+
+	assetReq := func() *waverpc.ArmVHTLCRecoveryRequest {
+		req := armRequestFromJob(job)
+		req.TaprootAssetRoot = job.TaprootAssetRoot[:]
+		req.TaprootAssetRef = job.TaprootAssetRef
+		req.TaprootAssetAmount = job.TaprootAssetAmount
+
+		return req
+	}
+
+	// A policy that cannot build its script is refused for a vHTLC the
+	// wallet does not hold.
+	bad := assetReq()
+	bad.PreimageHash = bad.PreimageHash[:10]
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, bad)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Empty(t, store.armed)
+
+	// A plain Bitcoin VTXO the wallet holds takes no asset.
+	vtxoStore, _, _, _, _ := newSendOORTestStores(t)
+	policy, err := recoveryPolicy(job)
+	require.NoError(t, err)
+	policyTemplate, err := policy.Template.Encode()
+	require.NoError(t, err)
+	serverKey, err := btcec.ParsePubKey(job.ServerPubkey)
+	require.NoError(t, err)
+	plain := &vtxo.Descriptor{
+		Outpoint:       job.VTXOOutpoint,
+		Amount:         1_000,
+		PkScript:       plainScript,
+		PolicyTemplate: policyTemplate,
+		OperatorKey:    serverKey,
+		ClientKey:      f.ownerKey,
+		Status:         vtxo.VTXOStatusLive,
+		RoundID:        "round-plain-vhtlc",
+		CommitmentTxID: chainhash.Hash{
+			0x66,
+		},
+		BatchExpiry:   1_000,
+		CreatedHeight: 100,
+	}
+	require.NoError(t, vtxoStore.SaveVTXO(ctx, plain))
+	rpcServer.server.vtxoStore = vtxoStore
+
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq())
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Empty(t, store.armed)
+
+	// A held asset VTXO whose script the request's policy does not
+	// compose is refused, though its asset fields agree.
+	otherOutpoint := job.VTXOOutpoint
+	otherOutpoint.Index = 1
+	require.NoError(
+		t,
+		f.journal.Store(
+			ctx, vtxoClaimDestPrefix+otherOutpoint.String(),
+			[]byte(testExternalV2Dest),
+		),
+	)
+	asset := *plain
+	asset.Outpoint = otherOutpoint
+	asset.PkScript = composedScript
+	asset.TaprootAssetRoot = job.TaprootAssetRoot
+	asset.TaprootAssetRef = job.TaprootAssetRef
+	asset.TaprootAssetAmount = job.TaprootAssetAmount
+	asset.TaprootAssetSealedPackage = []byte{1}
+	require.NoError(t, vtxoStore.SaveVTXO(ctx, &asset))
+
+	wrongPolicy := assetReq()
+	wrongPolicy.VtxoOutpoint = otherOutpoint.String()
+	wrongPolicy.RefundLocktime++
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, wrongPolicy)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Empty(t, store.armed)
+
+	// The matching request is armed.
+	good := assetReq()
+	good.VtxoOutpoint = otherOutpoint.String()
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, good)
+	require.NoError(t, err)
+	require.Len(t, store.armed, 1)
+}

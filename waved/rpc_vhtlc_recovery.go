@@ -1,6 +1,7 @@
 package waved
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,8 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 		return nil, err
 	}
 
+	var heldDesc *vtxo.Descriptor
+
 	// An asset VTXO this wallet holds fixes the asset the job targets.
 	// Without the commitment root the job targets the bare policy
 	// script, which the asset output never matches, so a caller that
@@ -87,6 +90,21 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 			if err := fillRecoveryAsset(&job, desc); err != nil {
 				return nil, err
 			}
+		}
+		heldDesc = desc
+	}
+
+	// The request's policy and asset root must compose the output script
+	// recovery will look for, and the one the wallet holds, which also
+	// refuses an asset named for a plain Bitcoin VTXO. Without the check
+	// a malformed or mismatched asset arm is stored, blocks the right arm
+	// by idempotency, and fails only when recovery escalates, racing the
+	// refund locktime. A vHTLC the wallet does not hold gets the first
+	// half only: its output, asset ref and amount are verified against
+	// the operator's proof when the target is materialized.
+	if job.IsAsset() {
+		if err := checkRecoveryAssetScript(job, heldDesc); err != nil {
+			return nil, err
 		}
 	}
 
@@ -312,6 +330,36 @@ func fillRecoveryAsset(job *vhtlcrecovery.RecoveryJob,
 		return status.Errorf(codes.InvalidArgument, "asset fields do "+
 			"not match the wallet's record of VTXO %s",
 			desc.Outpoint)
+	}
+
+	return nil
+}
+
+// checkRecoveryAssetScript derives the composed output script from the job's
+// policy and asset root. It fails when the policy cannot be built, and when
+// the wallet holds the VTXO and its script differs.
+func checkRecoveryAssetScript(job vhtlcrecovery.RecoveryJob,
+	held *vtxo.Descriptor) error {
+
+	policy, err := recoveryPolicy(job)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "invalid vHTLC "+
+			"policy: %v", err)
+	}
+	composed, err := policy.ComposeWithSiblingRoot(*job.TaprootAssetRoot)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "compose asset "+
+			"vHTLC script: %v", err)
+	}
+	script, err := composed.PkScript()
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "derive asset "+
+			"vHTLC script: %v", err)
+	}
+	if held != nil && !bytes.Equal(script, held.PkScript) {
+		return status.Errorf(codes.InvalidArgument, "vHTLC policy and "+
+			"asset root do not match the script of VTXO %s",
+			job.VTXOOutpoint)
 	}
 
 	return nil
