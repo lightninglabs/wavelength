@@ -94,7 +94,7 @@ type assetDepositStore interface {
 
 	SetAssetDepositError(context.Context, string, string) error
 
-	AssetDepositRound(context.Context, string) (string, error)
+	AssetDepositRoundStatus(context.Context, string) (string, string, error)
 }
 
 // assetDepositService creates direct Taproot Assets V2 boarding addresses,
@@ -250,7 +250,7 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 			"deposit %s is %s, not confirmed", requestID,
 			deposit.Status)
 	}
-	roundID, err := d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "load asset deposit "+
 			"round: %v", err)
@@ -392,7 +392,9 @@ func sameConfirmedProofs(a, b *db.AssetDeposit) bool {
 func (d *assetDepositService) Round(ctx context.Context, requestID string) (
 	string, error) {
 
-	return d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
+
+	return roundID, err
 }
 
 // List returns every deposit.

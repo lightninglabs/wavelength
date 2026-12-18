@@ -142,12 +142,21 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID,
 		return deposit, nil
 	}
 
-	roundID, err := d.store.AssetDepositRound(ctx, requestID)
+	// A round the client signed but has not seen confirm does not hold
+	// the deposit back. The operator holds the input signature and may
+	// never broadcast or answer, so waiting on it could lock the deposit
+	// past its exit. A claim, which checkClaimable allows only once the
+	// exit leaf opens, spends the same outpoint as the round's commitment,
+	// so at most one of them confirms. A confirmed round has spent the
+	// deposit.
+	roundID, roundStatus, err := d.store.AssetDepositRoundStatus(
+		ctx, requestID,
+	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "load asset deposit "+
 			"round: %v", err)
 	}
-	if roundID != "" {
+	if roundID != "" && roundStatus != db.RoundStatusInputSigSent {
 		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
 			"deposit %s is held by round %s", requestID, roundID)
 	}
