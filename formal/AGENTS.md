@@ -13,6 +13,9 @@ state-space exploration under `p-models/`.
 - `lean/assets/` states the pure Taproot Asset rules (carrier planning,
   floors, unit conservation, tree checks, VTXO admission and selection) and
   replays its vectors against the Go functions in seven packages.
+- `goose/` translates the carrier planning functions with Goose and proves in
+  Perennial that the Go bodies compute the asset model's carrier functions
+  for every input.
 
 ## Invariants
 
@@ -28,3 +31,5 @@ state-space exploration under `p-models/`.
 - [`lean/assets/README.md`](lean/assets/README.md) — asset model scope,
   vector bridge, and commands; findings in
   [`lean/assets/FINDINGS.md`](lean/assets/FINDINGS.md).
+- [`goose/README.md`](goose/README.md) — Go proof statements, trust
+  boundary, and the cost of the Perennial build.
