@@ -38,6 +38,18 @@ func (q *Queries) GetOORPackage(ctx context.Context, sessionID []byte) (OorPacka
 	return i, err
 }
 
+const GetOORPackageAssetTransfer = `-- name: GetOORPackageAssetTransfer :one
+SELECT taproot_asset_transfer FROM oor_package_assets
+WHERE session_id = $1
+`
+
+func (q *Queries) GetOORPackageAssetTransfer(ctx context.Context, sessionID []byte) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, GetOORPackageAssetTransfer, sessionID)
+	var taproot_asset_transfer []byte
+	err := row.Scan(&taproot_asset_transfer)
+	return taproot_asset_transfer, err
+}
+
 const GetOORPackageByOutpoint = `-- name: GetOORPackageByOutpoint :one
 SELECT
     p.session_id,
@@ -343,6 +355,31 @@ func (q *Queries) InsertIdempotentOwnedReceiveScript(ctx context.Context, arg In
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const InsertOORPackageAssetTransfer = `-- name: InsertOORPackageAssetTransfer :exec
+INSERT INTO oor_package_assets (
+    session_id, taproot_asset_transfer, created_at, updated_at
+) VALUES (
+    $1, $2, $3, $4
+)
+`
+
+type InsertOORPackageAssetTransferParams struct {
+	SessionID            []byte
+	TaprootAssetTransfer []byte
+	CreatedAt            int64
+	UpdatedAt            int64
+}
+
+func (q *Queries) InsertOORPackageAssetTransfer(ctx context.Context, arg InsertOORPackageAssetTransferParams) error {
+	_, err := q.db.ExecContext(ctx, InsertOORPackageAssetTransfer,
+		arg.SessionID,
+		arg.TaprootAssetTransfer,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
 }
 
 const InsertOORPackageCheckpoint = `-- name: InsertOORPackageCheckpoint :exec

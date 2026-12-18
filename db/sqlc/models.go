@@ -349,6 +349,13 @@ type OorPackage struct {
 	UpdatedAt int64
 }
 
+type OorPackageAsset struct {
+	SessionID            []byte
+	TaprootAssetTransfer []byte
+	CreatedAt            int64
+	UpdatedAt            int64
+}
+
 type OorPackageCheckpoint struct {
 	SessionID       []byte
 	CheckpointIndex int32
