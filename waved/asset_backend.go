@@ -234,23 +234,25 @@ func (s *Server) startAssetDeposits(ctx context.Context, store *db.Store) (
 	}
 
 	depositStore := db.NewAssetDepositStore(store)
+	engineStore := db.NewAssetEngineStore(store)
 	cfg := &assetDepositConfig{
-		log:              s.log,
-		store:            depositStore,
-		backend:          s.assetClient,
-		journal:          s.assetJournal,
-		deriveOwnerKey:   s.depositOwnerKeyDeriver(),
-		courierAddr:      s.cfg.Assets.Courier.addr,
-		addressesEnabled: s.assetAddresses,
-		terms:            s.loadOperatorTerms,
-		quoteBoardingFee: s.quoteBoardingFee,
-		chainParams:      s.chainParams,
-		registerBoarding: s.registerAssetBoarding,
-		claims:           depositStore,
-		claimer:          s.assetClaimer,
-		broadcastClaim:   s.broadcastAssetClaim,
-		reserveClaim:     s.reserveAssetDepositClaim,
-		untrackClaim:     s.untrackAssetClaim,
+		log:               s.log,
+		store:             depositStore,
+		backend:           s.assetClient,
+		journal:           s.assetJournal,
+		deriveOwnerKey:    s.depositOwnerKeyDeriver(),
+		courierAddr:       s.cfg.Assets.Courier.addr,
+		addressesEnabled:  s.assetAddresses,
+		terms:             s.loadOperatorTerms,
+		quoteBoardingFee:  s.quoteBoardingFee,
+		chainParams:       s.chainParams,
+		registerBoarding:  s.registerAssetBoarding,
+		claims:            depositStore,
+		claimer:           s.assetClaimer,
+		broadcastClaim:    s.broadcastAssetClaim,
+		reserveClaim:      s.reserveAssetDepositClaim,
+		untrackClaim:      s.untrackAssetClaim,
+		dropClaimTransfer: engineStore.DeletePendingTransfer,
 
 		// The engine's record of a claim's block is checked against
 		// the daemon's chain backend, which serves the engine its
