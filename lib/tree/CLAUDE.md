@@ -65,6 +65,18 @@ descriptors through branch nodes to the batch output.
   index to pay the recomputed taproot script. `ValidateScripts` applies the
   same rule to the batch output as well. Structural outpoint links and value
   conservation do not establish this ownership relation.
+- **The script check binds the tweak to the asset root, and the asset proof
+  binds the asset root to the commitment.** `AssetSigningTweak` hashes an
+  opaque 32-byte asset root, so `ValidateScripts` alone accepts a root of
+  `TapBranch(OP_TRUE leaf, commitment leaf)`, an output anyone can spend. The
+  client's asset VTXO check (`tapassets.VTXOVerifier`) closes this at round
+  time: its proof path holds one verified step per output from the batch
+  output down to the VTXO, and each step proves the commitment leaf `C` beside
+  one sibling `S` in that exact output. Taproot's commitment binding then
+  forces `TapBranch(C, S) = TapBranch(sweep, A)`, so `{C, S} = {sweep, A}`,
+  and since `C` is not the sweep leaf, `A = C`. Neither check suffices alone:
+  without the script check an operator can hide a leaf beside `C` as `S`.
+  `TestAssetRootBoundByAnchorProof` (`tapassets`) pins both halves.
 - **Cache-aliasing invariant**: a `*Tree` is effectively immutable once published from
   a builder or resolver. Multiple downstream consumers may share the same `*Tree`
   pointer through caches and ancestry-fragment slices. Silently mutating a shared
