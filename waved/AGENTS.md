@@ -288,7 +288,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   complete once the user attaches a V2 destination via `Unroll` or `Exit`.
   Racing vHTLC recoveries cannot park: `ArmVHTLCRecovery` refuses an asset
   VTXO (stored or unmaterialized) without a resolvable destination, rejects
-  asset metadata contradicting a stored descriptor upfront, and
+  asset metadata contradicting a stored descriptor upfront, refuses a policy
+  and asset root that do not compose the held VTXO's script (or any script,
+  for a vHTLC the wallet does not hold; its asset ref and amount are verified
+  against the operator's proof when recovery materializes the target), and
   `assetVTXOClaimer` fails non-standard policies permanently (`ErrAssetClaimPermanent`) if no
   destination is available. The unroll registry hands a matured asset VTXO to
   `assetVTXOClaimer`, which resolves that destination address first, takes the
