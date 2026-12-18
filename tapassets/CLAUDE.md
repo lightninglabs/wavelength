@@ -48,7 +48,9 @@ packages for restart recovery.
 - `BatchAnchorRequest` / `BatchAnchorCommit` / `BatchAnchorScript` — The
   request describing the asset move (sources, amount, cosigners, sweep leaf,
   output index), the sealed result, and the derived batch output script with
-  its internal key, signing tweak, and Taproot Asset commitment root.
+  its internal key, signing tweak, and Taproot Asset commitment root. The tree
+  materializer takes only the commitment root and derives every node's tweak
+  with `tree.AssetSigningTweak`, the rule the client checks.
 - `BatchAnchorSource` / `BatchAnchorChange` — One confirmed asset input
   (proof file, anchor outpoint, verifier), and the optional surplus output
   returned to the operator's asset wallet via `DeriveBatchAnchorChange`.
