@@ -8,3 +8,5 @@ import Assets.Conservation
 import Assets.ConservationVectors
 import Assets.Tree
 import Assets.TreeVectors
+import Assets.Vtxo
+import Assets.VtxoVectors

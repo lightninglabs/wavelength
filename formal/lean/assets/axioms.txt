@@ -24,3 +24,13 @@
 'Assets.bound_timeLocked' does not depend on any axioms
 'Assets.production_accepts_spendable' does not depend on any axioms
 'Assets.tweak_unbound' does not depend on any axioms
+'Assets.asset_guard' depends on axioms: [propext]
+'Assets.admission_unsound' depends on axioms: [propext]
+'Assets.admission_sound_btc' depends on axioms: [propext]
+'Assets.leaveIntended_sound' depends on axioms: [propext]
+'Assets.order_sorted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Assets.topk' depends on axioms: [propext, Quot.sound]
+'Assets.select_complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Assets.deepFirst_fails' depends on axioms: [propext, Quot.sound]
+'Assets.selection_incomplete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Assets.capacity_room' depends on axioms: [propext, Classical.choice, Quot.sound]

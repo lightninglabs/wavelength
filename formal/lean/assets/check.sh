@@ -12,7 +12,11 @@ trap 'rm -rf "${SCRATCH}"' EXIT
 # GO_PACKAGES lists every package with a TestLeanAssetVectors replay.
 GO_PACKAGES=(
     ./lib/tx/oor
+    ./lib/tree
     ./lib/types
+    ./round
+    ./tapassets
+    ./vtxo
     ./waved
 )
 
