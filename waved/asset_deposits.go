@@ -132,6 +132,11 @@ type assetDepositService struct {
 	broadcastClaim claimBroadcaster
 	reserveClaim   claimReserver
 
+	// untrackClaim stops txconfirm tracking a claim that lost to its
+	// round. Without it, the retired claim's transaction is left to
+	// txconfirm until the process exits.
+	untrackClaim claimUntracker
+
 	// bestBlockHash checks the block a claim confirmed in against the
 	// best chain. Without it, the block the backend reports is trusted.
 	bestBlockHash blockHashReader
@@ -173,6 +178,7 @@ type assetDepositConfig struct {
 	claimer          assetClaimer
 	broadcastClaim   claimBroadcaster
 	reserveClaim     claimReserver
+	untrackClaim     claimUntracker
 	bestBlockHash    blockHashReader
 }
 
@@ -197,6 +203,7 @@ func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 		claimer:          cfg.claimer,
 		broadcastClaim:   cfg.broadcastClaim,
 		reserveClaim:     cfg.reserveClaim,
+		untrackClaim:     cfg.untrackClaim,
 		bestBlockHash:    cfg.bestBlockHash,
 		trackedClaims:    make(map[chainhash.Hash]struct{}),
 		poll:             make(chan struct{}, 1),

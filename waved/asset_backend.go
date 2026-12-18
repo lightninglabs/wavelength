@@ -250,6 +250,7 @@ func (s *Server) startAssetDeposits(ctx context.Context, store *db.Store) (
 		claimer:          s.assetClaimer,
 		broadcastClaim:   s.broadcastAssetClaim,
 		reserveClaim:     s.reserveAssetDepositClaim,
+		untrackClaim:     s.untrackAssetClaim,
 
 		// The engine's record of a claim's block is checked against
 		// the daemon's chain backend, which serves the engine its

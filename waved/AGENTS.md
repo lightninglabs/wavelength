@@ -249,11 +249,16 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   floor. A deposit that a round checkpointed with, or that a tracked round
   holds, is refused with `AlreadyExists`. Another round's join in flight, or a
   round state the actor cannot read, returns `Unavailable`.
-- `ClaimAssetDeposit` spends a confirmed deposit that no round holds through
-  the owner's composed exit leaf once the boarding exit delay has passed,
-  directly to the required external Taproot Assets V2 `destination_address`
-  (validated for `authmailbox+universerpc` courier delivery and non-self
-  boarding address). Direct V2 deposits use the embedded backend signer
+- `ClaimAssetDeposit` spends a confirmed deposit through the owner's
+  composed exit leaf once the boarding exit delay has passed. A deposit held
+  by a round that confirmed is refused; one held by a round the client signed
+  but has not seen confirm is claimed, since its operator may never broadcast
+  or answer. The claim and the round's commitment then spend the same
+  outpoint, and if the round confirms the watcher retires the claim: it stops
+  txconfirm tracking the claim and deletes its row, so no restart resumes it.
+  The claim goes directly to the required external Taproot Assets V2
+  `destination_address` (validated for `authmailbox+universerpc` courier
+  delivery and non-self boarding address). Direct V2 deposits use the embedded backend signer
   (`UseBackendSigner`) for their V2 script keys. `tapassets.Claimer` builds a
   zero-fee v3 claim tx with a P2A anchor, and txconfirm relays it with a CPFP
   child from the daemon wallet. The destination is pinned only after
