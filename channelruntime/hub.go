@@ -250,6 +250,10 @@ func (c *HubController) Start(ctx context.Context) error {
 		return fmt.Errorf("hub Ark channel endpoint stopped during " +
 			"startup")
 	}
+	//nolint:contextcheck // resume ownership shares the lifecycle
+	c.StartLifecycleWorker(func(ctx context.Context) {
+		c.RunResumeOwner(ctx, service, node)
+	})
 	c.started = true
 
 	return nil

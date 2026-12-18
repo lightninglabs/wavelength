@@ -26,65 +26,8 @@ func TestResumeObservesUnresolvedFundingOOR(t *testing.T) {
 
 	raw, coordinator := testArkChannelResumeStore(t, t.TempDir())
 	t.Cleanup(func() { require.NoError(t, raw.Close()) })
-	terms := testPrePONRTerms(t)
-	clientKey, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
-	hubKey, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
-	copy(
-		terms.VTXO.ClientChannelKey[:],
-		clientKey.PubKey().SerializeCompressed(),
-	)
-	copy(
-		terms.VTXO.HubChannelKey[:],
-		hubKey.PubKey().SerializeCompressed(),
-	)
-	binding := testPrePONRBinding(t, terms)
-	packet, err := psbt.New(nil, []*wire.TxOut{{
-		Value: int64(terms.Capacity), PkScript: []byte{0x51, 0x20, 1},
-	}}, 2, 0, nil)
-	require.NoError(t, err)
-	template, err := arkchannel.NewBackingTemplate(packet, terms, binding)
-	require.NoError(t, err)
-	sign := func(party arkchannel.Party,
-		key *btcec.PrivateKey) input.Signature {
-
-		desc, err := template.SignDescriptor(
-			terms, party, keychain.KeyDescriptor{
-				PubKey: key.PubKey(),
-			},
-		)
-		require.NoError(t, err)
-		sig, err := input.NewMockSigner([]*btcec.PrivateKey{key}, nil).
-			SignOutputRaw(template.Packet().UnsignedTx, desc)
-		require.NoError(t, err)
-
-		return sig
-	}
-	backing, err := template.Complete(
-		terms, binding, sign(arkchannel.PartyClient, clientKey),
-		sign(arkchannel.PartyHub, hubKey),
-	)
-	require.NoError(t, err)
-	_, err = coordinator.Request(t.Context(), terms)
-	require.NoError(t, err)
-	for _, event := range []arkchannel.Event{
-		&arkchannel.BindVTXO{
-			Binding: binding,
-		},
-		&arkchannel.BackingSigned{
-			Backing: backing,
-		},
-		&arkchannel.FundingFinalized{
-			Party: arkchannel.PartyClient,
-		},
-		&arkchannel.FundingFinalized{
-			Party: arkchannel.PartyHub,
-		},
-	} {
-		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
-		require.NoError(t, err)
-	}
+	terms := persistBackingReadyChannel(t, coordinator)
+	var err error
 
 	// The OOR actor reports a post-PONR failure until the operator's
 	// incoming hint replaces the session, which the bridge then reports
@@ -180,4 +123,74 @@ func TestResumeObservesUnresolvedFundingOOR(t *testing.T) {
 	record, err = coordinator.Get(t.Context(), terms.ID)
 	require.NoError(t, err)
 	require.False(t, record.Snapshot.OORUnresolved)
+}
+
+// persistBackingReadyChannel stores a fully signed client-funded channel whose
+// funding OOR has not finalized, without executing its pending commit.
+func persistBackingReadyChannel(t *testing.T,
+	coordinator *arkchannel.Coordinator) arkchannel.Terms {
+
+	t.Helper()
+
+	terms := testPrePONRTerms(t)
+	clientKey, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	hubKey, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	copy(
+		terms.VTXO.ClientChannelKey[:],
+		clientKey.PubKey().SerializeCompressed(),
+	)
+	copy(
+		terms.VTXO.HubChannelKey[:],
+		hubKey.PubKey().SerializeCompressed(),
+	)
+	binding := testPrePONRBinding(t, terms)
+	packet, err := psbt.New(nil, []*wire.TxOut{{
+		Value: int64(terms.Capacity), PkScript: []byte{0x51, 0x20, 1},
+	}}, 2, 0, nil)
+	require.NoError(t, err)
+	template, err := arkchannel.NewBackingTemplate(packet, terms, binding)
+	require.NoError(t, err)
+	sign := func(party arkchannel.Party,
+		key *btcec.PrivateKey) input.Signature {
+
+		desc, err := template.SignDescriptor(
+			terms, party, keychain.KeyDescriptor{
+				PubKey: key.PubKey(),
+			},
+		)
+		require.NoError(t, err)
+		sig, err := input.NewMockSigner([]*btcec.PrivateKey{key}, nil).
+			SignOutputRaw(template.Packet().UnsignedTx, desc)
+		require.NoError(t, err)
+
+		return sig
+	}
+	backing, err := template.Complete(
+		terms, binding, sign(arkchannel.PartyClient, clientKey),
+		sign(arkchannel.PartyHub, hubKey),
+	)
+	require.NoError(t, err)
+	_, err = coordinator.Request(t.Context(), terms)
+	require.NoError(t, err)
+	for _, event := range []arkchannel.Event{
+		&arkchannel.BindVTXO{
+			Binding: binding,
+		},
+		&arkchannel.BackingSigned{
+			Backing: backing,
+		},
+		&arkchannel.FundingFinalized{
+			Party: arkchannel.PartyClient,
+		},
+		&arkchannel.FundingFinalized{
+			Party: arkchannel.PartyHub,
+		},
+	} {
+		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
+		require.NoError(t, err)
+	}
+
+	return terms
 }

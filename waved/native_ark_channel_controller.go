@@ -369,6 +369,10 @@ func (c *ClientArkChannelController) startClient(ctx context.Context) error {
 	c.StartLifecycleWorker(func(ctx context.Context) {
 		c.RunSourceExpiryGuard(ctx, service, node)
 	})
+	//nolint:contextcheck // resume ownership shares the lifecycle
+	c.StartLifecycleWorker(func(ctx context.Context) {
+		c.RunResumeOwner(ctx, service, node)
+	})
 
 	return nil
 }
