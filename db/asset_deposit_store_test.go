@@ -304,6 +304,32 @@ func TestAssetDepositStoreMultiLeafLifecycle(t *testing.T) {
 	require.Empty(t, boarding.AssetWitness)
 	require.Equal(t, []byte("proof-a1"), boarding.AssetLeaves[0].Proof)
 	require.Equal(t, []byte("proof-a2"), boarding.AssetLeaves[1].Proof)
+
+	// A refresh replaces the confirmed proofs and height, as a
+	// reorganization that moved the deposit to another block requires.
+	refreshed := append([]AssetDepositLeaf(nil), confirmedLeaves...)
+	refreshed[0].ProofFile = []byte("proof-a1-reorg")
+	refreshed[1].ProofFile = []byte("proof-a2-reorg")
+	require.NoError(
+		t, store.RefreshAssetDepositProofs(
+			ctx, req.RequestID, refreshed, 205,
+		),
+	)
+	confirmed, err = store.GetAssetDeposit(ctx, req.RequestID)
+	require.NoError(t, err)
+	require.Equal(t, AssetDepositConfirmed, confirmed.Status)
+	require.EqualValues(t, 205, confirmed.ConfirmedHeight)
+	require.Equal(t, refreshed, confirmed.EffectiveLeaves())
+	require.Equal(t, []byte("proof-a1-reorg"), confirmed.ProofFile)
+
+	// Only a confirmed deposit refreshes.
+	other := testAssetDepositRequest(t, "deposit-unconfirmed")
+	_, err = store.CreateAssetDeposit(ctx, other)
+	require.NoError(t, err)
+	err = store.RefreshAssetDepositProofs(
+		ctx, other.RequestID, refreshed, 205,
+	)
+	require.ErrorIs(t, err, ErrAssetDepositMismatch)
 }
 
 // TestAssetDepositStoreOutpointUnique checks that two deposits cannot claim
