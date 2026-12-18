@@ -39,17 +39,33 @@ def Outcome.name : Outcome → String
 /-- kindName names a VTXO's kind in vector IDs. -/
 def kindName (isAsset : Bool) : String := if isAsset then "asset" else "btc"
 
+/-- renderAdmit renders an admission result. -/
+def renderAdmit : Except AdmitErr Unit → String
+  | .ok () => jok "null"
+  | .error e => jerr e.name
+
 /--
-admissionVectors covers `CheckForfeitAdmission` with the intended leave
-check as the expectation.
+admissionVectors pin `CheckForfeitAdmission` to its own status-only contract,
+which asset-preserving forfeits rely on.
 -/
 def admissionVectors : List String :=
   allStatuses.flatMap fun s => [false, true].map fun a =>
     named "admission" s!"{s.name}-{kindName a}"
       [("status", jstr s.name), ("asset", jbool a),
-       ("result", match leaveAdmissionIntended s a with
-         | .ok () => jok "null"
-         | .error e => jerr e.name)]
+       ("result", renderAdmit (checkForfeitAdmission s a))]
+
+/--
+leaveVectors cover the daemon's leave callers with the intended rule as the
+expectation: an explicit leave admits what the FSM then reserves, and a
+sweep of every VTXO includes a listed VTXO exactly when it does.
+-/
+def leaveVectors : List String :=
+  allStatuses.flatMap fun s => [false, true].map fun a =>
+    let intended := leaveAdmissionIntended s a
+    named "leave" s!"{s.name}-{kindName a}"
+      [("status", jstr s.name), ("asset", jbool a),
+       ("result", renderAdmit intended),
+       ("swept", jbool (sweepListed s && intended matches .ok ()))]
 
 /-- fsmVectors covers the FSM's answers to the two reservation events. -/
 def fsmVectors : List String :=
@@ -145,7 +161,7 @@ def pathVectors : List String :=
 
 /-- vtxoVectors lists every VTXO and path vector. -/
 def vtxoVectors : List String :=
-  admissionVectors ++ fsmVectors ++ selectVectors ++ boundedVectors ++
+  admissionVectors ++ leaveVectors ++ fsmVectors ++ selectVectors ++ boundedVectors ++
     pathVectors
 
 end Assets

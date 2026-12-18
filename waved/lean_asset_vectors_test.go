@@ -3,14 +3,20 @@ package waved
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/internal/leanvectors"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
+	"github.com/lightninglabs/wavelength/vtxo"
+	"github.com/stretchr/testify/require"
 )
 
 // leanKnownDivergences lists every Lean vector on which the daemon's asset
@@ -18,6 +24,19 @@ import (
 // exact difference the replay reports. The model's expectation is the
 // intended rule where it differs from the transcription.
 var leanKnownDivergences = map[string]leanvectors.Divergence{
+	"leave/live-asset": {
+		Diff: `leave "", want "assetTransition"; swept true, ` +
+			`want false`,
+		Reason: "admitLeaveTargets and sweepAllTargets admit a live " +
+			"asset VTXO through CheckForfeitAdmission, then the " +
+			"wallet reserves it without AllowAssetTransition, " +
+			"which the FSM refuses, failing the whole leave",
+	},
+	"leave/expired-asset": {
+		Diff: `leave "", want "assetTransition"`,
+		Reason: "admitLeaveTargets admits an expired asset VTXO " +
+			"that the FSM then refuses the same way",
+	},
 	"boarding/zero-floor": {
 		Diff: "boarded (0, 10), want cannotFund",
 		Reason: "boardingAmounts does not fail closed on a zero " +
@@ -166,13 +185,152 @@ func replayBoardingVector(t *testing.T, vector leanvectors.Vector) string {
 	return ""
 }
 
+// leanLeaveStatuses maps the Lean status names to durable statuses.
+var leanLeaveStatuses = map[string]vtxo.VTXOStatus{
+	"live":            vtxo.VTXOStatusLive,
+	"pending_forfeit": vtxo.VTXOStatusPendingForfeit,
+	"forfeiting":      vtxo.VTXOStatusForfeiting,
+	"forfeited":       vtxo.VTXOStatusForfeited,
+	"spent":           vtxo.VTXOStatusSpent,
+	"unilateral_exit": vtxo.VTXOStatusUnilateralExit,
+	"failed":          vtxo.VTXOStatusFailed,
+	"spending":        vtxo.VTXOStatusSpending,
+	"expired":         vtxo.VTXOStatusExpired,
+}
+
+// leanLeaveVector is one leave admission vector.
+type leanLeaveVector struct {
+	Status string             `json:"status"`
+	Asset  bool               `json:"asset"`
+	Result leanvectors.Result `json:"result"`
+	Swept  bool               `json:"swept"`
+}
+
+// leanLeaveClass names the class of an explicit leave's admission error by
+// the sentinel its message carries. Any other refusal that mentions an asset
+// counts as the intended asset refusal, whatever its wording.
+func leanLeaveClass(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	msg := err.Error()
+	for _, class := range []struct {
+		sentinel error
+		name     string
+	}{
+		{
+			vtxo.ErrForfeitInFlight,
+			"inFlight",
+		},
+		{
+			vtxo.ErrVTXOLiquidityLocked,
+			"locked",
+		},
+		{
+			vtxo.ErrExitInFlight,
+			"exitInFlight",
+		},
+		{
+			vtxo.ErrVTXOTerminal,
+			"terminal",
+		},
+	} {
+		if strings.Contains(msg, class.sentinel.Error()) {
+			return class.name
+		}
+	}
+	if strings.Contains(strings.ToLower(msg), "asset") {
+		return "assetTransition"
+	}
+
+	return "unknown: " + msg
+}
+
+// replayLeaveVectors stores one VTXO per vector in the vector's status, then
+// runs the daemon's two leave admission paths over them: admitLeaveTargets in
+// strict mode, as an explicit leave of that outpoint does, and
+// sweepAllTargets, which a sweep of every VTXO uses. The store holds plain
+// live VTXOs from every Bitcoin vector, so the sweep always has a target.
+func replayLeaveVectors(t *testing.T,
+	vectors []leanvectors.Vector) map[string]string {
+
+	r, store := newLeaveAdmissionServer(t)
+
+	specs := make([]leanLeaveVector, len(vectors))
+	outpoints := make([]wire.OutPoint, len(vectors))
+	for i, vector := range vectors {
+		vector.Decode(t, &specs[i])
+
+		status, ok := leanLeaveStatuses[specs[i].Status]
+		require.True(t, ok, "unknown Lean status %q", specs[i].Status)
+
+		desc := newRefreshEstimateVTXO(t, byte(i+1), 50_000, 900)
+		if specs[i].Asset {
+			desc.TaprootAssetRoot = &chainhash.Hash{0x01}
+			desc.TaprootAssetRef = "asset"
+			desc.TaprootAssetAmount = 10
+			desc.TaprootAssetSealedPackage = []byte{0x01}
+
+			var err error
+			desc.PkScript, err = desc.EffectivePkScript()
+			require.NoError(t, err)
+		}
+		require.NoError(t, store.SaveVTXO(t.Context(), desc))
+		require.NoError(
+			t,
+			store.UpdateVTXOStatus(
+				t.Context(), desc.Outpoint, status,
+			),
+		)
+		outpoints[i] = desc.Outpoint
+	}
+
+	swept, err := r.sweepAllTargets(t.Context())
+	require.NoError(t, err)
+
+	divergences := make(map[string]string)
+	for i, vector := range vectors {
+		_, _, err := r.admitLeaveTargets(
+			t.Context(), []wire.OutPoint{outpoints[i]}, true,
+		)
+		got := leanLeaveClass(err)
+
+		want := ""
+		if specs[i].Result.Err != nil {
+			want = *specs[i].Result.Err
+		}
+
+		var diffs []string
+		if got != want {
+			diffs = append(
+				diffs, fmt.Sprintf("leave %q, want %q", got,
+					want),
+			)
+		}
+		gotSwept := slices.Contains(swept, outpoints[i])
+		if gotSwept != specs[i].Swept {
+			diffs = append(
+				diffs, fmt.Sprintf("swept %v, want %v",
+					gotSwept, specs[i].Swept),
+			)
+		}
+		if len(diffs) > 0 {
+			divergences[vector.ID] = strings.Join(diffs, "; ")
+		}
+	}
+
+	return divergences
+}
+
 // TestLeanAssetVectors replays the Lean vectors for the daemon's carrier
-// lease request and direct-deposit boarding split. The set of disagreements
-// must equal leanKnownDivergences exactly.
+// lease request, direct-deposit boarding split, and leave admission. The set
+// of disagreements must equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
 
 	vectors := leanvectors.Load(t, "required_asset", "boarding")
+	leave := leanvectors.Load(t, "leave")
 
 	divergences := make(map[string]string)
 	for _, vector := range vectors {
@@ -188,6 +346,7 @@ func TestLeanAssetVectors(t *testing.T) {
 			divergences[vector.ID] = diff
 		}
 	}
+	maps.Copy(divergences, replayLeaveVectors(t, leave))
 
 	leanvectors.CheckDivergences(t, divergences, leanKnownDivergences)
 }

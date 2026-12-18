@@ -17,19 +17,11 @@ import (
 
 // leanKnownDivergences lists every Lean vector on which this package is known
 // to disagree with the model, keyed by vector ID, with the exact difference
-// the replay reports.
+// the replay reports. The admission vectors pin CheckForfeitAdmission to its
+// own status-only contract, which asset-preserving forfeits share, so they
+// agree; the gap of admitting asset VTXOs to a leave is pinned on the
+// daemon's leave callers in the waved replay.
 var leanKnownDivergences = map[string]leanvectors.Divergence{
-	"admission/live-asset": {
-		Diff: `admission "", want "assetTransition"`,
-		Reason: "CheckForfeitAdmission admits a live asset VTXO " +
-			"for a leave, but the FSM refuses a " +
-			"PendingForfeitEvent without AllowAssetTransition",
-	},
-	"admission/expired-asset": {
-		Diff: `admission "", want "assetTransition"`,
-		Reason: "CheckForfeitAdmission admits an expired asset " +
-			"VTXO for a leave, which the FSM refuses the same way",
-	},
 	"select_bounded/deep-largest": {
 		Diff: leanDepthRefused,
 		Reason: "selection orders by units alone and takes a " +
@@ -295,12 +287,11 @@ func matchLeanSelect(t *testing.T, want leanvectors.Result, got *leanSelection,
 	return ""
 }
 
-// TestLeanAssetVectors replays the Lean VTXO vectors: leave admission against
-// the intended rule that admits only what the FSM then reserves, the FSM's
-// answers to PendingForfeitEvent and SpendReserveEvent, asset selection, and
-// depth-aware selection against the intended rule that selects only among
-// pieces with room for the transfer. The set of disagreements must equal
-// leanKnownDivergences exactly.
+// TestLeanAssetVectors replays the Lean VTXO vectors: CheckForfeitAdmission
+// against its status-only contract, the FSM's answers to PendingForfeitEvent
+// and SpendReserveEvent, asset selection, and depth-aware selection against
+// the intended rule that selects only among pieces with room for the
+// transfer. The set of disagreements must equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
 
