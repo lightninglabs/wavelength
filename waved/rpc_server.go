@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -935,46 +936,10 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// trusts the response, which is the same rationale that makes
 	// fetchBoardingBalance error-strict above.
 	if r.server.vtxoStore != nil {
-		// Only the Live subset is spendable; the other non-terminal
-		// states would overstate vtxo_balance_sat.
-		liveVTXOs, err := r.server.vtxoStore.ListLiveVTXOs(ctx)
+		err := r.fillVTXOBalances(ctx, resp)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch vtxo "+
-				"balance: %v", err)
+			return nil, err
 		}
-		resp.AssetBalances, err = liveAssetBalances(liveVTXOs)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch "+
-				"asset balances: %v", err)
-		}
-		resp.VtxoBalanceSat = int64(vtxo.SumSpendableBalance(liveVTXOs))
-		resp.VtxoPendingSat = int64(vtxo.SumPendingBalance(liveVTXOs))
-
-		// Exiting VTXOs aren't in ListLiveVTXOs; query them directly.
-		// Light skips the ancestry side table a balance never walks.
-		exiting, err := r.server.vtxoStore.ListVTXOsByStatusLight(
-			ctx, vtxo.VTXOStatusUnilateralExit,
-		)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch "+
-				"exiting vtxo balance: %v", err)
-		}
-
-		// Exclude recovery-only exit targets (not wallet liquidity).
-		// Absent the exit-job store, no such targets exist. Asset
-		// carriers are excluded either way: an asset exit pays its
-		// carrier to the asset wallet, not the on-chain wallet.
-		exitSat := vtxo.SumBitcoinBalance(exiting)
-		if r.server.ueStore != nil {
-			exitSat, err = sumWalletUnilateralExits(
-				ctx, exiting, r.server.ueStore,
-			)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal,
-					"sum exiting vtxo balance: %v", err)
-			}
-		}
-		resp.VtxoUnilateralExitSat = int64(exitSat)
 	}
 
 	// Fetch the confirmed balance of the backing on-chain wallet so
@@ -994,6 +959,64 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 		resp.VtxoBalanceSat
 
 	return resp, nil
+}
+
+// fillVTXOBalances populates the VTXO and asset balance fields of resp from
+// the VTXO store. Query errors are returned rather than zeroed, as a zero is
+// indistinguishable from "no VTXOs".
+func (r *RPCServer) fillVTXOBalances(ctx context.Context,
+	resp *waverpc.GetBalanceResponse) error {
+
+	// Only the Live subset is spendable; the other non-terminal
+	// states would overstate vtxo_balance_sat.
+	liveVTXOs, err := r.server.vtxoStore.ListLiveVTXOs(ctx)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch vtxo balance: %v",
+			err)
+	}
+	resp.VtxoBalanceSat = int64(vtxo.SumSpendableBalance(liveVTXOs))
+	resp.VtxoPendingSat = int64(vtxo.SumPendingBalance(liveVTXOs))
+
+	// Exiting VTXOs aren't in ListLiveVTXOs; query them directly.
+	// Light skips the ancestry side table a balance never walks.
+	exiting, err := r.server.vtxoStore.ListVTXOsByStatusLight(
+		ctx, vtxo.VTXOStatusUnilateralExit,
+	)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch exiting vtxo "+
+			"balance: %v", err)
+	}
+
+	// Exclude recovery-only exit targets (not wallet liquidity) from the
+	// asset view as well as the Bitcoin one, so the two agree on which
+	// exits are the wallet's. Absent the exit-job store, no such targets
+	// exist.
+	if r.server.ueStore != nil {
+		exiting, err = walletUnilateralExits(
+			ctx, exiting, r.server.ueStore,
+		)
+		if err != nil {
+			return status.Errorf(codes.Internal, "sum exiting "+
+				"vtxo balance: %v", err)
+		}
+	}
+
+	// Asset holdings that are live, pending a spend or exiting report
+	// under asset_balances, since their carriers are in no Bitcoin field.
+	resp.AssetBalances, err = assetBalances(
+		slices.Concat(liveVTXOs, exiting),
+	)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch asset balances: %v",
+			err)
+	}
+
+	// Asset carriers are excluded: an asset exit pays its carrier to the
+	// asset wallet, not the on-chain wallet.
+	exitSat := vtxo.SumBitcoinBalance(exiting)
+	resp.VtxoUnilateralExitSat = int64(exitSat)
+
+	return nil
 }
 
 // fetchBoardingBalance populates the boarding-related fields of resp by
@@ -1065,28 +1088,23 @@ type exitJobLookup interface {
 		target wire.OutPoint) (*db.UnilateralExitJobRecord, error)
 }
 
-// sumWalletUnilateralExits sums unilateral-exit VTXOs that are wallet
-// inventory, excluding recovery-only targets (a non-standard exit policy,
-// e.g. a vHTLC refund) whose value is not spendable wallet liquidity, and
-// asset VTXOs, whose carrier the claim pays to the asset wallet.
-func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
-	jobs exitJobLookup) (btcutil.Amount, error) {
+// walletUnilateralExits returns the unilateral-exit VTXOs that are wallet
+// inventory, dropping recovery-only targets (a non-standard exit policy, e.g.
+// a vHTLC refund) whose value is not spendable wallet liquidity.
+func walletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
+	jobs exitJobLookup) ([]*vtxo.Descriptor, error) {
 
-	var total btcutil.Amount
+	var wallet []*vtxo.Descriptor
 	for _, desc := range exiting {
-		if desc.TaprootAssetRoot != nil {
-			continue
-		}
-
 		job, err := jobs.GetJob(ctx, desc.Outpoint)
 
 		// No job: standard wallet exit.
 		if errors.Is(err, db.ErrUnilateralExitJobNotFound) {
-			total += desc.Amount
+			wallet = append(wallet, desc)
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 
 		// Non-standard policy: recovery-only, not wallet value.
@@ -1094,10 +1112,24 @@ func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
 			continue
 		}
 
-		total += desc.Amount
+		wallet = append(wallet, desc)
 	}
 
-	return total, nil
+	return wallet, nil
+}
+
+// sumWalletUnilateralExits sums the Bitcoin value of the wallet's
+// unilateral-exit VTXOs, leaving out asset VTXOs, whose carrier the claim pays
+// to the asset wallet.
+func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
+	jobs exitJobLookup) (btcutil.Amount, error) {
+
+	wallet, err := walletUnilateralExits(ctx, exiting, jobs)
+	if err != nil {
+		return 0, err
+	}
+
+	return vtxo.SumBitcoinBalance(wallet), nil
 }
 
 // fetchUnconfirmedBoardingBalance sums zero-conf wallet UTXOs that pay to known
