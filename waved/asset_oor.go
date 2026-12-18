@@ -636,25 +636,28 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			len(builtInputs.assetInputs),
 		),
 		assetChange,
+		int64(carrierPlan.ReclaimedCarriers),
 		matchedRecipient,
 	), nil
 }
 
 // buildSendAssetOORSubmittedResponse constructs the SendAssetOORResponse for a
 // newly submitted transfer, including the recipient's Taproot Asset commitment
-// root and composed P2TR output script.
+// root and composed P2TR output script, and the carrier value the transfer
+// reclaims into the operator's carrier float.
 func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 	recipientOP wire.OutPoint, selectedInputCount uint32,
-	assetChange uint64,
+	assetChange uint64, reclaimedCarrierSat int64,
 	recipient oortx.RecipientOutput) *waverpc.SendAssetOORResponse {
 
 	resp := &waverpc.SendAssetOORResponse{
-		Status:             "submitted",
-		SessionId:          sessionID.String(),
-		RecipientOutpoint:  recipientOP.String(),
-		SelectedInputCount: selectedInputCount,
-		AssetChangeAmount:  assetChange,
-		RecipientPkScript:  bytes.Clone(recipient.PkScript),
+		Status:              "submitted",
+		SessionId:           sessionID.String(),
+		RecipientOutpoint:   recipientOP.String(),
+		SelectedInputCount:  selectedInputCount,
+		AssetChangeAmount:   assetChange,
+		ReclaimedCarrierSat: reclaimedCarrierSat,
+		RecipientPkScript:   bytes.Clone(recipient.PkScript),
 	}
 	if recipient.Asset != nil {
 		resp.TaprootAssetRoot = bytes.Clone(recipient.Asset.Root[:])
@@ -1008,10 +1011,19 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 			"preview failed: %v", err)
 	}
 
+	// The transfer would reclaim every selected input's carrier into the
+	// operator's carrier float, so the preview reports what the sender
+	// gives up before it commits to the transfer.
+	var reclaimed btcutil.Amount
+	for _, desc := range selected {
+		reclaimed += desc.Amount
+	}
+
 	return &waverpc.SendAssetOORResponse{
-		Status:             "preview",
-		SelectedInputCount: uint32(len(selected)),
-		AssetChangeAmount:  totalSelected - amount,
+		Status:              "preview",
+		SelectedInputCount:  uint32(len(selected)),
+		AssetChangeAmount:   totalSelected - amount,
+		ReclaimedCarrierSat: int64(reclaimed),
 	}, nil
 }
 
