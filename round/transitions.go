@@ -4324,11 +4324,10 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		)
 	}
 
+	// validateVTXOTreeBinding has already checked the asset context
+	// against the tree, through Tree.ValidateScripts.
 	if vtxoTree == nil || vtxoTree.AssetContext == nil {
 		return nil, fmt.Errorf("asset VTXO requires an asset tree")
-	}
-	if err := vtxoTree.AssetContext.Validate(vtxoTree.Root); err != nil {
-		return nil, fmt.Errorf("asset tree context: %w", err)
 	}
 	if vtxoTree.AssetContext.AssetRef() != request.AssetRef {
 		return nil, fmt.Errorf("tree asset %q does not match "+
