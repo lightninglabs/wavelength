@@ -16,23 +16,36 @@ import (
 )
 
 // leanKnownDivergences lists every Lean vector on which this package is known
-// to disagree with the model, keyed by vector ID, with the reason.
-var leanKnownDivergences = map[string]string{
-	"admission/live-asset": "CheckForfeitAdmission admits a live " +
-		"asset VTXO for a leave, but the FSM refuses a " +
-		"PendingForfeitEvent without AllowAssetTransition, so a " +
-		"leave or sweep of every VTXO fails as a whole",
-	"admission/expired-asset": "CheckForfeitAdmission admits an " +
-		"expired asset VTXO for a leave, which the FSM refuses " +
-		"the same way",
-	"select_bounded/deep-largest": "selection orders by units alone " +
-		"and takes a piece with no room for two more proof " +
-		"steps, which the transfer then refuses, although two " +
-		"shallow pieces cover the target",
-	"select_bounded/deep-tie": "selection breaks the unit tie " +
-		"toward a piece with no room for two more proof steps, " +
-		"although two shallow pieces cover the target",
+// to disagree with the model, keyed by vector ID, with the exact difference
+// the replay reports.
+var leanKnownDivergences = map[string]leanvectors.Divergence{
+	"admission/live-asset": {
+		Diff: `admission "", want "assetTransition"`,
+		Reason: "CheckForfeitAdmission admits a live asset VTXO " +
+			"for a leave, but the FSM refuses a " +
+			"PendingForfeitEvent without AllowAssetTransition",
+	},
+	"admission/expired-asset": {
+		Diff: `admission "", want "assetTransition"`,
+		Reason: "CheckForfeitAdmission admits an expired asset " +
+			"VTXO for a leave, which the FSM refuses the same way",
+	},
+	"select_bounded/deep-largest": {
+		Diff: leanDepthRefused,
+		Reason: "selection orders by units alone and takes a " +
+			"piece with no room for two more proof steps",
+	},
+	"select_bounded/deep-tie": {
+		Diff: leanDepthRefused,
+		Reason: "selection breaks the unit tie toward a piece with " +
+			"no room for two more proof steps",
+	},
 }
+
+// leanDepthRefused is the difference the replay reports when the transfer
+// refuses a selected piece the intended selection would have skipped.
+const leanDepthRefused = `rejected with "no room for two proof steps", ` +
+	`want acceptance`
 
 // leanVTXOStatuses maps the Lean status names to durable statuses.
 var leanVTXOStatuses = map[string]VTXOStatus{
@@ -78,6 +91,9 @@ func leanAdmissionClass(err error) string {
 
 	case errors.Is(err, ErrExitInFlight):
 		return "exitInFlight"
+
+	case errors.Is(err, ErrAssetVTXORequiresTransition):
+		return "assetTransition"
 
 	default:
 		return "terminal"

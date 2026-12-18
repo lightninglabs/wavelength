@@ -13,6 +13,7 @@ package leanvectors
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,15 +103,38 @@ func (v Vector) Decode(t testing.TB, dst any) {
 	require.NoErrorf(t, json.Unmarshal(v.Raw, dst), "decode %s", v.ID)
 }
 
-// CheckDivergences requires the observed divergences, keyed by vector ID with
-// a description, to equal the known list exactly.
-func CheckDivergences(t testing.TB, observed, known map[string]string) {
+// Divergence is a known disagreement between a replay and the model.
+type Divergence struct {
+	// Diff is the exact difference the replay reports for the vector, so a
+	// change in production behaviour shows up even when the vector still
+	// disagrees.
+	Diff string
+
+	// Reason explains the gap in production terms.
+	Reason string
+}
+
+// CheckDivergences requires the observed divergences, keyed by vector ID
+// with the replay's difference, to equal the known list exactly: no new
+// divergence, none vanished, and each known one reporting exactly its
+// recorded difference.
+func CheckDivergences(t testing.TB, observed map[string]string,
+	known map[string]Divergence) {
+
 	t.Helper()
 
-	var unexpected, vanished []string
+	var unexpected, vanished, changed []string
 	for id, diff := range observed {
-		if _, ok := known[id]; !ok {
+		want, ok := known[id]
+		switch {
+		case !ok:
 			unexpected = append(unexpected, id+": "+diff)
+
+		case diff != want.Diff:
+			changed = append(
+				changed, fmt.Sprintf("%s: got %q, recorded %q",
+					id, diff, want.Diff),
+			)
 		}
 	}
 	for id := range known {
@@ -120,7 +144,9 @@ func CheckDivergences(t testing.TB, observed, known map[string]string) {
 	}
 	sort.Strings(unexpected)
 	sort.Strings(vanished)
+	sort.Strings(changed)
 
 	require.Empty(t, unexpected, "new divergences from the Lean model")
 	require.Empty(t, vanished, "known divergences no longer reproduce")
+	require.Empty(t, changed, "known divergences changed behaviour")
 }

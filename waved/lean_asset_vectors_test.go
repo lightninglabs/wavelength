@@ -15,13 +15,17 @@ import (
 
 // leanKnownDivergences lists every Lean vector on which the daemon's asset
 // helpers are known to disagree with the model, keyed by vector ID, with the
-// reason. The model's expectation is the intended rule where it differs from
-// the transcription.
-var leanKnownDivergences = map[string]string{
-	"boarding/zero-floor": "boardingAmounts does not fail closed on a " +
-		"zero effective asset carrier floor: operator terms with " +
-		"no dust limit, VTXO minimum, or asset floor board a 0-sat " +
-		"asset VTXO and 10 sat of change from a 1,010-sat deposit",
+// exact difference the replay reports. The model's expectation is the
+// intended rule where it differs from the transcription.
+var leanKnownDivergences = map[string]leanvectors.Divergence{
+	"boarding/zero-floor": {
+		Diff: "boarded (0, 10), want cannotFund",
+		Reason: "boardingAmounts does not fail closed on a zero " +
+			"effective asset carrier floor: operator terms with " +
+			"no dust limit, VTXO minimum, or asset floor board " +
+			"a 0-sat asset VTXO and 10 sat of change from a " +
+			"1,010-sat deposit",
+	},
 }
 
 // leanRequiredErrors maps the Lean rejection classes requiredAssetOORLeaseSat
