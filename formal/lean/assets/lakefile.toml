@@ -1,0 +1,13 @@
+name = "wavelength_assets"
+version = "0.1.0"
+defaultTargets = ["Assets", "assetVectors"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Assets"
+
+[[lean_exe]]
+name = "assetVectors"
+root = "Main"
