@@ -2,7 +2,7 @@
 # Build the Lean Ark channel model, verify its proofs, vectors, and progress
 # report, and replay the vectors against the Go state machine.
 #
-# Set ARKCHANNEL_LEAN_ORACLE=1 to also run the build-tagged differential
+# Set ARKCHANNEL_ORACLE_DIFF=1 to also run the build-tagged differential
 # tests that drive the Go state machine and the Lean oracle side by side.
 
 set -euo pipefail
@@ -44,7 +44,7 @@ fi
 cd "${REPO_ROOT}"
 go test ./arkchannel -count=1 -run '^TestArkChannelLeanVectors$'
 
-if [[ "${ARKCHANNEL_LEAN_ORACLE:-}" == "1" ]]; then
+if [[ "${ARKCHANNEL_ORACLE_DIFF:-}" == "1" ]]; then
     ARKCHANNEL_LEAN_ORACLE="${SCRIPT_DIR}/.lake/build/bin/arkOracle" \
         go test -tags leanoracle ./arkchannel -count=1 -timeout 30m \
         -run '^TestArkChannelLeanOracle'

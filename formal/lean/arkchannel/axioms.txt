@@ -13,5 +13,5 @@
 'ArkChannel.local_evidence_never_from_peer' depends on axioms: [propext]
 'ArkChannel.stuckBackingReady_reachable' depends on axioms: [propext]
 'ArkChannel.backingReady_dead_end' depends on axioms: [propext, Quot.sound]
-'ArkChannel.progress_fails' depends on axioms: [propext]
+'ArkChannel.progress_fails' depends on axioms: [propext, Quot.sound]
 'ArkChannel.signed_step_prompt' depends on axioms: [propext, Quot.sound]

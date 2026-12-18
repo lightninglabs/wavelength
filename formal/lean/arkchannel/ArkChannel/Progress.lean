@@ -9,9 +9,13 @@ set_option linter.unusedSimpArgs false
 Progress model. The environment is every event some subsystem can deliver,
 constrained only by the fate of the two OOR sessions the channel depends on.
 Every other event (operator commands, chain observations, timers, failures,
-and mismatched payloads) is assumed deliverable at any time. This deliberately
-over-approximates the environment, so a snapshot that cannot move under it
-cannot move in production either.
+and mismatched payloads) is assumed deliverable at any time. Within a fixed
+pair of session fates this over-approximates the environment, so a snapshot
+that cannot move under it cannot move in production while those fates hold.
+A fate is not always permanent: when the funding OOR pays change back to the
+client and the operator did finalize, an incoming self-transfer hint replaces
+the failed outgoing session and the bridge then reports it as finalized.
+FINDINGS.md scopes the dead end accordingly.
 -/
 namespace ArkChannel
 
@@ -136,12 +140,14 @@ def movesPromptly (w : World) (s : Snap) : Bool :=
 
 /--
 Progress is the liveness property under test: every valid non-terminal
-snapshot, in every world consistent with it, has a deliverable event sequence
-that changes its phase.
+snapshot, in every world consistent with it, has a finite deliverable event
+sequence that changes its phase. `moves` is the bounded search the sweep uses;
+a `true` answer is a witness sequence, so the sweep never hides a dead end
+that `moves` reports as movable.
 -/
 def Progress : Prop :=
   ∀ s w, isValid s = true → consistent w s = true →
-    s.phase.isTerminal = false → moves w s = true
+    s.phase.isTerminal = false → ∃ es, (run w s es).phase ≠ s.phase
 
 /-- deadEnds lists every valid non-terminal snapshot and world that cannot move. -/
 def deadEnds : List (Snap × World) :=
@@ -299,10 +305,10 @@ event sequence moves it once the funding OOR fails after PONR.
 -/
 theorem progress_fails : ¬ Progress := by
   intro hprog
-  have hm := hprog stuckBackingReady postPONRWorld stuckBackingReady_valid
-    (by decide) (by decide)
-  have hno : moves postPONRWorld stuckBackingReady = false := by decide
-  simp [hno] at hm
+  obtain ⟨es, hne⟩ := hprog stuckBackingReady postPONRWorld
+    stuckBackingReady_valid (by decide) (by decide)
+  have hc : StuckClass stuckBackingReady := ⟨rfl, rfl, rfl⟩
+  exact hne ((backingReady_dead_end hc es).1.trans rfl)
 
 /-- closeFailedWorld is the world where the close OOR fails after commit. -/
 def closeFailedWorld : World :=

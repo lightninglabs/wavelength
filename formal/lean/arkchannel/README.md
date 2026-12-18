@@ -21,13 +21,17 @@ vectors and a differential oracle.
 - `ProcessEvent`, including the rule that suppresses the action when the
   phase did not move unless the event is SourceSpent, OORFinalized, or
   OORAborted, or it bound a source while cancelling;
-- the `Coordinator` persist decision and `Service.authorizeEvent` by origin
-  and party.
+- whether an accepted event changes the snapshot, which the bridge checks
+  with the `snapshotsEqual` helper the `Coordinator` uses to decide whether to
+  persist, and `Service.authorizeEvent` by origin and party.
 
 Signed payloads become small atoms that are always valid for the snapshot
 they apply to. Identifiers that Go compares by equality (session IDs,
 channel points, transaction IDs, receipts) become a match flag on the event.
-The Go bridge closes this abstraction with real signed fixtures.
+The Go bridge replays every event with real signed fixtures built for the
+snapshot's own source and request, so payload validation always runs but only
+its accepting branch is exercised; rejection of invalid payloads stays covered
+by the package's own tests.
 
 ## Theorems
 
@@ -86,5 +90,5 @@ the progress report, and runs the Go replay. To add the differential tests
 (about two minutes):
 
 ```shell
-ARKCHANNEL_LEAN_ORACLE=1 ./formal/lean/arkchannel/check.sh
+ARKCHANNEL_ORACLE_DIFF=1 ./formal/lean/arkchannel/check.sh
 ```
