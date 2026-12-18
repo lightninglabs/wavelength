@@ -55,6 +55,18 @@ UPDATE asset_deposits SET
     updated_at = $4
 WHERE request_id = $1 AND status = 'published';
 
+-- name: RefreshAssetDepositProofs :execrows
+-- RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+-- confirmation height with the asset backend's current ones, which change
+-- when a reorganization moves the deposit to another block. Only a confirmed
+-- deposit moves.
+UPDATE asset_deposits SET
+    proof_file = $2,
+    confirmed_height = $3,
+    leaves = $5,
+    updated_at = $4
+WHERE request_id = $1 AND status = 'confirmed';
+
 -- name: SetAssetDepositError :exec
 -- SetAssetDepositError records the latest failure of a deposit that has not
 -- confirmed.
