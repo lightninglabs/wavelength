@@ -209,6 +209,58 @@ func TestNativePaymentWaitsForReestablishment(t *testing.T) {
 	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
 }
 
+// TestNativePaymentProbeIgnoresDownLink proves a no-new-attempt probe learns
+// that no payment started without waiting for a link that is down, while a
+// payment whose bound can be met still waits for the link.
+func TestNativePaymentProbeIgnoresDownLink(t *testing.T) {
+	t.Parallel()
+
+	terms, source, clientKey, hubKey := statusPollChannel(t)
+	backing := statusPollBacking(t, terms, source, clientKey, hubKey)
+	db, err := clientdb.OpenChannelDB(t.TempDir())
+	require.NoError(t, err)
+	group, err := NewNativeNodeGroup(
+		db, (&staticIntentSource{}).FindByPendingChannelID,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, group.Stop()) })
+	cfg := groupTestNodeConfig(t, hubKey)
+	cfg.RemoteNodeKey = clientKey.PubKey()
+	node, err := group.NewNode(cfg)
+	require.NoError(t, err)
+	record := arkchannel.Record{
+		Snapshot: arkchannel.Snapshot{
+			Terms: terms, Source: &source, Backing: &backing,
+			Phase: arkchannel.PhaseActive,
+		},
+	}
+	hash := (&lntypes.Preimage{44}).Hash()
+	tower := node.Runtime().Payments().ControlTower()
+
+	// No height can admit an expiry bound of one. The link is down, yet
+	// the probe must answer at once rather than run out its context.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = node.PayInvoiceResultBefore(ctx, record, hash, 1_000, 1)
+	require.Less(t, time.Since(start), 5*time.Second)
+	var notStarted *PaymentNotStartedError
+	require.ErrorAs(t, err, &notStarted)
+	require.ErrorIs(t, err, ErrPrivatePaymentExpiryNotNested)
+	_, err = tower.FetchPayment(t.Context(), hash)
+	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+
+	// A bound the route can meet still waits for the link.
+	short, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	_, err = node.PayInvoiceResultBefore(
+		short, record, hash, 1_000, maximumBlockHeight,
+	)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = tower.FetchPayment(t.Context(), hash)
+	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+}
+
 // groupTestNodeConfig supplies native lnd dependencies without a server daemon.
 func groupTestNodeConfig(t *testing.T, key *btcec.PrivateKey) NativeNodeConfig {
 	t.Helper()
