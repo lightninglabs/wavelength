@@ -42,6 +42,17 @@ SELECT * FROM oor_package_checkpoints
 WHERE session_id = $1
 ORDER BY checkpoint_index ASC;
 
+-- name: InsertOORPackageAssetTransfer :exec
+INSERT INTO oor_package_assets (
+    session_id, taproot_asset_transfer, created_at, updated_at
+) VALUES (
+    $1, $2, $3, $4
+);
+
+-- name: GetOORPackageAssetTransfer :one
+SELECT taproot_asset_transfer FROM oor_package_assets
+WHERE session_id = $1;
+
 -- name: UpsertOORVTXOBinding :execrows
 INSERT INTO oor_vtxo_bindings (
     outpoint_hash, outpoint_index, session_id, output_index, link_kind,

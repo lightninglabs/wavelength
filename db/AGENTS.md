@@ -178,7 +178,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/db.<Symb
   have several rows. `UpdateReceive` writes the proofs in the transaction
   that moves the receive, so the wallet holds a receive's assets exactly
   when the receive reads confirmed.
-- `LatestMigrationVersion = 42` — current schema version.
+- `LatestMigrationVersion = 43` — current schema version.
 - `PendingIntentPersistenceStore` — implements `wallet.PendingIntentStore`,
   the persistence half of the generic restart-safe intent outbox (header
   `pending_intents` + per-kind detail tables + `pending_intent_anchors`).
@@ -528,6 +528,10 @@ when adding one.
   recovery indexes. It stores signed Ark backing, each peer's recovery
   readiness, observed source spends, preparation start time, and cooperative
   settlement. Lightning commitments, HTLCs and payment attempts stay in lnd.
+- `000043_oor_package_assets` — creates `oor_package_assets` (keyed by
+  `session_id`, cascading delete from `oor_packages`) to store an immutable,
+  optional versioned Taproot Asset transfer container alongside an outgoing
+  finalized OOR package. Loaded lazily via `GetPackageAssetTransfer`.
 
 - `000021_round_admission_deadlines` — records accepted attempt expiry and
   closure separately from signature checkpoints. Deadline constraints only
