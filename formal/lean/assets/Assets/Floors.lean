@@ -41,13 +41,14 @@ def effectiveAssetCarrierFloor (t : Terms) : Int :=
 
 /--
 boardingAmounts is `boardingAmounts`: the asset VTXO's satoshis and the
-optional Bitcoin change VTXO, or `none` when the deposit cannot pay the floor
-and the fee.
+optional Bitcoin change VTXO, or `none` when the operator advertises no
+positive carrier floor or the deposit cannot pay the floor and the fee.
 -/
 def boardingAmounts (t : Terms) (value roundFee : Int) : Option (Int × Int) :=
   let floor := effectiveAssetCarrierFloor t
   let fee := max roundFee t.minOperatorFee
-  if value < floor + fee then none
+  if floor ≤ 0 then none
+  else if value < floor + fee then none
   else if value - fee ≥ floor + minVTXOAmountFloor t then
     some (floor, value - fee - floor)
   else some (value - fee, 0)
@@ -101,22 +102,25 @@ theorem boarding_split {t : Terms} {value roundFee a c : Int}
   · simp at h
   · split at h
     · simp at h
-      obtain ⟨rfl, rfl⟩ := h
-      omega
-    · simp at h
-      obtain ⟨rfl, rfl⟩ := h
-      omega
+    · split at h
+      · simp at h
+        obtain ⟨rfl, rfl⟩ := h
+        omega
+      · simp at h
+        obtain ⟨rfl, rfl⟩ := h
+        omega
 
 /--
-boarding_complete: a deposit that covers the floor and the fee always
-boards.
+boarding_complete: with a positive carrier floor, a deposit that covers the
+floor and the fee always boards.
 -/
 theorem boarding_complete {t : Terms} {value roundFee : Int}
+    (hf : 0 < effectiveAssetCarrierFloor t)
     (h : effectiveAssetCarrierFloor t + max roundFee t.minOperatorFee ≤ value) :
     (boardingAmounts t value roundFee).isSome := by
   unfold boardingAmounts
   simp only
-  rw [if_neg (by omega)]
+  rw [if_neg (by omega), if_neg (by omega)]
   split <;> rfl
 
 /--
@@ -132,23 +136,31 @@ def DustCarrier : Prop :=
 def zeroTerms : Terms := ⟨0, 0, 0, 0⟩
 
 /--
-zeroFloor_boards_dust: with zero terms a 1,010-satoshi deposit and a
-1,000-satoshi fee board a zero-satoshi asset VTXO and 10 satoshis of change.
+zeroFloor_refused: with zero terms a 1,010-satoshi deposit and a 1,000-satoshi
+fee no longer board; before the fix they boarded a zero-satoshi asset VTXO
+and 10 satoshis of change.
 -/
-theorem zeroFloor_boards_dust :
-    boardingAmounts zeroTerms 1010 1000 = some (0, 10) := by decide
+theorem zeroFloor_refused : boardingAmounts zeroTerms 1010 1000 = none := by
+  decide
 
-/-- dustCarrier_fails: `DustCarrier` is false. -/
-theorem dustCarrier_fails : ¬ DustCarrier := by
-  intro h
-  have := h zeroTerms 1010 1000 0 10 (by decide) (by decide) (by decide)
-    (by decide) (by decide) zeroFloor_boards_dust
-  simp [taprootDust] at this
+/--
+dustCarrier_holds: `DustCarrier` holds. A positive effective floor is at
+least the dust threshold, and a zero floor fails closed.
+-/
+theorem dustCarrier_holds : DustCarrier := by
+  intro t value roundFee a c _ _ _ _ _ h
+  have := (boarding_split h).2.1
+  have hf : effectiveAssetCarrierFloor t ≠ 0 := by
+    intro h0
+    simp [boardingAmounts, h0] at h
+  rcases effectiveFloor_zero_or_dust t with h0 | h0
+  · exact absurd h0 hf
+  · omega
 
 /--
 boardingIntended is the split the intended property admits: it fails closed
-on a zero effective floor, as the asset out-of-round path already does with
-its `outputFloor <= 0` check, and otherwise equals `boardingAmounts`.
+on a zero effective floor, as the asset out-of-round path does with its
+`outputFloor <= 0` check, and otherwise equals `boardingAmounts`.
 -/
 def boardingIntended (t : Terms) (value roundFee : Int) : Option (Int × Int) :=
   if effectiveAssetCarrierFloor t = 0 then none
@@ -165,12 +177,15 @@ theorem boardingIntended_dust {t : Terms} {value roundFee a c : Int}
     rcases effectiveFloor_zero_or_dust t with h0 | h0 <;> omega
 
 /--
-boardingIntended_eq: wherever the effective floor is positive the intended
-split is the production split, so only zero-floor vectors can diverge.
+boardingIntended_eq: the intended split is the production split, so the
+`boarding` vectors, which carry the intended split, pin production.
 -/
-theorem boardingIntended_eq {t : Terms} {value roundFee : Int}
-    (h : effectiveAssetCarrierFloor t ≠ 0) :
+theorem boardingIntended_eq (t : Terms) (value roundFee : Int) :
     boardingIntended t value roundFee = boardingAmounts t value roundFee := by
-  simp [boardingIntended, h]
+  unfold boardingIntended
+  split
+  · rename_i h0
+    simp [boardingAmounts, h0]
+  · rfl
 
 end Assets
