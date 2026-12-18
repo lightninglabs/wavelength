@@ -74,7 +74,7 @@ def fsmVectors : List String :=
       named "fsm_pending_forfeit" s!"{s.name}-{kindName a}-{allow}"
         [("status", jstr s.name), ("asset", jbool a), ("allow", jbool allow),
          ("outcome", jstr (onPendingForfeit s a allow).name)]) ++
-  ([Status.live, .expired].flatMap fun s => [false, true].flatMap fun a =>
+  (allStatuses.flatMap fun s => [false, true].flatMap fun a =>
     [false, true].map fun allow =>
       named "fsm_spend_reserve" s!"{s.name}-{kindName a}-{allow}"
         [("status", jstr s.name), ("asset", jbool a), ("allow", jbool allow),
