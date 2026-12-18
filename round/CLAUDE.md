@@ -293,6 +293,15 @@ state transitions and validation rules live under [Invariants](#invariants).
   never taken from the operator, so no output can hide a script path beside
   the sweep leaf. A tree with valid outpoint links, values, root, and leaf
   still fails if any output cannot be spent by its declared spender.
+- **A Bitcoin VTXO request refuses an asset tree.** An asset tweak hashes
+  an operator-sent asset root, and only the asset VTXO proof binds that root
+  to a real Taproot Asset commitment. A Bitcoin request runs no asset proof,
+  so `validateRequestedVTXO` refuses any tree with an `AssetContext` for it.
+  Otherwise an operator could hide an OP_TRUE leaf inside an asset root on a
+  Bitcoin client's path, and the client would sign the tree. The check runs
+  in `CommitmentTxReceivedState`, before any nonce or signature; a mixed round
+  still matches each request to a tree of its own kind.
+  `setClientVTXOAssetState` repeats it at confirmation as a second guard.
 - **Accepted attempts have a durable deadline.** Admission persists an absolute
   expiry in `round_admission_deadlines` before cancelling registration's timer.
   `AdmissionTimeout` defaults to 30 minutes. Quote expiry only bounds the

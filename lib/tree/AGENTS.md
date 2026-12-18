@@ -76,7 +76,9 @@ descriptors through branch nodes to the batch output.
   forces `TapBranch(C, S) = TapBranch(sweep, A)`, so `{C, S} = {sweep, A}`,
   and since `C` is not the sweep leaf, `A = C`. Neither check suffices alone:
   without the script check an operator can hide a leaf beside `C` as `S`.
-  `TestAssetRootBoundByAnchorProof` (`tapassets`) pins both halves.
+  `TestAssetRootBoundByAnchorProof` (`tapassets`) pins both halves. Only a
+  client with an asset request runs that proof, so the round refuses an asset
+  tree for a Bitcoin request.
 - **Cache-aliasing invariant**: a `*Tree` is effectively immutable once published from
   a builder or resolver. Multiple downstream consumers may share the same `*Tree`
   pointer through caches and ancestry-fragment slices. Silently mutating a shared
