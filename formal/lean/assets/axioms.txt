@@ -33,6 +33,6 @@
 'Assets.order_sorted' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Assets.topk' depends on axioms: [propext, Quot.sound]
 'Assets.select_complete' depends on axioms: [propext, Classical.choice, Quot.sound]
-'Assets.deepFirst_fails' depends on axioms: [propext, Quot.sound]
-'Assets.selection_incomplete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Assets.selection_complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Assets.deepFirst_built' depends on axioms: [propext, Quot.sound]
 'Assets.capacity_room' depends on axioms: [propext, Classical.choice, Quot.sound]

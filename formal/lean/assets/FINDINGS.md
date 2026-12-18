@@ -108,6 +108,12 @@ the FSM agrees with the model on all 36 `PendingForfeitEvent` and 36
 
 ## 3. Asset selection ignores proof path depth
 
+Status: fixed. `SelectAssetVTXOCandidates` takes an `AssetTransferRoom`
+check and skips the candidates it refuses. The daemon passes one that decodes
+the VTXO's pieces and applies `ValidateOORPathCapacity`, the builder's own
+check, in both the VTXO manager and the dry-run preview. The text below
+describes the code before the fix.
+
 Class: policy gap (liveness). It needs a piece whose proof path is within two
 steps of tap-sdk's depth bound, so it is rare, but selection is deterministic,
 so a transfer that hits it fails on every retry.
@@ -119,7 +125,7 @@ gets built.
 Production: `SelectAssetVTXOCandidates` (`vtxo/asset_selection.go:21`) sorts by
 units, then outpoint (`vtxo/asset_selection.go:47`), and takes the largest
 pieces first. `BuildOORTransfer` then refuses any selected piece whose path
-cannot take two more steps (`validateOORPathCapacity`,
+cannot take two more steps (`ValidateOORPathCapacity`,
 `tapassets/oor_transfer.go:1219`, called at `tapassets/oor_transfer.go:312`).
 
 Counterexample: pieces of 10 units at depth 63 and of 5 and 5 units at depth
@@ -127,17 +133,17 @@ Counterexample: pieces of 10 units at depth 63 and of 5 and 5 units at depth
 transfer refuses it, while the two shallow pieces cover the target. A tie of
 three 5-unit pieces where the first by outpoint is deep fails the same way.
 
-Theorems: `selection_incomplete` (refutes `SelectionComplete`) and
-`deepFirst_fails`. On units alone selection is complete (`select_complete`),
+Theorems: `selection_complete` proves `SelectionComplete` for the fixed
+selection (before the fix `selection_incomplete` refuted it), and
+`deepFirst_built` shows the counterexample now builds. On units alone selection is complete (`select_complete`),
 and a path without co-input paths that the capacity check admits stays within
 tap-sdk's depth and size bounds after two more steps (`capacity_room`);
 merges are not modelled (`Assets/Vtxo.lean`).
 
-Vectors: none. A `Descriptor` carries no proof path depth and the refusal
-happens later in the transfer builder, so a Go replay could only compose
-selection with a copy of that refusal, and no fix to selection could clear
-it. The 350 plain selection vectors and the 10 path capacity vectors agree
-with production.
+Vectors: the 90 `select_room` vectors replay selection with the daemon's
+room check composed with the builder's refusal, both through
+`ValidateOORPathCapacity`; without the fix 70 of them diverge. The 350 plain
+selection vectors and the 10 path capacity vectors agree with production.
 
 ## 4. Boarding does not fail closed on a zero carrier floor
 
