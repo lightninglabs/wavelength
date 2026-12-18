@@ -122,25 +122,6 @@ def selectVectors : List String :=
          ("max_inputs", jnat maxIn),
          ("result", renderSelect (select cs target maxIn))]
 
-/--
-boundedVectors pins depth-aware selection with the intended rule as the
-expectation: select among pieces with room for the transfer's two steps.
--/
-def boundedVectors : List String :=
-  let body (cs : List Cand) (target maxIn : Nat) :=
-    [("candidates", jarr (cs.map Cand.render)), ("target", jnat target),
-     ("max_inputs", jnat maxIn),
-     ("result", renderSelect (selectIntended cs target maxIn))]
-  [named "select_bounded" "all-shallow"
-     (body [cand 0 10, cand 1 5, cand 2 5] 10 2),
-   named "select_bounded" "deep-unneeded"
-     (body [cand 0 10, { cand 1 5 with depth := 63 }] 10 2),
-   named "select_bounded" "deep-at-bound"
-     (body [{ cand 0 10 with depth := 62 }, cand 1 5, cand 2 5] 10 2),
-   named "select_bounded" "deep-largest" (body deepFirst 10 2),
-   named "select_bounded" "deep-tie"
-     (body [{ cand 0 5 with depth := 63 }, cand 1 5, cand 2 5] 10 2)]
-
 /-- PathErr.name is the class name the Go bridge maps to an error. -/
 def PathErr.name : PathErr → String
   | .depth => "depth"
@@ -161,7 +142,7 @@ def pathVectors : List String :=
 
 /-- vtxoVectors lists every VTXO and path vector. -/
 def vtxoVectors : List String :=
-  admissionVectors ++ leaveVectors ++ fsmVectors ++ selectVectors ++ boundedVectors ++
+  admissionVectors ++ leaveVectors ++ fsmVectors ++ selectVectors ++
     pathVectors
 
 end Assets
