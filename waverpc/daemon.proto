@@ -1289,6 +1289,30 @@ message CustomOORInput {
 
     // Independent co-owner signatures on the final Ark payout.
     repeated TaprootScriptSignature payout_signatures = 8;
+
+    // taproot_asset_root is the optional 32-byte non-zero Taproot Asset
+    // commitment sibling root composed beside vtxo_policy_template. Must be
+    // set together with taproot_asset_ref and taproot_asset_amount, or all
+    // three must be omitted (falling back to the local VTXO descriptor for
+    // SendAssetOOR). Rejected by plain Bitcoin OOR RPCs.
+    bytes taproot_asset_root = 9;
+
+    // taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+    // or group key) carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_amount.
+    string taproot_asset_ref = 10;
+
+    // taproot_asset_amount is the optional positive number of Taproot Asset
+    // units carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_ref.
+    uint64 taproot_asset_amount = 11;
+
+    // taproot_asset_sealed_package is the optional sealed Ark asset package
+    // carrying the input VTXO's asset transition proof (not a raw transfer
+    // container). Required for SendAssetOOR custom inputs when the local VTXO
+    // store does not already hold the sealed package. Rejected by plain Bitcoin
+    // OOR RPCs.
+    bytes taproot_asset_sealed_package = 12;
 }
 
 // TaprootScriptSignature carries one externally produced tapscript signature
@@ -1370,6 +1394,13 @@ message SendAssetOORRequest {
     // the daemon may admit a new transfer for this request. Zero leaves
     // admission unbounded.
     int64 admission_deadline_unix_nanos = 7;
+
+    // custom_inputs overrides wallet asset VTXO selection. When set, the daemon
+    // spends these explicitly described asset VTXOs instead of selecting and
+    // reserving from the wallet. This enables non-standard asset spend paths
+    // such as composed vHTLC claims and timeout refunds. Outpoint-only managed
+    // selection is not supported.
+    repeated CustomOORInput custom_inputs = 8;
 }
 
 message SendAssetOORResponse {
