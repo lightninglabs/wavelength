@@ -30,6 +30,16 @@ const (
 	unsignedCloseAbortTimeout = 10 * time.Second
 )
 
+// ErrCooperativeCloseRejected marks a hub refusal to sign that a retry of the
+// same proposal cannot change. The peer RPC reports it as FailedPrecondition
+// so the client aborts the close instead of keeping both links quiesced.
+var ErrCooperativeCloseRejected = errors.New("hub rejected cooperative close")
+
+// rejectCooperativeClose marks err as a definitive hub refusal.
+func rejectCooperativeClose(err error) error {
+	return fmt.Errorf("%w: %w", ErrCooperativeCloseRejected, err)
+}
+
 // CooperativeCloseStateSink is the durable barrier surface needed to store an
 // irreversible artifact at both endpoints before either executes the action it
 // implies.
@@ -449,6 +459,17 @@ func (p *ClientCooperativeCloseProcess) NegotiateCooperativeClose(
 		completed, err := p.peer.CompleteCooperativeClose(
 			ctx, id, terms, source, request, proposal,
 		)
+		if fundingRPCErrorIsDefinitive(err) {
+
+			// The hub refused this proposal, so a replay would
+			// only repeat the refusal. The hub refuses the abort
+			// if it ever stored a signature, so a signed close
+			// stays signed.
+			return p.abort(
+				ctx, id, backing, fmt.Errorf("hub complete "+
+					"cooperative close: %w", err),
+			)
+		}
 		if err != nil {
 
 			// The hub may have stored the signed transaction before
@@ -784,9 +805,15 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 		return arkchannel.CooperativeClose{}, fmt.Errorf("hub close " +
 			"backing missing")
 	}
-	if err := p.validateDelivery(
-		ctx, id, request.HubDeliveryScript,
-	); err != nil {
+	// Once the hub stored a signature, a delivery failure cannot be
+	// definitive: the client must keep the signed close, not abort it.
+	err = p.validateDelivery(ctx, id, request.HubDeliveryScript)
+	if err != nil && record.Snapshot.CooperativeClose == nil {
+		return arkchannel.CooperativeClose{}, rejectCooperativeClose(
+			err,
+		)
+	}
+	if err != nil {
 		return arkchannel.CooperativeClose{}, err
 	}
 	if record.Snapshot.CooperativeClose == nil {
@@ -795,15 +822,20 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 			return arkchannel.CooperativeClose{}, err
 		}
 		if !bytes.Equal(registered, request.HubDeliveryScript) {
-			return arkchannel.CooperativeClose{}, fmt.Errorf(
-				"hub refresh policy changed since quote")
+			return arkchannel.CooperativeClose{},
+				rejectCooperativeClose(
+					fmt.Errorf("hub refresh policy " +
+						"changed since quote"),
+				)
 		}
 	}
 	terms := record.Snapshot.Terms
 	source := *record.Snapshot.Source
 	backing := *record.Snapshot.Backing
 	if err := proposal.Validate(terms, source, request); err != nil {
-		return arkchannel.CooperativeClose{}, err
+		return arkchannel.CooperativeClose{}, rejectCooperativeClose(
+			err,
+		)
 	}
 	// Persist immutable destinations before quiescing or releasing
 	// signatures.
@@ -818,7 +850,9 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 	if err := validateLocalCooperativeClose(
 		record, terms, source, backing, request,
 	); err != nil {
-		return arkchannel.CooperativeClose{}, err
+		return arkchannel.CooperativeClose{}, rejectCooperativeClose(
+			err,
+		)
 	}
 	if record.Snapshot.CooperativeClose != nil {
 		settlement := record.Snapshot.CooperativeClose.Clone()
@@ -837,8 +871,13 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 		return settlement, nil
 	}
 	if err := p.checkOutputs(proposal); err != nil {
-		return arkchannel.CooperativeClose{}, err
+		return arkchannel.CooperativeClose{}, rejectCooperativeClose(
+			err,
+		)
 	}
+
+	// A quiesce failure, such as an HTLC that has not drained yet, can
+	// clear on a retry, so it stays an ordinary error.
 	state, err := p.quiesce(ctx, id, terms, source, backing, request)
 	if err != nil {
 		return arkchannel.CooperativeClose{}, err
@@ -846,7 +885,9 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 	if err := validateCooperativeCloseState(
 		arkchannel.PartyHub, state, proposal,
 	); err != nil {
-		return arkchannel.CooperativeClose{}, err
+		return arkchannel.CooperativeClose{}, rejectCooperativeClose(
+			err,
+		)
 	}
 	template, err := arkchannel.NewCooperativeCloseTemplate(
 		terms, source, request, proposal.ClientBalance,
