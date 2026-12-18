@@ -162,6 +162,7 @@ type Querier interface {
 	// Incoming snapshots cannot contribute outgoing input or retry diagnostics.
 	GetOOROutgoingStatusSnapshot(ctx context.Context, sessionID []byte) (OorSessionRegistry, error)
 	GetOORPackage(ctx context.Context, sessionID []byte) (OorPackage, error)
+	GetOORPackageAssetTransfer(ctx context.Context, sessionID []byte) ([]byte, error)
 	GetOORPackageByOutpoint(ctx context.Context, arg GetOORPackageByOutpointParams) (GetOORPackageByOutpointRow, error)
 	GetOORPackageByOutpointAndKind(ctx context.Context, arg GetOORPackageByOutpointAndKindParams) (GetOORPackageByOutpointAndKindRow, error)
 	GetOORRecipientCursor(ctx context.Context, recipientPkScript []byte) (OorRecipientCursor, error)
@@ -257,6 +258,7 @@ type Querier interface {
 	InsertIdempotentOwnedReceiveScript(ctx context.Context, arg InsertIdempotentOwnedReceiveScriptParams) (int64, error)
 	InsertMacaroonRootKey(ctx context.Context, arg InsertMacaroonRootKeyParams) error
 	InsertOORDispatchAttempt(ctx context.Context, arg InsertOORDispatchAttemptParams) error
+	InsertOORPackageAssetTransfer(ctx context.Context, arg InsertOORPackageAssetTransferParams) error
 	InsertOORPackageCheckpoint(ctx context.Context, arg InsertOORPackageCheckpointParams) error
 	// Round queries.
 	InsertRound(ctx context.Context, arg InsertRoundParams) error

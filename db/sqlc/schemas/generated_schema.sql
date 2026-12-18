@@ -1096,6 +1096,16 @@ CREATE TABLE oor_dispatch_attempts (
     created_at BIGINT NOT NULL
 );
 
+CREATE TABLE oor_package_assets (
+    session_id BLOB PRIMARY KEY NOT NULL CHECK (length(session_id) = 32),
+    taproot_asset_transfer BLOB NOT NULL
+        CHECK (length(taproot_asset_transfer) > 0),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES oor_packages(session_id)
+        ON DELETE CASCADE
+);
+
 CREATE TABLE oor_package_checkpoints (
     -- session_id references the owning OOR package row.
     session_id BLOB NOT NULL,
