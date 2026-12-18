@@ -231,6 +231,14 @@ jobs:
         env:
           GOWORK: off
 
+      - name: Check Ark channel model and bridge conformance
+        run: ./formal/lean/arkchannel/check.sh
+        env:
+          GOWORK: off
+          # The checked-in vectors cover only reachable snapshots. The
+          # progress sweep covers every valid one, so compare them all.
+          ARKCHANNEL_ORACLE_DIFF: "1"
+
   ########################
   # TLA+ formal model check
   ########################
