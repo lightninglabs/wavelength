@@ -81,6 +81,12 @@ UPDATE asset_engine_transfers SET
     payload = $5
 WHERE anchor_txid = $1;
 
+-- name: DeleteAssetEngineTransferInState :execrows
+-- DeleteAssetEngineTransferInState removes a recorded transfer that is still
+-- in the given state. A transfer in any other state is left alone.
+DELETE FROM asset_engine_transfers
+WHERE anchor_txid = $1 AND state = $2;
+
 -- name: GetAssetEngineTransfer :one
 SELECT * FROM asset_engine_transfers WHERE anchor_txid = $1;
 
