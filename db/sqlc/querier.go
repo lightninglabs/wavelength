@@ -68,6 +68,9 @@ type Querier interface {
 	// stays.
 	DeleteAssetDepositClaim(ctx context.Context, requestID string) (int64, error)
 	DeleteAssetEngineProof(ctx context.Context, arg DeleteAssetEngineProofParams) error
+	// DeleteAssetEngineTransferInState removes a recorded transfer that is still
+	// in the given state. A transfer in any other state is left alone.
+	DeleteAssetEngineTransferInState(ctx context.Context, arg DeleteAssetEngineTransferInStateParams) (int64, error)
 	DeleteClientTreeTxids(ctx context.Context, arg DeleteClientTreeTxidsParams) error
 	DeleteManualExitOptions(ctx context.Context, arg DeleteManualExitOptionsParams) error
 	DeleteOORPackageCheckpoints(ctx context.Context, sessionID []byte) error
