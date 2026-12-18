@@ -10,6 +10,9 @@ state-space exploration under `p-models/`.
 - `lean/forfeitsigning/` proves that the receive-side forfeit signing gate can
   admit a request only after authority is published and every funded identity
   field matches.
+- `lean/arkchannel/` models the Ark channel state machine, proves its safety
+  properties, records its progress counterexamples, and replays its vectors
+  against `arkchannel`.
 
 ## Invariants
 
@@ -22,3 +25,5 @@ state-space exploration under `p-models/`.
 
 - [`lean/forfeitsigning/README.md`](lean/forfeitsigning/README.md) — proof
   statement, abstraction boundary, and verification commands.
+- [`lean/arkchannel/README.md`](lean/arkchannel/README.md) — Ark channel
+  model scope, theorems, vector bridge, and verification commands.
