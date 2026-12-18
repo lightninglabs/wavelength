@@ -1259,27 +1259,28 @@ func (n *NativeNode) sendInvoiceAttempt(ctx context.Context,
 	if amount <= 0 {
 		return nil, fmt.Errorf("payment amount must be positive")
 	}
+
+	// A route whose expiry bound no height can satisfy is rejected before
+	// waiting on the link. Callers such as a no-new-attempt probe rely on
+	// this to learn that nothing was started even while the peer is
+	// offline.
+	if _, err := n.paymentLockTime(record, maxExpiryHeight); err != nil {
+		return nil, err
+	}
 	if err := n.WaitChannelActive(ctx, record); err != nil {
 		return nil, err
 	}
-	_, height, err := n.cfg.Chain.GetBestBlock()
-	if err != nil {
-		return nil, fmt.Errorf("read payment height: %w", err)
-	}
-	if height < 0 {
-		return nil, fmt.Errorf("invalid payment height %d", height)
-	}
 
+	// The wait can span many blocks, so the dispatched lock time is
+	// derived from the height after it.
+	lockTime, err := n.paymentLockTime(record, maxExpiryHeight)
+	if err != nil {
+		return nil, err
+	}
 	terms := record.Snapshot.Terms
 	remoteNode := terms.HubNodeKey
 	if n.cfg.Party == arkchannel.PartyHub {
 		remoteNode = terms.ClientNodeKey
-	}
-	lockTime, err := arkChannelPaymentLockTime(
-		uint32(height), terms.VTXO, maxExpiryHeight, n.cfg.Party,
-	)
-	if err != nil {
-		return nil, err
 	}
 	msat := lnwire.NewMSatFromSatoshis(amount)
 	paymentRoute := &route.Route{
@@ -1297,6 +1298,26 @@ func (n *NativeNode) sendInvoiceAttempt(ctx context.Context,
 
 	return n.runtime.Payments().SendToOperator(
 		ctx, hash, paymentRoute, nil,
+	)
+}
+
+// paymentLockTime returns the lock time of a private payment dispatched at the
+// current best height, or ErrPrivatePaymentExpiryNotNested when it exceeds
+// maxExpiryHeight.
+func (n *NativeNode) paymentLockTime(record arkchannel.Record,
+	maxExpiryHeight uint32) (uint32, error) {
+
+	_, height, err := n.cfg.Chain.GetBestBlock()
+	if err != nil {
+		return 0, fmt.Errorf("read payment height: %w", err)
+	}
+	if height < 0 {
+		return 0, fmt.Errorf("invalid payment height %d", height)
+	}
+
+	return arkChannelPaymentLockTime(
+		uint32(height), record.Snapshot.Terms.VTXO, maxExpiryHeight,
+		n.cfg.Party,
 	)
 }
 
