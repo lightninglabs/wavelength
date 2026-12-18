@@ -367,6 +367,13 @@ func TestBoardingAmounts(t *testing.T) {
 	// Below carrier floor after fee: refused!
 	_, _, ok = boardingAmounts(terms, 1_000, 671)
 	require.False(t, ok)
+
+	// Terms with no dust limit, VTXO minimum, or asset floor give a zero
+	// effective carrier floor. Boarding must refuse rather than board a
+	// 0-sat asset VTXO and 10 sat of change, as the out-of-round path
+	// refuses that floor.
+	_, _, ok = boardingAmounts(&types.OperatorTerms{}, 1_010, 1_000)
+	require.False(t, ok)
 }
 
 // confirmSeededDeposit marks a seeded published deposit as confirmed at height
