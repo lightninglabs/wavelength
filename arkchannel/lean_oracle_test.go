@@ -39,7 +39,14 @@ type leanOracle struct {
 func startLeanOracle(t *testing.T) *leanOracle {
 	t.Helper()
 
+	// An explicitly configured oracle must exist, so a mistyped path
+	// cannot turn the differential tests into silent skips.
 	path := os.Getenv(leanOracleEnv)
+	if path != "" {
+		_, err := os.Stat(path)
+		require.NoError(t, err, "%s does not name the oracle",
+			leanOracleEnv)
+	}
 	if path == "" {
 		path = leanOracleDefault
 	}
