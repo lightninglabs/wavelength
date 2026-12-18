@@ -216,7 +216,7 @@ func leanCandidates(cs []leanCandidate) []*Descriptor {
 func leanSelect(v leanSelectVector) (*leanSelection, error) {
 	selected, total, err := SelectAssetVTXOCandidates(
 		leanCandidates(v.Candidates), leanAssetRef, v.Target,
-		v.MaxInputs,
+		v.MaxInputs, nil,
 	)
 	if err != nil {
 		return nil, err

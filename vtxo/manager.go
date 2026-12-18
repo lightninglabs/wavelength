@@ -174,6 +174,11 @@ type ManagerConfig struct {
 	// descriptor's stored bytes (the pre-fix behavior).
 	FetchOperatorKey func(context.Context) (*btcec.PublicKey, error)
 
+	// AssetTransferRoom refuses asset VTXOs the out-of-round transfer
+	// builder cannot spend, so asset selection skips them. Nil admits
+	// every asset VTXO.
+	AssetTransferRoom AssetTransferRoom
+
 	// ForfeitParticipantSigner is propagated to each spawned VTXOActor
 	// so custom VTXO policies can collect non-local participant
 	// signatures after the round assigns connector outputs.
