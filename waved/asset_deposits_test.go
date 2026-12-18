@@ -832,6 +832,79 @@ func TestAssetDepositClaimPastSignedRound(t *testing.T) {
 	require.Equal(t, 1, claimer.calls)
 }
 
+// TestAssetDepositClaimSupersededByRound checks that a claim made past a
+// signed round is retired once the round confirms and spends the deposit:
+// the claim row goes, txconfirm stops tracking the claim, and a restart does
+// not hand it to txconfirm again.
+func TestAssetDepositClaimSupersededByRound(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	var broadcasts int
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		broadcasts++
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return nil
+	}
+	var untracked []chainhash.Hash
+	f.service.untrackClaim = func(_ context.Context,
+		txid chainhash.Hash) error {
+
+		untracked = append(untracked, txid)
+
+		return nil
+	}
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	held := &heldDepositStore{
+		assetDepositStore: f.store,
+		roundID:           "round-1",
+		roundStatus:       db.RoundStatusInputSigSent,
+	}
+	f.service.store = held
+
+	// The claim goes ahead past the signed round.
+	f.backend.height = 210 + 143
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+	require.Equal(t, 1, broadcasts)
+
+	// While the round is unconfirmed the claim stays pending.
+	f.service.confirmClaims(ctx)
+	claim, err := f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+
+	// The round's commitment confirms and spends the deposit. The claim
+	// can never confirm, so it is retired.
+	held.roundStatus = "confirmed"
+	f.service.confirmClaims(ctx)
+	claim, err = f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Nil(t, claim)
+	require.Empty(t, f.service.trackedClaims)
+	require.Equal(t, []chainhash.Hash{claimTx.TxHash()}, untracked)
+
+	// A restart does not hand the claim to txconfirm again.
+	f.service.trackedClaims = make(map[chainhash.Hash]struct{})
+	f.service.confirmClaims(ctx)
+	require.Equal(t, 1, broadcasts)
+}
+
 // TestAssetDepositClaimCurrentProof checks that a claim proves the asset
 // from the block that confirms the deposit now, not from the one its row
 // recorded, and that it waits for a deposit that left the chain.

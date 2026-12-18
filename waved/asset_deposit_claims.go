@@ -49,6 +49,8 @@ type assetDepositClaimStore interface {
 		db.AssetDepositClaimStatus) ([]*db.AssetDepositClaim, error)
 
 	MarkAssetDepositClaimed(context.Context, string) error
+
+	DeleteAssetDepositClaim(context.Context, string) error
 }
 
 // assetClaimer claims a composed output to an external Taproot Assets V2
@@ -73,6 +75,9 @@ type claimNotifications = actor.TellOnlyRef[txconfirm.Notification]
 
 // claimBroadcaster confirms a zero-fee claim with a CPFP child.
 type claimBroadcaster func(context.Context, *wire.MsgTx, uint32) error
+
+// claimUntracker stops txconfirm tracking a claim transaction.
+type claimUntracker func(context.Context, chainhash.Hash) error
 
 // blockHashReader returns the hash of the best chain's block at a height.
 type blockHashReader func(context.Context, uint32) (chainhash.Hash, error)
@@ -547,6 +552,21 @@ func (d *assetDepositService) confirmClaims(ctx context.Context) {
 			continue
 		}
 
+		superseded, err := d.claimSuperseded(ctx, claim)
+		if err != nil {
+			d.log.DebugS(ctx, "Unable to read asset deposit round",
+				slog.String("request_id", claim.RequestID),
+				btclog.Fmt("error", "%v", err),
+			)
+
+			continue
+		}
+		if superseded {
+			d.retireClaim(ctx, claim)
+
+			continue
+		}
+
 		d.claimsMu.Lock()
 		_, tracked := d.trackedClaims[claim.ClaimTxid]
 		d.claimsMu.Unlock()
@@ -562,6 +582,64 @@ func (d *assetDepositService) confirmClaims(ctx context.Context) {
 			)
 		}
 	}
+}
+
+// claimSuperseded reports whether a round that held the deposit when the
+// claim was made has since confirmed. Claim lets a matured deposit go ahead
+// past a round the client signed, so the round's commitment and the claim
+// spend the same outpoint; once the commitment confirms, the claim can never
+// confirm.
+func (d *assetDepositService) claimSuperseded(ctx context.Context,
+	claim *db.AssetDepositClaim) (bool, error) {
+
+	roundID, roundStatus, err := d.store.AssetDepositRoundStatus(
+		ctx, claim.RequestID,
+	)
+	if err != nil {
+		return false, err
+	}
+
+	return roundID != "" && roundStatus != db.RoundStatusInputSigSent, nil
+}
+
+// retireClaim stops tracking a claim whose deposit a round spent and removes
+// its row, so neither txconfirm nor a restart retries a transaction that can
+// never confirm. Tracking stops first: a failure leaves the row for the next
+// poll to retire.
+func (d *assetDepositService) retireClaim(ctx context.Context,
+	claim *db.AssetDepositClaim) {
+
+	d.claimsMu.Lock()
+	_, tracked := d.trackedClaims[claim.ClaimTxid]
+	d.claimsMu.Unlock()
+	if tracked && d.untrackClaim != nil {
+		err := d.untrackClaim(ctx, claim.ClaimTxid)
+		if err != nil {
+			d.log.DebugS(ctx, "Unable to stop tracking asset "+
+				"deposit claim",
+				slog.String("request_id", claim.RequestID),
+				btclog.Fmt("error", "%v", err),
+			)
+
+			return
+		}
+	}
+
+	err := d.claims.DeleteAssetDepositClaim(ctx, claim.RequestID)
+	if err != nil {
+		d.recordError(ctx, claim.RequestID, err)
+
+		return
+	}
+
+	d.claimsMu.Lock()
+	delete(d.trackedClaims, claim.ClaimTxid)
+	d.claimsMu.Unlock()
+
+	d.log.InfoS(ctx, "Asset deposit claim superseded by its round",
+		slog.String("request_id", claim.RequestID),
+		slog.String("claim_txid", claim.ClaimTxid.String()),
+	)
 }
 
 // retrackClaim rebuilds a recorded claim from its journal and hands it to
@@ -753,6 +831,26 @@ func (s *Server) broadcastAssetClaim(ctx context.Context, tx *wire.MsgTx,
 	}
 
 	return nil
+}
+
+// untrackAssetClaim removes the deposit service's interest in a claim from
+// txconfirm, which stops tracking the claim when no other subscriber wants
+// it.
+func (s *Server) untrackAssetClaim(ctx context.Context,
+	txid chainhash.Hash) error {
+
+	if s.actorSystem == nil || s.assetClaimSubscriber == nil {
+		return fmt.Errorf("actor system unavailable")
+	}
+
+	_, err := txconfirm.LookupRef(s.actorSystem).Ask(
+		ctx, &txconfirm.CancelInterestReq{
+			Txid:         txid,
+			SubscriberID: s.assetClaimSubscriber.ID(),
+		},
+	).Await(ctx).Unpack()
+
+	return err
 }
 
 // reserveAssetDepositClaim reserves a deposit for a claim with the round
