@@ -96,6 +96,33 @@ func (s *AssetDepositStore) AssetDepositRoundStatus(ctx context.Context,
 	return roundID, status, err
 }
 
+// AssetDepositRoundHeight returns the block height at which the round that
+// spends a deposit confirmed its commitment, or zero when no such round took
+// the deposit or it has not confirmed.
+func (s *AssetDepositStore) AssetDepositRoundHeight(ctx context.Context,
+	requestID string) (uint32, error) {
+
+	var height uint32
+	err := s.ExecTx(ctx, ReadTxOption(), func(q *sqlc.Queries) error {
+		row, err := q.GetAssetDepositRound(ctx, requestID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.ConfirmationHeight.Valid &&
+			row.ConfirmationHeight.Int32 > 0 {
+
+			height = uint32(row.ConfirmationHeight.Int32)
+		}
+
+		return nil
+	})
+
+	return height, err
+}
+
 // insertRoundAssetDeposit links the deposit an asset boarding intent spends
 // to a checkpointed round, with the client's signature of its input.
 func insertRoundAssetDeposit(ctx context.Context, q RoundStore, roundID string,
