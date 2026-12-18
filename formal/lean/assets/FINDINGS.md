@@ -21,8 +21,16 @@ Production: `AssetTreeContext.validateNode`
 is 32 bytes. `Tree.ValidateChildScripts` (`lib/tree/scripts.go:14`) derives
 each child's expected output script from the child's own tweak
 (`childSigningTweak`, `lib/tree/scripts.go:32`), so a tweak and the output it
-produces always agree, whatever the tweak commits to. Nothing in the client's
-tree checks recomputes the tweak from the sweep leaf and the asset root.
+produces always agree, whatever the tweak commits to. Neither the round-time
+tree check nor any later check recomputes an interior node's tweak from the
+sweep leaf and the asset root.
+
+The batch output is the one exception, and only off the round path: when a
+VTXO arrives through incoming or indexed ancestry, `validateExpiryFragment`
+(`vtxo/authenticated_expiry.go:222`, called from `vtxo/expiry_target.go:68`)
+recomputes the batch output as P2TR(cosigners, TapBranch(sweepRoot,
+BatchAssetRoot)). That binds the output funding the root on that path, but
+not at round time, and not any branch or leaf below it.
 
 Counterexample: a balanced tree whose root tweak is
 `TapBranch(OP_TRUE leaf, rootAssetRoot)`. Value conservation, the asset
@@ -41,34 +49,52 @@ tree shapes otherwise agrees.
 
 ## 2. Leave admission accepts asset VTXOs that the FSM then refuses
 
-Class: production bug (liveness). A sweep of every VTXO fails as a whole
-whenever the wallet holds a live or expired asset VTXO.
+Class: production bug (liveness). A leave of every VTXO, a sweep of every
+VTXO, or an explicit leave of an asset VTXO fails as a whole whenever an asset
+VTXO is among the targets.
 
-Intended property: whatever `CheckForfeitAdmission` admits for a leave, the
-VTXO FSM then reserves.
+Intended property: whatever the daemon's leave callers admit, the VTXO FSM
+then reserves.
 
-Production: `CheckForfeitAdmission` (`vtxo/forfeit_admission.go:21`) reads only
-the status and admits `Live` and `Expired`. `sweepAllTargets`
-(`waved/rpc_leave_admission.go:158`) uses it to choose the sweep set, and the
-wallet reserves that set with a `ReserveForfeitRequest` that leaves
-`AllowAssetTransition` unset (`wallet/wallet.go:3513`). The FSM refuses a
-`PendingForfeitEvent` without the flag for an asset VTXO in both states
-(`vtxo/transitions.go:206`, `vtxo/transitions.go:1869`), and the manager rolls
-back the whole reservation on the first refusal (`vtxo/manager.go:3253`).
+Production: both leave callers use `CheckForfeitAdmission`
+(`vtxo/forfeit_admission.go:21`) as their whole admission rule, and it reads
+only the status, admitting `Live` and `Expired`.
 
-Counterexample: a live asset VTXO. `CheckForfeitAdmission` returns nil, and
+- `admitLeaveTargets` (`waved/rpc_leave_admission.go:79`), called from
+  `LeaveVTXOs` (`waved/rpc_server.go:2638`) for selection=all or for explicit
+  outpoints. The wallet reserves the admitted set with a
+  `ReserveForfeitRequest` that leaves `AllowAssetTransition` unset
+  (`wallet/wallet.go:2468`). The dry-run preview runs the same filter, so it
+  lists outpoints the real dispatch then refuses.
+- `sweepAllTargets` (`waved/rpc_leave_admission.go:158`), for a sweep of every
+  VTXO, reserved the same way (`wallet/wallet.go:3513`).
+
+The FSM refuses a `PendingForfeitEvent` without the flag for an asset VTXO in
+both states (`vtxo/transitions.go:206`, `vtxo/transitions.go:1869`), and the
+manager rolls back the whole reservation on the first refusal
+(`vtxo/manager.go:3253`).
+
+`CheckForfeitAdmission` itself is right for its contract: asset-preserving
+forfeits share it and reserve with the flag set (`wallet/wallet.go:1845`). The
+fix belongs in the two waved callers, which should refuse or skip asset VTXOs,
+so the vectors pin the gap there.
+
+Counterexample: a live asset VTXO. Both callers admit it, and
 `LiveState.ProcessEvent(PendingForfeitEvent{AllowAssetTransition: false})`
-returns `ErrAssetVTXORequiresTransition`. The same holds for an expired asset
-VTXO.
+returns `ErrAssetVTXORequiresTransition`. An expired asset VTXO is admitted by
+an explicit leave and refused the same way; a sweep does not list it.
 
 Theorems: `admission_unsound` (refutes `AdmissionSound`), `asset_guard` (no
 reservation without the flag moves an asset VTXO into a forfeit or a spend,
-from any state), `admission_sound_btc` (the check is sound for Bitcoin VTXOs),
-`leaveIntended_sound` (`Assets/Vtxo.lean`).
+from any state), `admission_sound_btc` (the callers' rule is sound for Bitcoin
+VTXOs), `leaveIntended_sound` (`Assets/Vtxo.lean`).
 
-Vectors: `admission/live-asset`, `admission/expired-asset`, known divergences
-in `vtxo/lean_asset_vectors_test.go`. The FSM agrees with the model on all 44
-state, kind, and flag combinations.
+Vectors: `leave/live-asset` and `leave/expired-asset`, known divergences in
+`waved/lean_asset_vectors_test.go`, which runs both callers over a stored
+VTXO in every status. Making the two callers refuse asset VTXOs clears both.
+The `admission` vectors pin `CheckForfeitAdmission` to its own contract, and
+the FSM agrees with the model on all 36 `PendingForfeitEvent` and 36
+`SpendReserveEvent` combinations of state, kind, and flag.
 
 ## 3. Asset selection ignores proof path depth
 
@@ -93,12 +119,15 @@ three 5-unit pieces where the first by outpoint is deep fails the same way.
 
 Theorems: `selection_incomplete` (refutes `SelectionComplete`) and
 `deepFirst_fails`. On units alone selection is complete (`select_complete`),
-and a path the capacity check admits stays within tap-sdk's depth and size
-bounds after two more steps (`capacity_room`) (`Assets/Vtxo.lean`).
+and a path without co-input paths that the capacity check admits stays within
+tap-sdk's depth and size bounds after two more steps (`capacity_room`);
+merges are not modelled (`Assets/Vtxo.lean`).
 
-Vectors: `select_bounded/deep-largest`, `select_bounded/deep-tie`, known
-divergences in `vtxo/lean_asset_vectors_test.go`. The 350 plain selection
-vectors and the 10 path capacity vectors agree.
+Vectors: none. A `Descriptor` carries no proof path depth and the refusal
+happens later in the transfer builder, so a Go replay could only compose
+selection with a copy of that refusal, and no fix to selection could clear
+it. The 350 plain selection vectors and the 10 path capacity vectors agree
+with production.
 
 ## 4. Boarding does not fail closed on a zero carrier floor
 
