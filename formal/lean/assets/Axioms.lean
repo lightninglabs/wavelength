@@ -15,3 +15,10 @@ import Assets
 #print axioms Assets.dustCarrier_fails
 #print axioms Assets.boardingIntended_dust
 #print axioms Assets.boardingIntended_eq
+#print axioms Assets.accum_ok
+#print axioms Assets.accum_complete
+#print axioms Assets.issuance_conserved
+#print axioms Assets.issuance_complete
+#print axioms Assets.checkOutputs_ok
+#print axioms Assets.leafOutputs_sound
+#print axioms Assets.forfeit_covered
