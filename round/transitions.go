@@ -4305,6 +4305,16 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		return nil, fmt.Errorf("derive VTXO script: %w", err)
 	}
 	if request.AssetRef == "" {
+		// A Bitcoin VTXO never sits in an asset tree. Each asset tweak
+		// hashes an operator-sent asset root that only the asset proof
+		// binds to a real commitment, and a Bitcoin request runs no
+		// asset proof. Accepting the tree would let an operator hide a
+		// spendable leaf inside that root on this client's path.
+		if vtxoTree != nil && vtxoTree.AssetContext != nil {
+			return nil, fmt.Errorf("Bitcoin VTXO request in an " +
+				"asset tree")
+		}
+
 		return vtxoTree.ValidatePath(
 			request.SigningKey.PubKey, tree.LeafDescriptor{
 				Amount:      expectedAmount,
