@@ -973,11 +973,15 @@ type CreateResponse struct {
 	// during recovery.
 	RecoveredOorEvents uint32 `protobuf:"varint,8,opt,name=recovered_oor_events,json=recoveredOorEvents,proto3" json:"recovered_oor_events,omitempty"`
 	// Recovery counts for validated swapserver rows and daemon jobs.
-	RecoveredVhtlcs       uint32 `protobuf:"varint,9,opt,name=recovered_vhtlcs,json=recoveredVhtlcs,proto3" json:"recovered_vhtlcs,omitempty"`
+	RecoveredVhtlcs uint32 `protobuf:"varint,9,opt,name=recovered_vhtlcs,json=recoveredVhtlcs,proto3" json:"recovered_vhtlcs,omitempty"`
+	// recovered_vhtlc_refunds counts outgoing swap refunds scheduled for
+	// recovery. The refund may still be pending.
 	RecoveredVhtlcRefunds uint32 `protobuf:"varint,10,opt,name=recovered_vhtlc_refunds,json=recoveredVhtlcRefunds,proto3" json:"recovered_vhtlc_refunds,omitempty"`
-	RecoveredVhtlcClaims  uint32 `protobuf:"varint,11,opt,name=recovered_vhtlc_claims,json=recoveredVhtlcClaims,proto3" json:"recovered_vhtlc_claims,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// recovered_vhtlc_claims counts incoming swap claims scheduled for
+	// recovery. The claim may still be pending.
+	RecoveredVhtlcClaims uint32 `protobuf:"varint,11,opt,name=recovered_vhtlc_claims,json=recoveredVhtlcClaims,proto3" json:"recovered_vhtlc_claims,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *CreateResponse) Reset() {
@@ -3875,8 +3879,9 @@ func (x *ExportExitResponse) GetBatchExpiryHeight() int32 {
 // successful exports do not reserve targets or provide a transactional wallet
 // snapshot. Callers must reconcile cooperative spends and refreshes.
 type ExportExitsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Exits         []*ExportExitRequest   `protobuf:"bytes,1,rep,name=exits,proto3" json:"exits,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// exits lists each distinct VTXO and its optional final sweep address.
+	Exits         []*ExportExitRequest `protobuf:"bytes,1,rep,name=exits,proto3" json:"exits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3922,13 +3927,21 @@ func (x *ExportExitsRequest) GetExits() []*ExportExitRequest {
 // transactions and external inputs occur only once. All single-export
 // validation rules apply; every target must be reachable in the common graph.
 type ExportExitsResponse struct {
-	state          protoimpl.MessageState     `protogen:"open.v1"`
-	FormatVersion  uint32                     `protobuf:"varint,1,opt,name=format_version,json=formatVersion,proto3" json:"format_version,omitempty"`
-	Network        string                     `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"`
-	GenesisHash    string                     `protobuf:"bytes,3,opt,name=genesis_hash,json=genesisHash,proto3" json:"genesis_hash,omitempty"`
-	Targets        []*ExitExportTarget        `protobuf:"bytes,4,rep,name=targets,proto3" json:"targets,omitempty"`
-	Transactions   []*ExitAncestryTransaction `protobuf:"bytes,5,rep,name=transactions,proto3" json:"transactions,omitempty"`
-	ExternalInputs []*ExitAncestryInput       `protobuf:"bytes,6,rep,name=external_inputs,json=externalInputs,proto3" json:"external_inputs,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// format_version identifies the bundle schema. Reject unsupported versions.
+	FormatVersion uint32 `protobuf:"varint,1,opt,name=format_version,json=formatVersion,proto3" json:"format_version,omitempty"`
+	// network is the Bitcoin network name used by the daemon.
+	Network string `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"`
+	// genesis_hash is the chain's genesis block hash in display-order hex.
+	GenesisHash string `protobuf:"bytes,3,opt,name=genesis_hash,json=genesisHash,proto3" json:"genesis_hash,omitempty"`
+	// targets lists the selected VTXOs in request order.
+	Targets []*ExitExportTarget `protobuf:"bytes,4,rep,name=targets,proto3" json:"targets,omitempty"`
+	// transactions contains the signed ancestry shared across targets, with
+	// each transaction included once.
+	Transactions []*ExitAncestryTransaction `protobuf:"bytes,5,rep,name=transactions,proto3" json:"transactions,omitempty"`
+	// external_inputs lists the outputs consumed by the ancestry whose funding
+	// transactions are outside the bundle.
+	ExternalInputs []*ExitAncestryInput `protobuf:"bytes,6,rep,name=external_inputs,json=externalInputs,proto3" json:"external_inputs,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -4008,13 +4021,21 @@ func (x *ExportExitsResponse) GetExternalInputs() []*ExitAncestryInput {
 // ExitExportTarget carries the target-specific fields of ExportExitResponse.
 // Targets preserve request order; ancestry is shared by all targets.
 type ExitExportTarget struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	TargetOutpoint    string                 `protobuf:"bytes,1,opt,name=target_outpoint,json=targetOutpoint,proto3" json:"target_outpoint,omitempty"`
-	CsvDelay          uint32                 `protobuf:"varint,2,opt,name=csv_delay,json=csvDelay,proto3" json:"csv_delay,omitempty"`
-	BatchExpiryHeight int32                  `protobuf:"varint,3,opt,name=batch_expiry_height,json=batchExpiryHeight,proto3" json:"batch_expiry_height,omitempty"`
-	FinalSweep        *ExitFinalSweep        `protobuf:"bytes,4,opt,name=final_sweep,json=finalSweep,proto3" json:"final_sweep,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// target_outpoint identifies the VTXO to materialize as "txid:index".
+	TargetOutpoint string `protobuf:"bytes,1,opt,name=target_outpoint,json=targetOutpoint,proto3" json:"target_outpoint,omitempty"`
+	// csv_delay is the number of blocks after the target confirms before its
+	// final sweep can be broadcast.
+	CsvDelay uint32 `protobuf:"varint,2,opt,name=csv_delay,json=csvDelay,proto3" json:"csv_delay,omitempty"`
+	// batch_expiry_height estimates the earliest height the operator can sweep
+	// a commitment. Zero means the height is unknown. Verify it against the
+	// current chain before relying on it.
+	BatchExpiryHeight int32 `protobuf:"varint,3,opt,name=batch_expiry_height,json=batchExpiryHeight,proto3" json:"batch_expiry_height,omitempty"`
+	// final_sweep is the presigned payout for this target, present only when
+	// the caller supplied a sweep address.
+	FinalSweep    *ExitFinalSweep `protobuf:"bytes,4,opt,name=final_sweep,json=finalSweep,proto3" json:"final_sweep,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExitExportTarget) Reset() {
@@ -4323,10 +4344,16 @@ func (x *ExitAncestryInput) GetCommitmentSweep() *ExitCommitmentSweep {
 // the leaf encodes the declared block delay, then add it to that transaction's
 // current confirmation height. The earliest result is the expiry deadline.
 type ExitCommitmentSweep struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	DelayBlocks     uint32                 `protobuf:"varint,1,opt,name=delay_blocks,json=delayBlocks,proto3" json:"delay_blocks,omitempty"`
-	LeafScriptHex   string                 `protobuf:"bytes,2,opt,name=leaf_script_hex,json=leafScriptHex,proto3" json:"leaf_script_hex,omitempty"`
-	ControlBlockHex string                 `protobuf:"bytes,3,opt,name=control_block_hex,json=controlBlockHex,proto3" json:"control_block_hex,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// delay_blocks is the number of blocks after confirmation before the
+	// operator can sweep the commitment output.
+	DelayBlocks uint32 `protobuf:"varint,1,opt,name=delay_blocks,json=delayBlocks,proto3" json:"delay_blocks,omitempty"`
+	// leaf_script_hex is the hex-encoded tapscript for the operator's delayed
+	// sweep.
+	LeafScriptHex string `protobuf:"bytes,2,opt,name=leaf_script_hex,json=leafScriptHex,proto3" json:"leaf_script_hex,omitempty"`
+	// control_block_hex is the hex-encoded Taproot control block that proves
+	// the sweep leaf belongs to the commitment output.
+	ControlBlockHex string `protobuf:"bytes,3,opt,name=control_block_hex,json=controlBlockHex,proto3" json:"control_block_hex,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -5726,9 +5753,13 @@ func (x *ExitBatchRequest) GetOnchainAddress() string {
 
 // SubmitExitBatchRequest binds one reviewed selection to a fresh UUID.
 type SubmitExitBatchRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Selection     *ExitBatchRequest      `protobuf:"bytes,2,opt,name=selection,proto3" json:"selection,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// request_id is a fresh, single-use UUID for this submission. Save it
+	// before submitting so an uncertain result can be resolved.
+	RequestId string `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// selection specifies the exact inputs and common destination the caller
+	// approved.
+	Selection     *ExitBatchRequest `protobuf:"bytes,2,opt,name=selection,proto3" json:"selection,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5779,8 +5810,10 @@ func (x *SubmitExitBatchRequest) GetSelection() *ExitBatchRequest {
 
 // ResolveExitBatchRequest names the single-use ID to recover or close.
 type ResolveExitBatchRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// request_id is the UUID passed to SubmitExitBatch. Resolving an unused ID
+	// permanently closes it.
+	RequestId     string `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5825,8 +5858,10 @@ func (x *ResolveExitBatchRequest) GetRequestId() string {
 // ResolveExitBatchResponse omits admission only after permanently closing the
 // ID.
 type ResolveExitBatchResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Admission     *ExitBatchResponse     `protobuf:"bytes,1,opt,name=admission,proto3" json:"admission,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// admission returns the original results if the batch was submitted. An
+	// absent value means the ID is closed without admission.
+	Admission     *ExitBatchResponse `protobuf:"bytes,1,opt,name=admission,proto3" json:"admission,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5870,9 +5905,12 @@ func (x *ResolveExitBatchResponse) GetAdmission() *ExitBatchResponse {
 
 // ExitBatchInputResult preserves the authoritative result for a selected input.
 type ExitBatchInputResult struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Outpoint string                 `protobuf:"bytes,1,opt,name=outpoint,proto3" json:"outpoint,omitempty"`
-	Outcome  ExitBatchOutcome       `protobuf:"varint,2,opt,name=outcome,proto3,enum=wavewalletrpc.ExitBatchOutcome" json:"outcome,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// outpoint identifies the selected VTXO as "txid:index".
+	Outpoint string `protobuf:"bytes,1,opt,name=outpoint,proto3" json:"outpoint,omitempty"`
+	// outcome reports whether this input was queued locally. An unknown outcome
+	// requires reconciliation before retrying.
+	Outcome ExitBatchOutcome `protobuf:"varint,2,opt,name=outcome,proto3,enum=wavewalletrpc.ExitBatchOutcome" json:"outcome,omitempty"`
 	// error explains a failed or unknown outcome; it is not a retry directive.
 	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -5935,7 +5973,9 @@ func (x *ExitBatchInputResult) GetError() string {
 // neither that error nor an UNKNOWN result authorizes a retry or unilateral
 // exit.
 type ExitBatchResponse struct {
-	state   protoimpl.MessageState  `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// results reports local admission for each input in request order. Inspect
+	// every outcome even when the RPC succeeds.
 	Results []*ExitBatchInputResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
 	// onchain_address is the common caller-supplied or generated destination.
 	OnchainAddress string `protobuf:"bytes,2,opt,name=onchain_address,json=onchainAddress,proto3" json:"onchain_address,omitempty"`
