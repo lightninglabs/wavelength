@@ -486,6 +486,47 @@ func TestAssetDepositBoard(t *testing.T) {
 	require.Zero(t, f.boardings[2].ChangeAmount)
 }
 
+// TestAssetDepositBoardCurrentProof checks that boarding hands the operator
+// the proof from the block that confirms the deposit now, not the one stored
+// at confirmation, and stores it so a restored round rebuilds its intent from
+// the same proof.
+func TestAssetDepositBoardCurrentProof(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+
+	// A reorganization moves the deposit three blocks higher, with
+	// another proof.
+	f.backend.receives[0].ConfirmationHeight = 213
+	f.backend.proof = []byte("proof at 213")
+	f.backend.height = 215
+
+	_, err := f.service.Board(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Len(t, f.boardings, 1)
+	require.Equal(
+		t, []byte("proof at 213"),
+		f.boardings[0].Boarding.Request.AssetProof,
+	)
+	require.EqualValues(
+		t, 213, f.boardings[0].Boarding.ChainInfo.ConfHeight,
+	)
+
+	stored, err := f.store.GetAssetDeposit(ctx, "alice-1")
+	require.NoError(t, err)
+	require.EqualValues(t, 213, stored.ConfirmedHeight)
+	leaves := stored.EffectiveLeaves()
+	require.Equal(t, []byte("proof at 213"), leaves[0].ProofFile)
+	boarding, err := stored.RoundBoarding()
+	require.NoError(t, err)
+	require.Equal(t, []byte("proof at 213"), boarding.AssetProof)
+}
+
 // fakeAssetClaimer returns a fixed claim and records the last request.
 type fakeAssetClaimer struct {
 	prepares  int
