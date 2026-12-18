@@ -85,6 +85,17 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 			); err != nil {
 				return nil, err
 			}
+
+			// Without the commitment root the job targets the
+			// bare policy script, which an asset VTXO's output
+			// never matches, so materialization could never
+			// succeed. A caller that knows the VTXO only from
+			// this wallet need not repeat its asset.
+			if !job.IsAsset() {
+				job.TaprootAssetRoot = desc.TaprootAssetRoot
+				job.TaprootAssetRef = desc.TaprootAssetRef
+				job.TaprootAssetAmount = desc.TaprootAssetAmount
+			}
 		}
 	}
 
@@ -341,6 +352,18 @@ func recoveryJobFromProto(req *waverpc.ArmVHTLCRecoveryRequest) (
 			"vtxo_outpoint: %w", err)
 	}
 
+	// An asset vHTLC commits to its asset root beside the policy tree, so
+	// recovery can find its output only with the root.
+	var assetRoot *chainhash.Hash
+	if len(req.TaprootAssetRoot) != 0 {
+		root, err := chainhash.NewHash(req.TaprootAssetRoot)
+		if err != nil {
+			return vhtlcrecovery.RecoveryJob{}, fmt.Errorf(
+				"invalid taproot_asset_root: %w", err)
+		}
+		assetRoot = root
+	}
+
 	return vhtlcrecovery.RecoveryJob{
 		RequestID:     req.RequestId,
 		SwapID:        cloneRPCBytes(req.SwapId),
@@ -370,6 +393,9 @@ func recoveryJobFromProto(req *waverpc.ArmVHTLCRecoveryRequest) (
 			req.DestinationScript,
 		),
 		MaxFeeRateSatPerKWeight: req.MaxFeeRateSatPerKw,
+		TaprootAssetRoot:        assetRoot,
+		TaprootAssetRef:         req.TaprootAssetRef,
+		TaprootAssetAmount:      req.TaprootAssetAmount,
 	}, nil
 }
 
