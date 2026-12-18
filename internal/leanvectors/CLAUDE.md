@@ -12,8 +12,11 @@ package's exact list of known divergences.
 - `Result` — An expected outcome: an accepted value or a rejection class.
 - `Load(t, kinds...)` — Reads the vectors of the named kinds and fails the
   test if a kind has none.
+- `Divergence` — A known disagreement: the exact difference the replay
+  reports and the reason for the gap.
 - `CheckDivergences(t, observed, known)` — Requires the observed
-  divergences to equal the known list exactly.
+  divergences to equal the known list exactly, each with its recorded
+  difference.
 
 ## Relationships
 
@@ -24,8 +27,9 @@ package's exact list of known divergences.
 
 ## Invariants
 
-- A divergence that disappears fails the replay just like a new one, so
-  each known list stays exact.
+- A divergence that disappears or changes its difference fails the replay
+  just like a new one, so each known list stays exact and a fix cannot be
+  recorded as a different disagreement under the same ID.
 
 ## Deep Docs
 

@@ -466,8 +466,10 @@ def oorPathCapacity (base : Nat) (steps : List Nat) : Except PathErr Unit :=
   else .ok ()
 
 /--
-capacity_room: a path the transfer admits stays within tap-sdk's depth and
-size bounds after any two more steps of at most the maximum step size.
+capacity_room: a path without co-input paths that the transfer admits stays
+within tap-sdk's depth and size bounds after any two more steps of at most
+the maximum step size. Merges, whose co-input paths `proofPathSize` recurses
+into, are not modelled.
 -/
 theorem capacity_room {base : Nat} {steps : List Nat} {a b : Nat}
     (h : oorPathCapacity base steps = .ok ()) (ha : a ≤ maxStepSize)
