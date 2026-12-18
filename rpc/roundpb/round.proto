@@ -66,6 +66,13 @@ message TreeNode {
     // asset_commitment_root is set on asset leaves so the owner can verify
     // and persist the composed VTXO output.
     bytes asset_commitment_root = 9;
+
+    // input_asset_root is the 32-byte Taproot Asset commitment leaf hash of
+    // the output this asset tree node spends. The node's taproot tweak is
+    // TapBranch(sweep_tapscript_root, input_asset_root), so the output's only
+    // script paths are the sweep leaf and the asset commitment. Empty for
+    // Bitcoin-only trees.
+    bytes input_asset_root = 10;
 }
 
 // VTXOTree is a flattened representation of a VTXO or connector tree.
