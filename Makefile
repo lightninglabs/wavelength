@@ -44,7 +44,6 @@ GOFILES_NOVENDOR = $(shell find . -type f -name '*.go' -not -path "./vendor/*" -
 
 RM := rm -f
 MAKE := make
-XARGS := xargs -L 1
 
 COMMIT := $(shell git describe --tags --dirty 2>/dev/null || echo "unknown")
 
@@ -87,15 +86,11 @@ COVER_PKG = $$($(GOCC) list -deps -tags="$(DEV_TAGS)" \
 	./... | grep '$(PKG)')
 COVER_FLAGS = -coverprofile=coverage.txt -covermode=atomic -coverpkg=$(PKG)/...
 
-# Default: list all packages for testing.
-GOLIST := $(GOCC) list -tags="$(DEV_TAGS)" ./...
-
-# If specific package is being unit tested, construct the full name of the
-# subpackage and narrow GOLIST to just that package.
-# NOTE: Submodules (e.g., baselib/) require go.work to resolve from root.
+# Keep the root module in one go test invocation. A targeted submodule
+# package still needs go.work to resolve from the root.
+UNITPKG := ./...
 ifneq ($(pkg),)
 UNITPKG := $(PKG)/$(pkg)
-GOLIST := $(GOCC) list -tags="$(DEV_TAGS)" $(UNITPKG)
 COVER_PKG = $(PKG)/$(pkg)
 COVER_FLAGS = -coverprofile=coverage.txt -covermode=atomic -coverpkg=$(PKG)/$(pkg)
 endif
@@ -111,7 +106,9 @@ TEST_FLAGS += -timeout=$(timeout)
 endif
 
 # Test commands.
-UNIT := $(GOLIST) | $(XARGS) env $(GOTEST) -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS)
+# Share compilation across packages. Limit concurrent links and tests
+# on smaller runners, especially under the race detector.
+UNIT := $(GOTEST) -p 2 -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS)
 UNIT_RACE := $(UNIT) -race
 UNIT_COVER := $(GOTEST) $(COVER_FLAGS) -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS) $(COVER_PKG)
 
@@ -434,7 +431,7 @@ commitmsg-reword: #? Reword a commit using formatted message. Use commit=<rev> (
 
 unit: #? Run unit tests (root module and all submodules unless pkg= specified)
 	@$(call print, "Running unit tests.")
-	$(UNIT)
+	$(UNIT) $(UNITPKG)
 ifeq ($(pkg),)
 	@$(call print, "Running submodule tests: $(SUBMODULES)")
 	@for mod in $(SUBMODULES); do \
@@ -449,7 +446,7 @@ unit-cover: #? Run unit tests with coverage
 
 unit-race: #? Run unit tests with race detector
 	@$(call print, "Running unit race tests.")
-	env CGO_ENABLED=1 GORACE="history_size=7 halt_on_errors=1" $(UNIT_RACE)
+	env CGO_ENABLED=1 GORACE="history_size=7 halt_on_errors=1" $(UNIT_RACE) $(UNITPKG)
 
 unit-swapruntime: #? Run unit tests with the optional wallet runtime enabled
 	@$(call print, "Running unit tests with wallet runtime.")
