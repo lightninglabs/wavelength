@@ -2,6 +2,7 @@ package lnruntime
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -40,7 +41,16 @@ type inArkCloseHarness struct {
 
 	// published counts force-close handoffs the client FSM requested.
 	published atomic.Int32
+
+	// rejectOutputs, when set, is the hub's payout policy.
+	rejectOutputs atomic.Pointer[outputPolicy]
+
+	// rejectHubDelivery makes the hub's wallet disown its payout script.
+	rejectHubDelivery atomic.Bool
 }
+
+// outputPolicy validates a cooperative close payout.
+type outputPolicy func(arkchannel.CooperativeCloseProposal) error
 
 // harnessActionExecutor dispatches the close actions to the production
 // process and records, without executing, a force-close handoff.
@@ -126,6 +136,9 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 	clientFSM, err := arkchannel.NewCoordinator(h.clientStore)
 	require.NoError(t, err)
 
+	hubValidate := exactCooperativeCloseDeliveryValidator(
+		request.HubDeliveryScript,
+	)
 	h.hubService, err = arkchannel.NewService(arkchannel.PartyHub, hubFSM)
 	require.NoError(t, err)
 	hubDelivery := &stableCooperativeCloseDelivery{
@@ -142,9 +155,26 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 				PubKey: hubArkKey.PubKey(),
 			},
 			Delivery: hubDelivery.CooperativeCloseDelivery,
-			ValidateDelivery: exactCooperativeCloseDeliveryValidator( //nolint:ll
-				request.HubDeliveryScript,
-			),
+			ValidateDelivery: func(ctx context.Context,
+				id arkchannel.ID, script []byte) error {
+
+				if h.rejectHubDelivery.Load() {
+					return errors.New("hub payout script " +
+						"is no longer wallet owned")
+				}
+
+				return hubValidate(ctx, id, script)
+			},
+			ValidateOutputs: func(
+				p arkchannel.CooperativeCloseProposal) error {
+
+				reject := h.rejectOutputs.Load()
+				if reject != nil {
+					return (*reject)(p)
+				}
+
+				return nil
+			},
 			ObserveOOR: func(context.Context, wire.OutPoint) (bool,
 				error) {
 
