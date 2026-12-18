@@ -629,11 +629,12 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 	})
 
 	return &waverpc.SendAssetOORResponse{
-		Status:             "submitted",
-		SessionId:          resp.SessionID.String(),
-		RecipientOutpoint:  recipientOP.String(),
-		SelectedInputCount: uint32(len(builtInputs.assetInputs)),
-		AssetChangeAmount:  assetChange,
+		Status:              "submitted",
+		SessionId:           resp.SessionID.String(),
+		RecipientOutpoint:   recipientOP.String(),
+		SelectedInputCount:  uint32(len(builtInputs.assetInputs)),
+		AssetChangeAmount:   assetChange,
+		ReclaimedCarrierSat: int64(carrierPlan.ReclaimedCarriers),
 	}, nil
 }
 
@@ -982,10 +983,19 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 			"preview failed: %v", err)
 	}
 
+	// The transfer would reclaim every selected input's carrier into the
+	// operator's carrier float, so the preview reports what the sender
+	// gives up before it commits to the transfer.
+	var reclaimed btcutil.Amount
+	for _, desc := range selected {
+		reclaimed += desc.Amount
+	}
+
 	return &waverpc.SendAssetOORResponse{
-		Status:             "preview",
-		SelectedInputCount: uint32(len(selected)),
-		AssetChangeAmount:  totalSelected - amount,
+		Status:              "preview",
+		SelectedInputCount:  uint32(len(selected)),
+		AssetChangeAmount:   totalSelected - amount,
+		ReclaimedCarrierSat: int64(reclaimed),
 	}, nil
 }
 
