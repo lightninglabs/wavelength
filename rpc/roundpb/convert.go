@@ -254,7 +254,7 @@ func TreeToProto(t *tree.Tree) (*VTXOTree, error) {
 		pt.AssetRef = t.AssetContext.AssetRef()
 		for node, idx := range nodeIndex {
 			pn := nodes[idx]
-			pn.SigningTweak = t.AssetContext.SigningTweak(
+			pn.InputAssetRoot = t.AssetContext.InputAssetRoot(
 				node.Input,
 			)
 			pn.AssetAmount = t.AssetContext.NodeAssetAmount(node)
@@ -555,6 +555,24 @@ func TreeFromProto(pt *VTXOTree,
 		return nil, err
 	}
 
+	batchOP, err := OutpointFromProto(pt.BatchOutpoint)
+	if err != nil {
+		return nil, fmt.Errorf("batch outpoint: %w", err)
+	}
+
+	batchOut, batchOutErr := TxOutFromProto(pt.BatchOutput)
+	if batchOutErr != nil {
+		return nil, fmt.Errorf("batch output: %w", batchOutErr)
+	}
+
+	goTree := &tree.Tree{
+		Root:               goNodes[0],
+		BatchOutpoint:      batchOP,
+		BatchOutput:        batchOut,
+		SweepTapscriptRoot: pt.SweepTapscriptRoot,
+		AssetContext:       assetCtx,
+	}
+
 	// Compute FinalKey for each node now that we have the
 	// sweep tapscript root. The constructors (NewLeafNode,
 	// NewBranchNode) normally do this, but proto deserialization
@@ -566,9 +584,9 @@ func TreeFromProto(pt *VTXOTree,
 			continue
 		}
 
-		taprootTweak := pt.SweepTapscriptRoot
-		if assetCtx != nil {
-			taprootTweak = assetCtx.SigningTweak(node.Input)
+		taprootTweak, err := goTree.SigningTweak(node)
+		if err != nil {
+			return nil, fmt.Errorf("node[%d]: %w", i, err)
 		}
 
 		// Copy cosigners before computing the final key
@@ -591,23 +609,7 @@ func TreeFromProto(pt *VTXOTree,
 		node.FinalKey = fk
 	}
 
-	batchOP, err := OutpointFromProto(pt.BatchOutpoint)
-	if err != nil {
-		return nil, fmt.Errorf("batch outpoint: %w", err)
-	}
-
-	batchOut, batchOutErr := TxOutFromProto(pt.BatchOutput)
-	if batchOutErr != nil {
-		return nil, fmt.Errorf("batch output: %w", batchOutErr)
-	}
-
-	return &tree.Tree{
-		Root:               goNodes[0],
-		BatchOutpoint:      batchOP,
-		BatchOutput:        batchOut,
-		SweepTapscriptRoot: pt.SweepTapscriptRoot,
-		AssetContext:       assetCtx,
-	}, nil
+	return goTree, nil
 }
 
 // assetContextFromProto validates and rebuilds a tree's asset context.
@@ -616,7 +618,7 @@ func assetContextFromProto(pt *VTXOTree,
 
 	hasAssetFields := false
 	for _, node := range pt.Nodes {
-		if len(node.SigningTweak) != 0 || node.AssetAmount != 0 ||
+		if len(node.InputAssetRoot) != 0 || node.AssetAmount != 0 ||
 			len(node.AssetCommitmentRoot) != 0 {
 
 			hasAssetFields = true
@@ -646,7 +648,7 @@ func assetContextFromProto(pt *VTXOTree,
 	for i, node := range pt.Nodes {
 		goNode := nodes[i]
 
-		assetCtx.SetSigningTweak(goNode.Input, node.SigningTweak)
+		assetCtx.SetInputAssetRoot(goNode.Input, node.InputAssetRoot)
 		assetCtx.SetNodeAssetAmount(goNode, node.AssetAmount)
 		assetCtx.SetLeafAssetRoot(
 			goNode.Input, node.AssetCommitmentRoot,

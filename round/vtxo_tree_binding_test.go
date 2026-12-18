@@ -309,7 +309,9 @@ func TestValidateVTXOTreeBindingRejectsInteriorScriptSubstitution(
 			0: vtxtTree,
 		},
 	)
-	require.ErrorContains(t, err, "child output scripts")
+	require.ErrorContains(
+		t, err, "script does not match child cosigners",
+	)
 }
 
 // TestConfirmationWatchScriptUsesBatchOutput builds a multi-output round whose

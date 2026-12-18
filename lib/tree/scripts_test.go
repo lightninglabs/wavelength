@@ -62,14 +62,18 @@ func TestValidateChildScriptsBitcoin(t *testing.T) {
 	require.ErrorContains(t, err, "child scripts invalid")
 }
 
-// TestValidateChildScriptsAsset verifies that asset tree edges use the
-// child's per-node signing tweak instead of the Bitcoin sweep root.
+// TestValidateChildScriptsAsset verifies that asset tree edges derive each
+// child's signing tweak from the sweep root and the child's input asset root
+// instead of using the Bitcoin sweep root alone.
 func TestValidateChildScriptsAsset(t *testing.T) {
 	t.Parallel()
 
 	_, rootKey := createTestKey(t)
 	_, childKey := createTestKey(t)
-	childTweak := bytes.Repeat([]byte{0x03}, 32)
+	sweepRoot := bytes.Repeat([]byte{0x07}, 32)
+	childAssetRoot := bytes.Repeat([]byte{0x03}, 32)
+	childTweak, err := AssetSigningTweak(sweepRoot, childAssetRoot)
+	require.NoError(t, err)
 	childFinalKey, err := ComputeFinalKey(
 		[]*btcec.PublicKey{childKey}, childTweak,
 	)
@@ -121,8 +125,13 @@ func TestValidateChildScriptsAsset(t *testing.T) {
 	assetContext.SetAssetRef("asset")
 	assetContext.SetNodeAssetAmount(root, 1)
 	assetContext.SetNodeAssetAmount(child, 1)
-	assetContext.SetSigningTweak(root.Input, bytes.Repeat([]byte{0x05}, 32))
-	assetContext.SetSigningTweak(child.Input, childTweak)
+	assetContext.SetInputAssetRoot(
+		root.Input,
+		bytes.Repeat(
+			[]byte{0x05}, 32,
+		),
+	)
+	assetContext.SetInputAssetRoot(child.Input, childAssetRoot)
 	assetContext.SetLeafAssetRoot(
 		child.Input,
 		bytes.Repeat(
@@ -132,7 +141,7 @@ func TestValidateChildScriptsAsset(t *testing.T) {
 
 	tree := &Tree{
 		Root:               root,
-		SweepTapscriptRoot: bytes.Repeat([]byte{0x07}, 32),
+		SweepTapscriptRoot: sweepRoot,
 		AssetContext:       assetContext,
 	}
 	require.NoError(t, tree.ValidateChildScripts())

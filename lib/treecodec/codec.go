@@ -154,17 +154,17 @@ func checkElemCount(count, minBytesPerElem, recordLen uint64) error {
 
 // TLV type aliases for Node serialization.
 type (
-	tlvNodeInput         = tlv.TlvType0
-	tlvNodeOutputs       = tlv.TlvType1
-	tlvNodeCoSigners     = tlv.TlvType2
-	tlvNodeSignature     = tlv.TlvType3
-	tlvNodeFinalKey      = tlv.TlvType4
-	tlvNodeChildren      = tlv.TlvType5
-	tlvNodeSigningTweak  = tlv.TlvType6
-	tlvNodeSealedPackage = tlv.TlvType7
-	tlvNodeAssetAmount   = tlv.TlvType8
-	tlvNodeLeafAssetRoot = tlv.TlvType9
-	tlvNodeAmount        = tlv.TlvType11
+	tlvNodeInput          = tlv.TlvType0
+	tlvNodeOutputs        = tlv.TlvType1
+	tlvNodeCoSigners      = tlv.TlvType2
+	tlvNodeSignature      = tlv.TlvType3
+	tlvNodeFinalKey       = tlv.TlvType4
+	tlvNodeChildren       = tlv.TlvType5
+	tlvNodeSealedPackage  = tlv.TlvType7
+	tlvNodeAssetAmount    = tlv.TlvType8
+	tlvNodeLeafAssetRoot  = tlv.TlvType9
+	tlvNodeInputAssetRoot = tlv.TlvType10
+	tlvNodeAmount         = tlv.TlvType11
 )
 
 // outpointRecord is a TLV record for wire.OutPoint. It implements
@@ -791,8 +791,10 @@ type tlvNode struct {
 	// Children is the serialized children data.
 	Children tlv.RecordT[tlvNodeChildren, childrenDataRecord]
 
-	// SigningTweak is the node's taproot tweak in an asset tree.
-	SigningTweak tlv.RecordT[tlvNodeSigningTweak, tlv.Blob]
+	// InputAssetRoot is the asset root of the output an asset tree node
+	// spends. The node's signing tweak is derived from it and the sweep
+	// root. Type 6 held a raw signing tweak and is no longer read.
+	InputAssetRoot tlv.RecordT[tlvNodeInputAssetRoot, tlv.Blob]
 
 	// SealedPackage is the node's asset transition package.
 	SealedPackage tlv.RecordT[tlvNodeSealedPackage, tlv.Blob]
@@ -820,8 +822,8 @@ func newTlvNode() *tlvNode {
 		Children: tlv.NewRecordT[tlvNodeChildren](
 			childrenDataRecord{},
 		),
-		SigningTweak: tlv.NewPrimitiveRecord[
-			tlvNodeSigningTweak, tlv.Blob,
+		InputAssetRoot: tlv.NewPrimitiveRecord[
+			tlvNodeInputAssetRoot, tlv.Blob,
 		](
 			nil,
 		),
@@ -860,9 +862,6 @@ func (n *tlvNode) EncodeRecords() []tlv.Record {
 	}
 
 	records = append(records, n.Children.Record())
-	if len(n.SigningTweak.Val) != 0 {
-		records = append(records, n.SigningTweak.Record())
-	}
 	if len(n.SealedPackage.Val) != 0 {
 		records = append(records, n.SealedPackage.Record())
 	}
@@ -871,6 +870,9 @@ func (n *tlvNode) EncodeRecords() []tlv.Record {
 	}
 	if len(n.LeafAssetRoot.Val) != 0 {
 		records = append(records, n.LeafAssetRoot.Record())
+	}
+	if len(n.InputAssetRoot.Val) != 0 {
+		records = append(records, n.InputAssetRoot.Record())
 	}
 
 	if n.includeAmount {
@@ -890,10 +892,10 @@ func (n *tlvNode) DecodeRecords() []tlv.Record {
 		n.Signature.Record(),
 		n.FinalKey.Record(),
 		n.Children.Record(),
-		n.SigningTweak.Record(),
 		n.SealedPackage.Record(),
 		n.AssetAmount.Record(),
 		n.LeafAssetRoot.Record(),
+		n.InputAssetRoot.Record(),
 	}
 	if n.includeAmount {
 		records = append(records, n.Amount.Record())
@@ -1121,7 +1123,7 @@ func serializeNode(n *tree.Node, assetCtx *tree.AssetTreeContext,
 		tlvN.FinalKey.Val.Key = n.FinalKey
 	}
 	if assetCtx != nil {
-		tlvN.SigningTweak.Val = assetCtx.SigningTweak(n.Input)
+		tlvN.InputAssetRoot.Val = assetCtx.InputAssetRoot(n.Input)
 		tlvN.SealedPackage.Val = assetCtx.SealedPackage(n.Input)
 		tlvN.AssetAmount.Val = assetCtx.NodeAssetAmount(n)
 		tlvN.LeafAssetRoot.Val = assetCtx.LeafAssetRoot(n.Input)
@@ -1184,9 +1186,6 @@ func deserializeNode(data []byte, depth int, assetCtx *tree.AssetTreeContext,
 	if tlvN.FinalKey.Val.Key != nil {
 		n.FinalKey = tlvN.FinalKey.Val.Key
 	}
-	if len(tlvN.SigningTweak.Val) != 0 {
-		assetCtx.SetSigningTweak(n.Input, tlvN.SigningTweak.Val)
-	}
 	if len(tlvN.SealedPackage.Val) != 0 {
 		assetCtx.SetSealedPackage(n.Input, tlvN.SealedPackage.Val)
 	}
@@ -1195,6 +1194,9 @@ func deserializeNode(data []byte, depth int, assetCtx *tree.AssetTreeContext,
 	}
 	if len(tlvN.LeafAssetRoot.Val) != 0 {
 		assetCtx.SetLeafAssetRoot(n.Input, tlvN.LeafAssetRoot.Val)
+	}
+	if len(tlvN.InputAssetRoot.Val) != 0 {
+		assetCtx.SetInputAssetRoot(n.Input, tlvN.InputAssetRoot.Val)
 	}
 
 	// Deserialize children with depth+1 so a deep chain is rejected

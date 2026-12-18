@@ -59,8 +59,8 @@ func newAssetTestTree(t *testing.T) *tree.Tree {
 	assetCtx.SetAssetRef(
 		tapsdk.AssetRefFromAssetID(tapsdk.AssetID{0xaa}).String(),
 	)
-	assetCtx.SetSigningTweak(rootInput, assetTestHash("root-tweak"))
-	assetCtx.SetSigningTweak(leafInput, assetTestHash("leaf-tweak"))
+	assetCtx.SetInputAssetRoot(rootInput, assetTestHash("batch-root"))
+	assetCtx.SetInputAssetRoot(leafInput, assetTestHash("root-output"))
 	assetCtx.SetNodeAssetAmount(root, 500)
 	assetCtx.SetNodeAssetAmount(leaf, 500)
 	assetCtx.SetLeafAssetRoot(leafInput, assetTestHash("leaf-root"))
@@ -99,17 +99,28 @@ func TestTreeProtoAssetRoundTrip(t *testing.T) {
 		decoded.AssetContext.AssetRef(),
 	)
 
+	// Each FinalKey must use the tweak derived from the sweep root and the
+	// node's input asset root.
 	decodedLeaf := decoded.Root.Children[0]
 	for _, node := range []*tree.Node{decoded.Root, decodedLeaf} {
 		require.EqualValues(
 			t, 500, decoded.AssetContext.NodeAssetAmount(node),
 		)
+		require.Equal(
+			t, original.AssetContext.InputAssetRoot(node.Input),
+			decoded.AssetContext.InputAssetRoot(node.Input),
+		)
 
+		tweak, err := tree.AssetSigningTweak(
+			original.SweepTapscriptRoot,
+			original.AssetContext.InputAssetRoot(node.Input),
+		)
+		require.NoError(t, err)
 		finalKey, keyErr := tree.ComputeFinalKey(
 			append(
 				[]*btcec.PublicKey(nil), node.CoSigners...,
 			),
-			decoded.AssetContext.SigningTweak(node.Input),
+			tweak,
 		)
 		require.NoError(t, keyErr)
 		require.True(t, finalKey.IsEqual(node.FinalKey))
@@ -133,7 +144,7 @@ func TestTreeProtoBitcoinRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, encoded.AssetRef)
 	for _, node := range encoded.Nodes {
-		require.Empty(t, node.SigningTweak)
+		require.Empty(t, node.InputAssetRoot)
 		require.Zero(t, node.AssetAmount)
 		require.Empty(t, node.AssetCommitmentRoot)
 	}
@@ -167,11 +178,18 @@ func TestTreeFromProtoRejectsIncompleteAssetData(t *testing.T) {
 			wantErr: "asset_ref",
 		},
 		{
-			name: "missing signing tweak",
+			name: "missing input asset root",
 			mutate: func(encoded *VTXOTree) {
-				encoded.Nodes[0].SigningTweak = nil
+				encoded.Nodes[0].InputAssetRoot = nil
 			},
-			wantErr: "signing tweak",
+			wantErr: "input asset root",
+		},
+		{
+			name: "missing sweep root",
+			mutate: func(encoded *VTXOTree) {
+				encoded.SweepTapscriptRoot = nil
+			},
+			wantErr: "sweep tapscript root",
 		},
 		{
 			name: "missing asset amount",
