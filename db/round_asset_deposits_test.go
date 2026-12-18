@@ -159,6 +159,12 @@ func TestRoundAssetDepositCheckpoint(t *testing.T) {
 	spender, err := depositStore.AssetDepositRound(ctx, "alice-1")
 	require.NoError(t, err)
 	require.Equal(t, roundID.String(), spender)
+	spender, roundStatus, err := depositStore.AssetDepositRoundStatus(
+		ctx, "alice-1",
+	)
+	require.NoError(t, err)
+	require.Equal(t, roundID.String(), spender)
+	require.Equal(t, RoundStatusInputSigSent, roundStatus)
 
 	restored, restoredState, err := roundStore.FetchState(ctx, roundID)
 	require.NoError(t, err)
