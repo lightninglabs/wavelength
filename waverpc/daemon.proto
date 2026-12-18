@@ -3232,6 +3232,20 @@ message ArmVHTLCRecoveryRequest {
 
     // max_fee_rate_sat_per_kw caps the final exit spend fee rate.
     int32 max_fee_rate_sat_per_kw = 18;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment root the
+    // vHTLC output commits to beside its policy tree. Set it, with
+    // taproot_asset_ref and taproot_asset_amount, for a vHTLC that carries
+    // asset units; leave all three unset for a Bitcoin vHTLC. When all three
+    // are unset and the VTXO is in this wallet with assets, they are read
+    // from the wallet's record of it.
+    bytes taproot_asset_root = 19;
+
+    // taproot_asset_ref identifies the asset the vHTLC carries.
+    string taproot_asset_ref = 20;
+
+    // taproot_asset_amount is the number of asset units the vHTLC carries.
+    uint64 taproot_asset_amount = 21;
 }
 
 message ArmVHTLCRecoveryResponse {
