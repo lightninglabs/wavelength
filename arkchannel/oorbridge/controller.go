@@ -404,9 +404,16 @@ func (c *Controller) SettleCooperativeClose(ctx context.Context,
 	if !ok {
 		return c.waitForOORCompletion(ctx, settlement.TxID)
 	}
+	sessionID := [32]byte(started.SessionID)
 	if len(prepared.CheckpointPSBTs) != 1 {
-		return fmt.Errorf("cooperative close OOR has %d checkpoints, "+
-			"expected one", len(prepared.CheckpointPSBTs))
+		return c.abortPreparedClose(
+			ctx, sessionID,
+			fmt.Errorf(
+				"cooperative close OOR has %d checkpoints, "+
+					"expected one",
+				len(prepared.CheckpointPSBTs),
+			),
+		)
 	}
 	checkpoint, err := psbtutil.Serialize(
 		prepared.CheckpointPSBTs[0],
@@ -416,8 +423,11 @@ func (c *Controller) SettleCooperativeClose(ctx context.Context,
 			err)
 	}
 	if !bytes.Equal(checkpoint, settlement.Proposal.Transaction) {
-		return fmt.Errorf("prepared cooperative close checkpoint " +
-			"does not match hub authorization")
+		return c.abortPreparedClose(
+			ctx, sessionID, fmt.Errorf("prepared cooperative "+
+				"close checkpoint does not match hub "+
+				"authorization"),
+		)
 	}
 	// CommitPrepared releases the first client signature request.
 	// A hub signature is not proof of current wallet registration.
@@ -433,7 +443,7 @@ func (c *Controller) SettleCooperativeClose(ctx context.Context,
 		return fmt.Errorf("client refresh policy changed since quote")
 	}
 	if err := c.driveSession(
-		ctx, [32]byte(started.SessionID), &oor.CommitPreparedEvent{},
+		ctx, sessionID, &oor.CommitPreparedEvent{},
 	); err != nil {
 
 		// A second caller may have committed the exact session
@@ -448,7 +458,25 @@ func (c *Controller) SettleCooperativeClose(ctx context.Context,
 		}
 	}
 
-	return c.waitForOORCompletion(ctx, [32]byte(started.SessionID))
+	return c.waitForOORCompletion(ctx, sessionID)
+}
+
+// abortPreparedClose releases a prepared close session that can never be
+// committed, because its deterministic checkpoint does not match the hub
+// authorization. The session has not crossed its point of no return, so the
+// abort proves the channel VTXO unspent and lets the channel fall back to
+// force close. A concurrent commit still wins, and is observed as usual.
+func (c *Controller) abortPreparedClose(ctx context.Context, sessionID [32]byte,
+	cause error) error {
+
+	abortErr := c.driveSession(ctx, sessionID, &oor.AbortPreparedEvent{
+		Reason: cause.Error(),
+	})
+	if abortErr != nil {
+		return errors.Join(cause, abortErr)
+	}
+
+	return c.waitForOORCompletion(ctx, sessionID)
 }
 
 // AbortPreparedOOR aborts only a pre-PONR transfer and waits until that fact is
@@ -625,6 +653,15 @@ func (c *Controller) waitForOORCompletion(ctx context.Context,
 			return nil
 
 		case *oor.Failed:
+			// Only a failure before the operator co-signed proves
+			// the channel VTXO unspent. A later failure leaves the
+			// close outcome unknown, so it stays an ordinary error.
+			prePONR := arkchannel.ErrCooperativeCloseFailedPrePONR
+			if state.PrePONR {
+				return fmt.Errorf("%w: %s", prePONR,
+					state.Reason)
+			}
+
 			return fmt.Errorf("cooperative close OOR failed: %s",
 				state.Reason)
 

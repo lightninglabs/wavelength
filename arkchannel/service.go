@@ -527,6 +527,16 @@ func (s *Service) authorizeEvent(ctx context.Context, id ID, event Event,
 		*CooperativeCloseAborted:
 		return s.requireOriginParty(origin, PartyClient, event)
 
+	case *CooperativeCloseFailed:
+		// Only the client runs the close OOR, so only its own session
+		// can prove the failure. A peer's claim is not evidence.
+		if origin != eventOriginLocal {
+			return fmt.Errorf("%T requires local OOR evidence",
+				event)
+		}
+
+		return s.requireOriginParty(origin, PartyClient, event)
+
 	case *ExpirePrePONR, *FundingCanceled, *ChannelActive, *Materialize,
 		*SourceExpiring, *CooperativeCloseSigned,
 		*CooperativeCloseFinalized, *CooperativeCloseObserved,

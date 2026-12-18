@@ -194,6 +194,22 @@ type CooperativeClosePublished struct {
 
 func (*CooperativeClosePublished) eventSealed() {}
 
+// ErrCooperativeCloseFailedPrePONR means the cooperative-close OOR failed
+// before the operator co-signed it. The channel-policy VTXO is then provably
+// unspent, so the channel can fall back to force close instead of waiting for
+// the source batch to expire.
+var ErrCooperativeCloseFailedPrePONR = errors.New("cooperative close OOR " +
+	"failed before point of no return")
+
+// CooperativeCloseFailed records local OOR evidence that the authorized
+// cooperative close failed before its point of no return. The fixed close
+// session cannot be retried, so the channel falls back to materialization.
+type CooperativeCloseFailed struct {
+	TxID chainhash.Hash
+}
+
+func (*CooperativeCloseFailed) eventSealed() {}
+
 // CooperativeCloseFinalized records that one endpoint archived its lnd
 // channel after the OOR close finalized.
 type CooperativeCloseFinalized struct{}
