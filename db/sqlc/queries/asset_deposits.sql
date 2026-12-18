@@ -95,7 +95,7 @@ ORDER BY input_index;
 -- name: GetAssetDepositRound :one
 -- GetAssetDepositRound returns the round that spends a deposit. A failed round
 -- never broadcast its commitment, so it leaves the deposit free to board again.
-SELECT rad.round_id, r.status
+SELECT rad.round_id, r.status, r.confirmation_height
 FROM round_asset_deposits AS rad
 JOIN rounds AS r ON r.round_id = rad.round_id
 WHERE rad.request_id = $1 AND r.status != 'failed'
