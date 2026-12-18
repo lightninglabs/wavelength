@@ -2,6 +2,7 @@ package arkchannel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -497,7 +498,7 @@ func (s *Service) authorizeEvent(ctx context.Context, id ID, event Event,
 
 	switch event := event.(type) {
 	case *OORPreparationStarted, *BindVTXO, *BackingSigned,
-		*OORFinalized, *OORAborted:
+		*OORFinalized, *OORAborted, *OORUnresolved:
 		return s.requireOriginParty(origin, terms.Funder, event)
 
 	case *FundingFinalized:
@@ -651,7 +652,26 @@ func (s *Service) executeAction(ctx context.Context, id ID,
 				"unavailable")
 		}
 
-		return h.CommitPreparedOOR(ctx, id, action.Terms, action.Source)
+		err := h.CommitPreparedOOR(ctx, id, action.Terms, action.Source)
+		if !errors.Is(err, ErrOORPostPONRFailure) {
+			return err
+		}
+
+		// The outcome is already recorded. A replay re-observes the
+		// session and still fails, so the resume worker keeps retrying
+		// at debug level until an incoming self-transfer resolves it.
+		if action.Unresolved {
+			return fmt.Errorf("funding OOR outcome awaiting "+
+				"resolution: %w", err)
+		}
+
+		// Record the unknown outcome without executing the pending
+		// action again, then report the failure this one time.
+		_, recordErr := s.recordEvent(ctx, id, &OORUnresolved{
+			SessionID: action.Source.OORSessionID,
+		}, eventOriginLocal)
+
+		return errors.Join(err, recordErr)
 
 	case *PrepareRecovery:
 		if h.PrepareChannelRecovery == nil {
