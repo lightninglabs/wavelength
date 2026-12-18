@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -85,6 +86,32 @@ type cooperativeCloseOperationLock struct {
 type cooperativeCloseOperation struct {
 	mu   sync.Mutex
 	refs uint32
+}
+
+// lockAction takes the channel's close lock for one durable action and returns
+// the row read under it. The unlock function is nil when the row is no longer
+// in a phase that derives the action. A resume worker and a user call can both
+// derive the same action; the one that waited behind the other must not act
+// on a phase that has since moved on, for example quiesce a link the first
+// one already restored by aborting the close.
+func (l *cooperativeCloseOperationLock) lockAction(ctx context.Context,
+	sink CooperativeCloseStateSink, id arkchannel.ID,
+	phases ...arkchannel.Phase) (arkchannel.Record, func(), error) {
+
+	unlock := l.lock(id)
+	record, err := sink.GetChannel(ctx, id)
+	if err != nil {
+		unlock()
+
+		return arkchannel.Record{}, nil, err
+	}
+	if !slices.Contains(phases, record.Snapshot.Phase) {
+		unlock()
+
+		return record, nil, nil
+	}
+
+	return record, unlock, nil
 }
 
 func (l *cooperativeCloseOperationLock) lock(id arkchannel.ID) func() {
@@ -323,14 +350,11 @@ func NewClientCooperativeCloseProcess(cfg ClientCooperativeCloseConfig) (
 func (p *ClientCooperativeCloseProcess) RequestCooperativeClose(
 	ctx context.Context, id arkchannel.ID) (arkchannel.Record, error) {
 
-	unlock := p.locks.lock(id)
-	defer unlock()
-
 	service, err := p.stateSink()
 	if err != nil {
 		return arkchannel.Record{}, err
 	}
-	record, err := service.GetChannel(ctx, id)
+	record, err := p.recordCloseRequest(ctx, service, id)
 	if err != nil {
 		return arkchannel.Record{}, err
 	}
@@ -338,8 +362,27 @@ func (p *ClientCooperativeCloseProcess) RequestCooperativeClose(
 		record.Snapshot.CooperativeClose != nil {
 		return record, nil
 	}
+
+	// Each close action takes the lock itself, as it does when a resume
+	// worker runs it, so the request does not hold it here.
+	return service.ResumeChannelAction(ctx, id)
+}
+
+// recordCloseRequest quotes and stores the payout destinations once under the
+// channel's close lock.
+func (p *ClientCooperativeCloseProcess) recordCloseRequest(ctx context.Context,
+	service CooperativeCloseStateSink, id arkchannel.ID) (arkchannel.Record,
+	error) {
+
+	unlock := p.locks.lock(id)
+	defer unlock()
+
+	record, err := service.GetChannel(ctx, id)
+	if err != nil {
+		return arkchannel.Record{}, err
+	}
 	if record.Snapshot.CooperativeCloseRequest != nil {
-		return service.ResumeChannelAction(ctx, id)
+		return record, nil
 	}
 	clientScript, err := p.delivery(ctx, id)
 	if err != nil {
@@ -355,7 +398,11 @@ func (p *ClientCooperativeCloseProcess) RequestCooperativeClose(
 			"cooperative close terms")
 	}
 
-	return service.RequestCooperativeClose(ctx, id, request)
+	return service.RecordLocalEvent(
+		ctx, id, &arkchannel.RequestCooperativeClose{
+			Request: request,
+		},
+	)
 }
 
 // NegotiateCooperativeClose quiesces both endpoints, reconciles their native
@@ -369,10 +416,14 @@ func (p *ClientCooperativeCloseProcess) NegotiateCooperativeClose(
 	if err != nil {
 		return err
 	}
-	localRecord, err := service.GetChannel(ctx, id)
-	if err != nil {
+	localRecord, unlock, err := p.locks.lockAction(
+		ctx, service, id, arkchannel.PhaseCoopClosing,
+	)
+	if err != nil || unlock == nil {
 		return err
 	}
+	defer unlock()
+
 	settlement := localRecord.Snapshot.CooperativeClose
 	if settlement == nil {
 		localState, err := p.quiesce(
@@ -452,10 +503,15 @@ func (p *ClientCooperativeCloseProcess) PublishCooperativeClose(
 	if err != nil {
 		return err
 	}
-	record, err := service.GetChannel(ctx, id)
-	if err != nil {
+	record, unlock, err := p.locks.lockAction(
+		ctx, service, id, arkchannel.PhaseCoopCloseSigned,
+		arkchannel.PhaseClosed,
+	)
+	if err != nil || unlock == nil {
 		return err
 	}
+	defer unlock()
+
 	snapshot := record.Snapshot
 	if snapshot.Source == nil || snapshot.Backing == nil ||
 		snapshot.CooperativeCloseRequest == nil {
@@ -495,6 +551,18 @@ func (p *ClientCooperativeCloseProcess) FinalizeCooperativeClose(
 	backing arkchannel.Backing, source arkchannel.VTXOBinding,
 	request arkchannel.CooperativeCloseRequest,
 	settlement arkchannel.CooperativeClose) error {
+
+	service, err := p.stateSink()
+	if err != nil {
+		return err
+	}
+	_, unlock, err := p.locks.lockAction(
+		ctx, service, id, arkchannel.PhaseCoopClosePublished,
+	)
+	if err != nil || unlock == nil {
+		return err
+	}
+	defer unlock()
 
 	return p.finalizePublishedClose(
 		ctx, id, terms, backing, source, request, settlement,
@@ -957,7 +1025,7 @@ func (p *HubCooperativeCloseProcess) resumeSettlement(ctx context.Context,
 			"close from %s", record.Snapshot.Phase)
 	}
 	snapshot := record.Snapshot
-	err = p.FinalizeCooperativeClose(
+	err = p.finalizeCooperativeClose(
 		ctx, id, snapshot.Terms, *snapshot.Backing, *snapshot.Source,
 		*snapshot.CooperativeCloseRequest, *snapshot.CooperativeClose,
 	)
@@ -1002,13 +1070,49 @@ func (p *HubCooperativeCloseProcess) NegotiateCooperativeClose(
 	source arkchannel.VTXOBinding, backing arkchannel.Backing,
 	request arkchannel.CooperativeCloseRequest) error {
 
-	_, err := p.quiesce(ctx, id, terms, source, backing, request)
+	service, err := p.stateSink()
+	if err != nil {
+		return err
+	}
+	_, unlock, err := p.locks.lockAction(
+		ctx, service, id, arkchannel.PhaseCoopClosing,
+	)
+	if err != nil || unlock == nil {
+		return err
+	}
+	defer unlock()
+
+	_, err = p.quiesce(ctx, id, terms, source, backing, request)
 
 	return err
 }
 
 // FinalizeCooperativeClose archives the hub's lnd record and closes its FSM.
 func (p *HubCooperativeCloseProcess) FinalizeCooperativeClose(
+	ctx context.Context, id arkchannel.ID, terms arkchannel.Terms,
+	backing arkchannel.Backing, source arkchannel.VTXOBinding,
+	request arkchannel.CooperativeCloseRequest,
+	settlement arkchannel.CooperativeClose) error {
+
+	service, err := p.stateSink()
+	if err != nil {
+		return err
+	}
+	_, unlock, err := p.locks.lockAction(
+		ctx, service, id, arkchannel.PhaseCoopClosePublished,
+	)
+	if err != nil || unlock == nil {
+		return err
+	}
+	defer unlock()
+
+	return p.finalizeCooperativeClose(
+		ctx, id, terms, backing, source, request, settlement,
+	)
+}
+
+// finalizeCooperativeClose archives the hub close under the caller's lock.
+func (p *HubCooperativeCloseProcess) finalizeCooperativeClose(
 	ctx context.Context, id arkchannel.ID, terms arkchannel.Terms,
 	backing arkchannel.Backing, source arkchannel.VTXOBinding,
 	request arkchannel.CooperativeCloseRequest,
