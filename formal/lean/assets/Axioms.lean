@@ -26,3 +26,13 @@ import Assets
 #print axioms Assets.bound_timeLocked
 #print axioms Assets.production_accepts_spendable
 #print axioms Assets.tweak_unbound
+#print axioms Assets.asset_guard
+#print axioms Assets.admission_unsound
+#print axioms Assets.admission_sound_btc
+#print axioms Assets.leaveIntended_sound
+#print axioms Assets.order_sorted
+#print axioms Assets.topk
+#print axioms Assets.select_complete
+#print axioms Assets.deepFirst_fails
+#print axioms Assets.selection_incomplete
+#print axioms Assets.capacity_room
