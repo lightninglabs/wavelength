@@ -10,7 +10,9 @@ import (
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/internal/leanvectors"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,11 +25,10 @@ import (
 // asset VTXOs to a leave is pinned on the daemon's leave callers in the waved
 // replay.
 //
-// Depth-blind asset selection has no vectors here. A Descriptor carries no
-// proof path depth and the refusal happens later, in the transfer builder,
-// so a replay could only compose selection with a test-local copy of that
-// refusal, and no fix to selection could clear it. The model refutes
-// depth-aware completeness in Lean (selection_incomplete) instead.
+// The select_room vectors replay selection with the daemon's path check,
+// composed with the transfer builder's refusal of a piece without room. Both
+// run tapassets.ValidateOORPathCapacity on a proof path of the candidate's
+// depth, so the replay checks the production rule, not a copy of it.
 var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanVTXOStatuses maps the Lean status names to durable statuses.
@@ -152,6 +153,7 @@ type leanCandidate struct {
 	Root     bool   `json:"root"`
 	RefMatch bool   `json:"ref_match"`
 	Pkg      bool   `json:"pkg"`
+	Depth    int    `json:"depth"`
 }
 
 // leanSelectVector is one selection vector.
@@ -179,6 +181,8 @@ var leanSelectErrors = map[string]*regexp.Regexp{
 		`\d+ asset VTXOs`),
 	"short": regexp.MustCompile(`^insufficient spendable funds: need ` +
 		`\d+ asset units`),
+	"pathCapacity": regexp.MustCompile(`^build: asset proofs exceed ` +
+		`the bounds of an OOR transfer`),
 }
 
 // leanCandidates builds the descriptors of a selection vector. A matching
@@ -212,14 +216,55 @@ func leanCandidates(cs []leanCandidate) []*Descriptor {
 	return descs
 }
 
-// leanSelect runs SelectAssetVTXOCandidates on a vector.
-func leanSelect(v leanSelectVector) (*leanSelection, error) {
+// leanProofPath builds a proof path with depth unconfirmed steps. The bytes
+// are placeholders: the path check reads only the step count and sizes.
+func leanProofPath(depth int) *customanchor.ProofPath {
+	path := &customanchor.ProofPath{ConfirmedBaseProof: []byte{0x01}}
+	for range depth {
+		path.Steps = append(path.Steps, customanchor.ProofPathStep{
+			TransitionProof: []byte{0x01},
+		})
+	}
+
+	return path
+}
+
+// leanPathRoom returns the daemon's AssetTransferRoom for a vector's
+// candidates: the transfer builder's path check on a path of each
+// candidate's depth.
+func leanPathRoom(cs []leanCandidate) AssetTransferRoom {
+	depths := make(map[uint32]int, len(cs))
+	for _, c := range cs {
+		depths[c.Idx] = c.Depth
+	}
+
+	return func(desc *Descriptor) error {
+		return tapassets.ValidateOORPathCapacity(
+			leanProofPath(depths[desc.Outpoint.Index]),
+		)
+	}
+}
+
+// leanSelect runs SelectAssetVTXOCandidates on a vector. With room set it
+// selects with that path check, then refuses the selection as the transfer
+// builder would if any selected piece has no room.
+func leanSelect(v leanSelectVector,
+	room AssetTransferRoom) (*leanSelection, error) {
+
 	selected, total, err := SelectAssetVTXOCandidates(
 		leanCandidates(v.Candidates), leanAssetRef, v.Target,
-		v.MaxInputs, nil,
+		v.MaxInputs, room,
 	)
 	if err != nil {
 		return nil, err
+	}
+	for _, desc := range selected {
+		if room == nil {
+			break
+		}
+		if err := room(desc); err != nil {
+			return nil, fmt.Errorf("build: %w", err)
+		}
 	}
 
 	out := &leanSelection{Selected: []uint32{}, Total: total}
@@ -263,7 +308,8 @@ func matchLeanSelect(t *testing.T, want leanvectors.Result, got *leanSelection,
 
 // TestLeanAssetVectors replays the Lean VTXO vectors: CheckForfeitAdmission
 // against its status-only contract, the FSM's answers to PendingForfeitEvent
-// and SpendReserveEvent, and asset selection. The set of disagreements must
+// and SpendReserveEvent, and asset selection with and without the daemon's
+// path check. The set of disagreements must
 // equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
@@ -336,11 +382,15 @@ func TestLeanAssetVectors(t *testing.T) {
 		}
 	}
 
-	for _, vector := range leanvectors.Load(t, "select") {
+	for _, vector := range leanvectors.Load(t, "select", "select_room") {
 		var v leanSelectVector
 		vector.Decode(t, &v)
 
-		got, err := leanSelect(v)
+		var room AssetTransferRoom
+		if vector.Kind == "select_room" {
+			room = leanPathRoom(v.Candidates)
+		}
+		got, err := leanSelect(v, room)
 		record(vector.ID, matchLeanSelect(t, v.Result, got, err))
 	}
 

@@ -8,7 +8,7 @@ Transcribes `vtxo/forfeit_admission.go` (`CheckForfeitAdmission`), the
 `PendingForfeitEvent` and `SpendReserveEvent` handlers in
 `vtxo/transitions.go`, `vtxo/asset_selection.go`
 (`SelectAssetVTXOCandidates`), and `tapassets/oor_transfer.go`
-(`validateOORPathCapacity`).
+(`ValidateOORPathCapacity`).
 -/
 set_option linter.deprecated false
 
@@ -245,7 +245,10 @@ def amtSum : List Cand → Nat
 /-- satSum is Go's saturating uncapped total. -/
 def satSum (cs : List Cand) : Nat := min (amtSum cs) u64max
 
-/-- select is `SelectAssetVTXOCandidates`, returning indices and total. -/
+/--
+select is `SelectAssetVTXOCandidates` with a nil `hasRoom`, returning indices
+and total.
+-/
 def select (cs : List Cand) (target maxIn : Nat) :
     Except SelErr (List Nat × Nat) :=
   if target = 0 then .error .noTarget
@@ -266,22 +269,27 @@ def maxPathDepth : Nat := 64
 def Cand.hasRoom (c : Cand) : Bool := decide (c.depth + 2 ≤ maxPathDepth)
 
 /--
-selectThenBuild is the production composition: select by units alone, then
-the transfer builder refuses a selected piece without room for two steps.
+selectRoom is `SelectAssetVTXOCandidates` with the daemon's `hasRoom`, which
+applies the transfer builder's path check: it selects among the pieces with
+room only.
+-/
+def selectRoom (cs : List Cand) (target maxIn : Nat) :
+    Except SelErr (List Nat × Nat) :=
+  select (cs.filter Cand.hasRoom) target maxIn
+
+/--
+selectThenBuild is the production composition: select among the pieces with
+room, then the transfer builder refuses a selected piece without room for
+two steps.
 -/
 def selectThenBuild (cs : List Cand) (target maxIn : Nat) :
     Except SelErr (List Nat × Nat) :=
-  match select cs target maxIn with
+  match selectRoom cs target maxIn with
   | .error e => .error e
   | .ok (sel, t) =>
     if sel.all (fun i => cs.any (fun c => c.idx == i && c.hasRoom)) then
       .ok (sel, t)
     else .error .pathCapacity
-
-/-- selectIntended selects among the pieces with room only. -/
-def selectIntended (cs : List Cand) (target maxIn : Nat) :
-    Except SelErr (List Nat × Nat) :=
-  select (cs.filter Cand.hasRoom) target maxIn
 
 /-- before_trans: the selection order is transitive. -/
 theorem before_trans (a b c : Cand) :
@@ -400,6 +408,93 @@ def SelectionComplete : Prop :=
     amtSum cs ≤ u64max →
     ∃ r, selectThenBuild cs target maxIn = .ok r
 
+/-- amtSum_perm: reordering candidates keeps their unit total. -/
+theorem amtSum_perm {a b : List Cand} (h : a.Perm b) :
+    amtSum a = amtSum b := by
+  induction h with
+  | nil => rfl
+  | cons x _ ih => simp [amtSum, ih]
+  | swap x y l => simp [amtSum]; omega
+  | trans _ _ ih1 ih2 => omega
+
+/-- amtSum_sublist: dropping candidates never raises their unit total. -/
+theorem amtSum_sublist {a b : List Cand} (h : a.Sublist b) :
+    amtSum a ≤ amtSum b := by
+  induction h with
+  | slnil => simp [amtSum]
+  | cons x _ ih => simp [amtSum]; omega
+  | cons_cons x _ ih => simp [amtSum]; omega
+
+/-- mem_order: a candidate in the selection order is one of the inputs. -/
+theorem mem_order {c : Cand} {cs : List Cand} (h : c ∈ order cs) :
+    c ∈ cs := by
+  unfold order at h
+  exact (List.mem_filter.1 ((List.mergeSort_perm _ _).mem_iff.1 h)).1
+
+/-- selLoop_mem: the loop selects only what it started with or was given. -/
+theorem selLoop_mem {target maxIn : Nat} :
+    ∀ {l sel : List Cand} {t : Nat} {sel' : List Cand} {t' : Nat},
+      selLoop target maxIn l sel t = .done sel' t' →
+      ∀ c ∈ sel', c ∈ sel ∨ c ∈ l := by
+  intro l
+  induction l with
+  | nil => intro sel t sel' t' h; simp [selLoop] at h
+  | cons x xs ih =>
+    intro sel t sel' t' h c hc
+    unfold selLoop at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · simp only [LoopRes.done.injEq] at h
+          obtain ⟨rfl, -⟩ := h
+          simp at hc
+          rcases hc with hc | hc
+          · exact .inl hc
+          · exact .inr (by simp [hc])
+        · rcases ih h c hc with hc' | hc'
+          · simp at hc'
+            rcases hc' with hc' | hc'
+            · exact .inl hc'
+            · exact .inr (by simp [hc'])
+          · exact .inr (by simp [hc'])
+
+/--
+selection_complete: `SelectionComplete` holds. Selection draws only from the
+pieces with room, so it succeeds whenever they cover the target
+(`select_complete`), and the builder then refuses none of what it took.
+-/
+theorem selection_complete : SelectionComplete := by
+  intro cs target maxIn ht hm ⟨s, hsub, hlen, hcov⟩ hb
+  have hbl : amtSum (order (cs.filter Cand.hasRoom)) ≤ u64max := by
+    have := amtSum_sublist
+      ((List.filter_sublist (p := Cand.spendable)
+        (l := cs.filter Cand.hasRoom)).trans
+        (List.filter_sublist (l := cs)))
+    rw [order, amtSum_perm (List.mergeSort_perm _ _)]
+    omega
+  have htop := topk (order_sorted (cs.filter Cand.hasRoom)) hsub hlen
+  obtain ⟨sel, t, hd⟩ := selLoop_done (target := target) (maxIn := maxIn)
+    (l := order (cs.filter Cand.hasRoom)) (sel := []) (t := 0) ht
+    (by simp; omega) (by omega)
+  have hall : (sel.map (·.idx)).all
+      (fun i => cs.any (fun c => c.idx == i && c.hasRoom)) = true := by
+    simp only [List.all_eq_true, List.mem_map, List.any_eq_true,
+      Bool.and_eq_true, beq_iff_eq]
+    rintro i ⟨c, hc, rfl⟩
+    rcases selLoop_mem hd c hc with hc' | hc'
+    · simp at hc'
+    · have := List.mem_filter.1 (mem_order hc')
+      exact ⟨c, this.1, rfl, this.2⟩
+  refine ⟨(sel.map (·.idx), t), ?_⟩
+  unfold selectThenBuild selectRoom select
+  rw [if_neg (by omega), if_neg (by omega)]
+  simp only
+  rw [hd]
+  simp only
+  rw [if_pos hall]
+
 /-- deepFirst is one deep piece of 10 units beside two shallow 5s. -/
 def deepFirst : List Cand :=
   [⟨0, 10, true, true, true, 63⟩, ⟨1, 5, true, true, true, 0⟩,
@@ -424,29 +519,20 @@ theorem order_deepShallow :
   exact List.mergeSort_of_pairwise (by decide)
 
 /--
-deepFirst_fails: the two shallow pieces cover 10 units within two inputs,
-but selection takes the deep piece alone and the transfer refuses it.
-Selection is deterministic, so every retry fails the same way.
+deepFirst_built: depth-blind selection takes the deep piece alone, which the
+transfer refuses on every retry; selection among the pieces with room takes
+the two shallow pieces, and the transfer is built.
 -/
-theorem deepFirst_fails :
-    selectThenBuild deepFirst 10 2 = .error .pathCapacity ∧
-      selectIntended deepFirst 10 2 = .ok ([1, 2], 10) := by
+theorem deepFirst_built :
+    select deepFirst 10 2 = .ok ([0], 10) ∧
+      selectThenBuild deepFirst 10 2 = .ok ([1, 2], 10) := by
   constructor
-  · unfold selectThenBuild select
+  · unfold select
     rw [order_deepFirst]
     rfl
-  · unfold selectIntended select
+  · unfold selectThenBuild selectRoom select
     rw [order_deepShallow]
     rfl
-
-/-- selection_incomplete: `SelectionComplete` is false. -/
-theorem selection_incomplete : ¬ SelectionComplete := by
-  intro h
-  have := h deepFirst 10 2 (by decide) (by decide)
-    ⟨deepShallow, by rw [order_deepShallow]; decide, by decide,
-      by decide⟩ (by decide)
-  rw [deepFirst_fails.1] at this
-  simp at this
 
 /-! ## Proof path room for an out-of-round transfer -/
 
@@ -463,13 +549,13 @@ def levelOverhead : Nat := 48
 def pathSize (base : Nat) (steps : List Nat) : Nat :=
   levelOverhead + base + (steps.map (4 + ·)).sum
 
-/-- PathErr names each rejection of `validateOORPathCapacity`. -/
+/-- PathErr names each rejection of `ValidateOORPathCapacity`. -/
 inductive PathErr where
   | depth
   | size
   deriving DecidableEq, Repr
 
-/-- oorPathCapacity is `validateOORPathCapacity`. -/
+/-- oorPathCapacity is `ValidateOORPathCapacity`. -/
 def oorPathCapacity (base : Nat) (steps : List Nat) : Except PathErr Unit :=
   if steps.length + 2 > maxPathDepth then .error .depth
   else if pathSize base steps + 2 * (4 + maxStepSize) > maxPathSize then
