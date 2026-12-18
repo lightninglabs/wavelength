@@ -18,21 +18,38 @@ import (
 
 // leanKnownDivergences lists every Lean vector on which the asset tree
 // checks are known to disagree with the model, keyed by vector ID, with the
-// reason. Each entry is a tree whose node signing tweak commits to a script
-// leaf other than the operator's sweep leaf. AssetTreeContext.Validate only
-// checks that a tweak is 32 bytes, and ValidateChildScripts derives each
-// child's expected output script from that same tweak, so the client accepts
-// an output that anyone can spend through the extra leaf before expiry.
-var leanKnownDivergences = map[string]string{
-	"asset_tree/spendable-root": "root tweak commits to an OP_TRUE " +
-		"leaf beside its asset root and is accepted",
-	"asset_tree/spendable-branch": "branch tweak commits to an " +
-		"OP_TRUE leaf beside its asset root and is accepted",
-	"asset_tree/spendable-leaf": "leaf tweak commits to an OP_TRUE " +
-		"leaf beside its asset root and is accepted",
-	"asset_tree/opaque-branch": "branch tweak is an opaque 32-byte " +
-		"value with no sweep leaf preimage and is accepted",
+// exact difference the replay reports. Each entry is a tree whose node
+// signing tweak commits to a script leaf other than the operator's sweep
+// leaf. AssetTreeContext.Validate only checks that a tweak is 32 bytes, and
+// ValidateChildScripts derives each child's expected output script from that
+// same tweak, so the client accepts an output that anyone can spend through
+// the extra leaf before expiry.
+var leanKnownDivergences = map[string]leanvectors.Divergence{
+	"asset_tree/spendable-root": {
+		Diff: leanUnboundAccepted,
+		Reason: "root tweak commits to an OP_TRUE leaf beside its " +
+			"asset root",
+	},
+	"asset_tree/spendable-branch": {
+		Diff: leanUnboundAccepted,
+		Reason: "branch tweak commits to an OP_TRUE leaf beside " +
+			"its asset root",
+	},
+	"asset_tree/spendable-leaf": {
+		Diff: leanUnboundAccepted,
+		Reason: "leaf tweak commits to an OP_TRUE leaf beside its " +
+			"asset root",
+	},
+	"asset_tree/opaque-branch": {
+		Diff: leanUnboundAccepted,
+		Reason: "branch tweak is an opaque 32-byte value with no " +
+			"sweep leaf preimage",
+	},
 }
+
+// leanUnboundAccepted is the difference the replay reports when the child
+// script check accepts a tree the intended check refuses as unbound.
+const leanUnboundAccepted = "scripts accepted, want unbound"
 
 // leanTreeErrors maps each Lean tree rejection class to the message its Go
 // site produces. The checks wrap these with the path to the failing node.
@@ -59,6 +76,11 @@ var leanTreeErrors = map[string]*regexp.Regexp{
 	"valueShort": regexp.MustCompile(
 		`output value \d+ does not equal input value \d+$`,
 	),
+
+	// unbound has no production site yet. Any rejection that names the
+	// node's signing tweak counts, so a fix that refuses an unbound tweak
+	// clears the known divergences rather than moving them.
+	"unbound": regexp.MustCompile(`signing tweak`),
 }
 
 // leanTreeNode is one node of a tree vector, children in output order.
