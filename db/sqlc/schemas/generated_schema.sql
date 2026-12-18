@@ -1647,6 +1647,12 @@ CREATE TABLE round_vtxo_requests (
         OR
         (refresh_source_hash IS NOT NULL AND refresh_source_index IS NOT NULL
          AND refresh_source_index BETWEEN 0 AND 4294967295)
+    ), asset_ref TEXT, asset_amount BLOB
+    CHECK (
+        (asset_ref IS NULL AND asset_amount IS NULL)
+        OR
+        (asset_ref IS NOT NULL AND asset_amount IS NOT NULL
+         AND length(asset_amount) = 8)
     ),
 
     PRIMARY KEY (round_id, request_index),
