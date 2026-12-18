@@ -660,26 +660,52 @@ message GetBalanceResponse {
     // in-flight round or out-of-round spend (pending-forfeit,
     // forfeiting, spending). Excluded from vtxo_balance_sat and
     // total_confirmed_sat. Asset carriers are excluded, as from
-    // vtxo_balance_sat.
+    // vtxo_balance_sat; asset_balances reports them as pending.
     int64 vtxo_pending_sat = 9;
 
     // vtxo_unilateral_exit_sat is the value of VTXOs mid unilateral
     // exit, not yet swept. Excluded from vtxo_balance_sat and
     // total_confirmed_sat; reappears under onchain_wallet_confirmed_sat
     // once the sweep confirms. Asset carriers are excluded: an asset
-    // claim pays its carrier to the asset wallet.
+    // claim pays its carrier to the asset wallet, and asset_balances
+    // reports it as exiting.
     int64 vtxo_unilateral_exit_sat = 10;
 
-    // asset_balances reports live asset holdings separately from spendable
-    // Bitcoin. Carrier satoshis are excluded from vtxo_balance_sat.
+    // asset_balances reports asset holdings separately from Bitcoin: live,
+    // pending and exiting, each with its carrier satoshis. Carrier
+    // satoshis are excluded from vtxo_balance_sat, vtxo_pending_sat and
+    // vtxo_unilateral_exit_sat.
     repeated AssetBalance asset_balances = 11;
 }
 
-// AssetBalance is a confirmed live holding, not a claim of spend availability.
+// AssetBalance is a per-asset holding, not a claim of spend availability.
+// amount and carrier_sat count live holdings. The pending and exiting fields
+// count holdings that are still the wallet's but not spendable: pending ones
+// are being consumed by an in-flight round or out-of-round spend, and exiting
+// ones are mid unilateral exit. The three groups never overlap, so their sum
+// is the wallet's whole stake in the asset. An asset with only pending or
+// exiting holdings is listed with amount and carrier_sat of zero. Exits that
+// only recover a vHTLC are not the wallet's inventory and are left out of the
+// exiting fields, as they are from vtxo_unilateral_exit_sat.
 message AssetBalance {
     string asset_ref = 1;
     uint64 amount = 2;
     int64 carrier_sat = 3;
+
+    // pending_amount is the asset units of holdings being consumed by an
+    // in-flight round or out-of-round spend.
+    uint64 pending_amount = 4;
+
+    // pending_carrier_sat is the carrier satoshis under those holdings.
+    // They are not in vtxo_pending_sat, which counts Bitcoin only.
+    int64 pending_carrier_sat = 5;
+
+    // exiting_amount is the asset units of holdings mid unilateral exit.
+    uint64 exiting_amount = 6;
+
+    // exiting_carrier_sat is the carrier satoshis under those holdings.
+    // They are not in vtxo_unilateral_exit_sat, which counts Bitcoin only.
+    int64 exiting_carrier_sat = 7;
 }
 
 // VTXOStatus represents the lifecycle state of a virtual transaction
