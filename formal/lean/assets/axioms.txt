@@ -20,3 +20,7 @@
 'Assets.checkOutputs_ok' depends on axioms: [propext, Quot.sound]
 'Assets.leafOutputs_sound' depends on axioms: [propext, Quot.sound]
 'Assets.forfeit_covered' depends on axioms: [propext, Quot.sound]
+'Assets.intended_timeLocked' depends on axioms: [propext]
+'Assets.bound_timeLocked' does not depend on any axioms
+'Assets.production_accepts_spendable' does not depend on any axioms
+'Assets.tweak_unbound' does not depend on any axioms
