@@ -65,6 +65,12 @@ type FundingConfig struct {
 	NotifyFundingTimeout func(wire.OutPoint, *btcec.PublicKey)
 	ReportShortChannelID func(wire.OutPoint, lnwire.ShortChannelID) error
 
+	// ChannelStore is the channel store lnd's funding manager reads when
+	// it resumes pending funding at start. It defaults to the runtime
+	// database's store. A shared engine supplies a view that leaves out
+	// pending channels its host has quarantined.
+	ChannelStore chanstate.Store
+
 	MinChannelSize btcutil.Amount
 	MaxChannelSize btcutil.Amount
 }
@@ -209,6 +215,11 @@ func newFundingRuntime(runtimeCfg RuntimeConfig, switcher *htlcswitch.Switch,
 		maxChanSize = lndfunding.MaxBtcFundingAmountWumbo
 	}
 
+	var channelStore chanstate.Store = runtimeCfg.DB.ChannelStateDB()
+	if cfg.ChannelStore != nil {
+		channelStore = cfg.ChannelStore
+	}
+
 	manager, err := lndfunding.NewFundingManager(lndfunding.Config{
 		NoWumboChans:       false,
 		IDKey:              cfg.IdentityKey.PubKey,
@@ -220,7 +231,7 @@ func newFundingRuntime(runtimeCfg RuntimeConfig, switcher *htlcswitch.Switch,
 		},
 		FeeEstimator:            runtimeCfg.FeeEstimator,
 		Notifier:                virtualNotifier,
-		ChannelDB:               runtimeCfg.DB.ChannelStateDB(),
+		ChannelDB:               channelStore,
 		SignMessage:             cfg.KeyRing.SignMessage,
 		CurrentNodeAnnouncement: emptyNodeAnnouncement,
 		SendAnnouncement:        ignoreAnnouncement,
