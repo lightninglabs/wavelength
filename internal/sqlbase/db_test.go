@@ -330,6 +330,75 @@ func TestCursor(t *testing.T) {
 	)
 }
 
+// TestCursorPrevAfterMissedSeek asserts that a Seek past the last key
+// leaves the cursor there, as bbolt does: Next stays exhausted, Prev
+// returns the greatest key, and Delete removes nothing. wtxmgr walks its
+// block records backwards this way when it rolls back a reorg.
+func TestCursorPrevAfterMissedSeek(t *testing.T) {
+	t.Parallel()
+
+	db, _ := newTestDB(t)
+
+	keys := [][]byte{
+		{0x00, 0x00, 0x00, 0x6a},
+		{0x00, 0x00, 0x00, 0x6b},
+		{0x00, 0x00, 0x00, 0x6c},
+	}
+	update(t, db, func(b walletdb.ReadWriteBucket) error {
+		for _, k := range keys {
+			require.NoError(t, b.Put(k, k))
+		}
+
+		return nil
+	})
+
+	pastEnd := []byte{0xff, 0xff, 0xff, 0xff}
+	update(t, db, func(b walletdb.ReadWriteBucket) error {
+		c := b.ReadWriteCursor()
+
+		k, _ := c.Seek(pastEnd)
+		require.Nil(t, k)
+
+		k, _ = c.Next()
+		require.Nil(t, k)
+
+		// A Delete at the missed position is a no-op.
+		require.NoError(t, c.Delete())
+
+		c = b.ReadWriteCursor()
+		k, _ = c.Seek(pastEnd)
+		require.Nil(t, k)
+
+		// Walking back from the missed seek visits every key.
+		for i := len(keys) - 1; i >= 0; i-- {
+			k, v := c.Prev()
+			require.Equal(t, keys[i], k)
+			require.Equal(t, keys[i], v)
+		}
+
+		k, _ = c.Prev()
+		require.Nil(t, k)
+
+		// A positioned cursor that misses behaves the same.
+		c.First()
+		k, _ = c.Seek(pastEnd)
+		require.Nil(t, k)
+		k, _ = c.Prev()
+		require.Equal(t, keys[len(keys)-1], k)
+
+		return nil
+	})
+
+	require.NoError(t, db.View(func(tx walletdb.ReadTx) error {
+		b := tx.ReadBucket(testBucket)
+		for _, k := range keys {
+			require.Equal(t, k, b.Get(k))
+		}
+
+		return nil
+	}, func() {}))
+}
+
 // TestUpdateRollback asserts a failed transaction leaves nothing
 // behind: everything the callback wrote before erroring is rolled back.
 func TestUpdateRollback(t *testing.T) {

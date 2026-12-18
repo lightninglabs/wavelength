@@ -169,6 +169,15 @@ func (c *readWriteCursor) Seek(seek []byte) ([]byte, []byte) {
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		// Keep the missed seek key as the position, as bbolt does, so
+		// a following Prev steps back to the greatest key before it
+		// while Next still returns nil. wtxmgr's reverse block
+		// iterator seeks past the last height and then calls Prev;
+		// without this it sees no blocks and a reorg rollback
+		// removes nothing.
+		c.currKey = make([]byte, len(seek))
+		copy(c.currKey, seek)
+
 		return nil, nil
 
 	case err != nil:
