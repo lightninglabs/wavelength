@@ -178,7 +178,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/db.<Symb
   have several rows. `UpdateReceive` writes the proofs in the transaction
   that moves the receive, so the wallet holds a receive's assets exactly
   when the receive reads confirmed.
-- `LatestMigrationVersion = 43` — current schema version.
+- `LatestMigrationVersion = 44` — current schema version.
 - `PendingIntentPersistenceStore` — implements `wallet.PendingIntentStore`,
   the persistence half of the generic restart-safe intent outbox (header
   `pending_intents` + per-kind detail tables + `pending_intent_anchors`).
@@ -532,6 +532,11 @@ when adding one.
   `session_id`, cascading delete from `oor_packages`) to store an immutable,
   optional versioned Taproot Asset transfer container alongside an outgoing
   finalized OOR package. Loaded lazily via `GetPackageAssetTransfer`.
+- `000044_round_vtxo_request_assets` — adds `asset_ref` and `asset_amount`
+  to `round_vtxo_requests`, set together or not at all, so a round restored
+  after its signature checkpoint keeps the asset each requested output
+  carries. The amount is an eight-byte big-endian uint64 like every other
+  asset amount column. Older rows read as Bitcoin requests.
 
 - `000021_round_admission_deadlines` — records accepted attempt expiry and
   closure separately from signature checkpoints. Deadline constraints only
