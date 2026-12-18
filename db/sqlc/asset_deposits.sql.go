@@ -10,6 +10,21 @@ import (
 	"database/sql"
 )
 
+const DeleteAssetDepositClaim = `-- name: DeleteAssetDepositClaim :execrows
+DELETE FROM asset_deposit_claims
+WHERE request_id = $1 AND status = 'claiming'
+`
+
+// DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+// stays.
+func (q *Queries) DeleteAssetDepositClaim(ctx context.Context, requestID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, DeleteAssetDepositClaim, requestID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const GetAssetDeposit = `-- name: GetAssetDeposit :one
 SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits WHERE request_id = $1
 `
