@@ -961,8 +961,10 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 		}
 
 		// Exclude recovery-only exit targets (not wallet liquidity).
-		// Absent the exit-job store, no such targets exist.
-		exitSat := vtxo.SumBalance(exiting)
+		// Absent the exit-job store, no such targets exist. Asset
+		// carriers are excluded either way: an asset exit pays its
+		// carrier to the asset wallet, not the on-chain wallet.
+		exitSat := vtxo.SumBitcoinBalance(exiting)
 		if r.server.ueStore != nil {
 			exitSat, err = sumWalletUnilateralExits(
 				ctx, exiting, r.server.ueStore,
@@ -1065,12 +1067,17 @@ type exitJobLookup interface {
 
 // sumWalletUnilateralExits sums unilateral-exit VTXOs that are wallet
 // inventory, excluding recovery-only targets (a non-standard exit policy,
-// e.g. a vHTLC refund) whose value is not spendable wallet liquidity.
+// e.g. a vHTLC refund) whose value is not spendable wallet liquidity, and
+// asset VTXOs, whose carrier the claim pays to the asset wallet.
 func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
 	jobs exitJobLookup) (btcutil.Amount, error) {
 
 	var total btcutil.Amount
 	for _, desc := range exiting {
+		if desc.TaprootAssetRoot != nil {
+			continue
+		}
+
 		job, err := jobs.GetJob(ctx, desc.Outpoint)
 
 		// No job: standard wallet exit.
