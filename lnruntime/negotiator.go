@@ -642,6 +642,21 @@ func (n *ChannelNegotiator) finishFunding(ctx context.Context,
 		return fmt.Errorf("funder OOR did not finalize after lnd " +
 			"safety barrier")
 	}
+
+	return n.FinishActivation(ctx, id, terms, source, backing)
+}
+
+// FinishActivation tells the hub that the funding OOR finalized and waits for
+// both lnd links to activate. It is the funder's ActivateChannel action, so a
+// restart or an expired caller replays it; the hub only learns OORFinalized
+// here, and both remote calls are idempotent.
+func (n *ChannelNegotiator) FinishActivation(ctx context.Context,
+	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
+	backing arkchannel.Backing) error {
+
+	if err := validateFundingRequest(ctx, id, terms, source); err != nil {
+		return err
+	}
 	if _, err := n.remote.ApplyChannelEvent(
 		ctx, id, &arkchannel.OORFinalized{
 			SessionID: source.OORSessionID,
@@ -649,11 +664,8 @@ func (n *ChannelNegotiator) finishFunding(ctx context.Context,
 	); err != nil {
 		return err
 	}
-	if err := n.waitForChannelActive(ctx, terms, backing); err != nil {
-		return err
-	}
 
-	return nil
+	return n.waitForChannelActive(ctx, terms, backing)
 }
 
 // PrepareChannelRecovery copies the finalized source package to both

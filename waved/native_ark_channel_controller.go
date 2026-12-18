@@ -303,6 +303,7 @@ func (c *ClientArkChannelController) startClient(ctx context.Context) error {
 	h.CancelChannel = negotiator.CancelChannel
 	h.NegotiateChannel = negotiator.NegotiateChannel
 	h.PrepareChannelRecovery = negotiator.PrepareChannelRecovery
+	h.FinishActivation = negotiator.FinishActivation
 	h.ValidatePreparedOOR = c.cfg.OOR.ValidatePreparedOOR
 	h.CommitPreparedOOR = c.cfg.OOR.CommitPreparedOOR
 	h.AbortPreparedOOR = c.cfg.OOR.AbortPreparedOOR

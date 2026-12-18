@@ -189,6 +189,7 @@ type statusPollCounterparty struct {
 	localService     *arkchannel.Service
 	peerRecoverySet  bool
 	recoveryInstalls int
+	oorFinalized     int
 	cancelBackend    *statusPollFundingBackend
 	abortAfterCancel bool
 }
@@ -265,6 +266,9 @@ func (p *statusPollCounterparty) ApplyChannelEvent(ctx context.Context,
 		}
 		p.peerRecoverySet = true
 	}
+	if _, ok := event.(*arkchannel.OORFinalized); ok {
+		p.oorFinalized++
+	}
 	if _, ok := event.(*arkchannel.OORAborted); ok &&
 		p.cancelBackend != nil {
 
@@ -316,6 +320,14 @@ func (p *statusPollCounterparty) InstallRecoveryPackage(context.Context,
 	p.recoveryInstalls++
 
 	return nil
+}
+
+// oorFinalizedCount returns the number of remote OORFinalized notices.
+func (p *statusPollCounterparty) oorFinalizedCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.oorFinalized
 }
 
 // recoveryInstallCount returns the number of remote package installations.
@@ -654,8 +666,85 @@ func TestRecoveryResumeDoesNotRecursivelyPrepare(t *testing.T) {
 	require.Equal(t, int32(1), recovery.installs.Load())
 	require.Equal(t, 1, remote.recoveryInstallCount())
 	require.True(t, record.Snapshot.RecoveryReady())
-	require.Equal(t, arkchannel.PhaseActivating, record.Snapshot.Phase)
+	require.Equal(t, arkchannel.PhaseActive, record.Snapshot.Phase)
 	require.Equal(t, int32(1), edges.activations.Load())
+	require.Equal(t, 1, remote.oorFinalizedCount())
+}
+
+// TestActivationResumeReplaysHubBarrier proves a client that stopped after
+// recording OORFinalized, but before telling the hub, completes activation on
+// restart. The hub learns OORFinalized only from the funder, so a resume that
+// only confirmed the backing would leave both endpoints short of Active.
+func TestActivationResumeReplaysHubBarrier(t *testing.T) {
+	t.Parallel()
+
+	terms, source, clientKey, hubKey := statusPollChannel(t)
+	coordinator := statusPollCoordinator(t)
+	bootstrap, err := arkchannel.NewService(
+		arkchannel.PartyClient, coordinator,
+		statusPollBootstrapHandlers(),
+	)
+	require.NoError(t, err)
+	_, err = bootstrap.RegisterPromotion(t.Context(), terms)
+	require.NoError(t, err)
+	_, err = bootstrap.RecordPreparedOOR(t.Context(), terms.ID, source)
+	require.NoError(t, err)
+	backing := statusPollBacking(t, terms, source, clientKey, hubKey)
+	var beforeRestart arkchannel.Record
+	for _, step := range []struct {
+		peer  bool
+		event arkchannel.Event
+	}{
+		{
+			event: &arkchannel.BackingSigned{
+				Backing: backing,
+			},
+		},
+		{event: &arkchannel.FundingFinalized{
+			Party: arkchannel.PartyClient,
+		}},
+		{peer: true, event: &arkchannel.FundingFinalized{
+			Party: arkchannel.PartyHub,
+		}},
+		{event: &arkchannel.OORFinalized{
+			SessionID: source.OORSessionID,
+		}},
+		{event: &arkchannel.RecoveryPackageInstalled{
+			Party: arkchannel.PartyClient,
+		}},
+		{peer: true, event: &arkchannel.RecoveryPackageInstalled{
+			Party: arkchannel.PartyHub,
+		}},
+	} {
+		record := bootstrap.RecordLocalEvent
+		if step.peer {
+			record = bootstrap.RecordPeerEvent
+		}
+		beforeRestart, err = record(t.Context(), terms.ID, step.event)
+		require.NoError(t, err)
+	}
+	require.Equal(
+		t, arkchannel.PhaseActivating, beforeRestart.Snapshot.Phase,
+	)
+
+	backend := newStatusPollFundingBackend(
+		t, terms.PendingChannelID, terms.Capacity,
+	)
+	remote := &statusPollCounterparty{
+		party: arkchannel.PartyHub,
+		key:   hubKey,
+	}
+	service, edges := statusPollService(
+		t, coordinator, terms, clientKey, backend, remote,
+		&statusPollRecoveryManager{},
+	)
+	remote.localService = service
+
+	record, err := service.ResumeChannelAction(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), edges.activations.Load())
+	require.Equal(t, 1, remote.oorFinalizedCount())
+	require.Equal(t, arkchannel.PhaseActive, record.Snapshot.Phase)
 }
 
 // statusPollService composes the production service and native action executor.
@@ -695,6 +784,7 @@ func statusPollService(t *testing.T, coordinator *arkchannel.Coordinator,
 		CancelChannel:             negotiator.CancelChannel,
 		NegotiateChannel:          negotiator.NegotiateChannel,
 		PrepareChannelRecovery:    negotiator.PrepareChannelRecovery,
+		FinishActivation:          negotiator.FinishActivation,
 		ValidatePreparedOOR:       oor.ValidatePreparedOOR,
 		CommitPreparedOOR:         oor.CommitPreparedOOR,
 		AbortPreparedOOR:          oor.AbortPreparedOOR,
