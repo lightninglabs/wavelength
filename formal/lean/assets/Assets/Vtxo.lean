@@ -83,12 +83,15 @@ def onPendingForfeit (s : Status) (isAsset allow : Bool) : Outcome :=
   | .spending => .refused
   | .unilateralExit | .spent | .forfeited | .failed => .stayed
 
-/-- onSpendReserve is the FSM's answer to `SpendReserveEvent` when live. -/
+/--
+onSpendReserve is the FSM's answer to `SpendReserveEvent`. Expired and the
+exiting and terminal states self-loop; the reserved states refuse.
+-/
 def onSpendReserve (s : Status) (isAsset allow : Bool) : Outcome :=
   match s with
   | .live => if isAsset && !allow then .assetGuard else .moved .spending
-  | .expired => .stayed
-  | _ => .refused
+  | .expired | .unilateralExit | .spent | .forfeited | .failed => .stayed
+  | .pendingForfeit | .forfeiting | .spending => .refused
 
 /-- Outcome.consumes holds when the event moves the VTXO into a spend. -/
 def Outcome.consumes : Outcome → Bool
