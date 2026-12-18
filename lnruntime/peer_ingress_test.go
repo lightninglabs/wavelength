@@ -378,18 +378,33 @@ func TestPeerMessageLaneRejectsUnsupportedMessages(t *testing.T) {
 }
 
 // TestPeerMessageLaneNativeFunding keeps both sides of lnd's opening
-// handshake in the funding FIFO, but excludes the retired custom protocol.
+// handshake in ordered funding FIFOs, but excludes the retired custom protocol.
 func TestPeerMessageLaneNativeFunding(t *testing.T) {
 	t.Parallel()
 
 	for _, message := range []lnwire.Message{
 		&lnwire.OpenChannel{}, &lnwire.AcceptChannel{},
-		&lnwire.FundingCreated{}, &lnwire.FundingSigned{},
-		&lnwire.ChannelReady{}, &lnwire.Warning{}, &lnwire.Error{},
+		&lnwire.FundingCreated{}, &lnwire.Warning{}, &lnwire.Error{},
 	} {
 		lane, supported := peerMessageLane("test-peer", message)
 		require.True(t, supported)
 		require.Equal(t, "test-peer:funding", lane)
+	}
+
+	// funding_signed and channel_ready share a per-channel lane, so a
+	// channel_ready that lnd parks cannot hold the shared one.
+	id := lnwire.ChannelID{1}
+	for _, message := range []lnwire.Message{
+		&lnwire.FundingSigned{
+			ChanID: id,
+		},
+		&lnwire.ChannelReady{
+			ChanID: id,
+		},
+	} {
+		lane, supported := peerMessageLane("test-peer", message)
+		require.True(t, supported)
+		require.Equal(t, "test-peer:funding:"+id.String(), lane)
 	}
 
 	message, err := lnwire.NewCustom(42069, []byte{1})
