@@ -20,9 +20,10 @@ descriptors through branch nodes to the batch output.
 - `TreeAssembler` — Two-pass builder (`BuildStructure` then `Materialize`) driven by `TreeConfig`.
 - `AssetTreeContext` — Side table attached to a `Tree` (`Tree.AssetContext`)
   holding everything an asset-carrying tree needs beyond the Bitcoin structure:
-  the `AssetRef`, a per-node signing tweak that replaces `SweepTapscriptRoot`
-  when computing `FinalKey`, the per-node asset amount, and the per-leaf asset
-  commitment root and sealed transfer package. Builders populate it before
+  the `AssetRef`, each node's input asset root (the Taproot Asset commitment
+  leaf hash of the output it spends), the per-node asset amount, and the
+  per-leaf asset commitment root and sealed transfer package. It holds no
+  tweaks: `Tree.SigningTweak` derives them. Builders populate it before
   sharing the tree; `Validate(root)` checks it against the node graph. `nil` (or
   `IsEmpty`) means a Bitcoin-only tree.
 - `Queue[T]` — Generic queue used internally for BFS tree traversal.
@@ -51,15 +52,19 @@ descriptors through branch nodes to the batch output.
   parent-child outpoint topology and is not a trust-boundary validator.
 - **An asset tree signs under the asset signing tweak, not the sweep root.**
   When `Tree.AssetContext` is non-nil, each node's `FinalKey` is computed from
-  its cosigners and `AssetContext.SigningTweak(node.Input)`; the Bitcoin-only
-  path uses `SweepTapscriptRoot`. Mixing the two produces a key that verifies
-  against neither.
+  its cosigners and `Tree.SigningTweak(node)`, which is
+  `AssetSigningTweak(SweepTapscriptRoot, InputAssetRoot(node.Input))`, a
+  TapBranch of the sweep leaf and the asset commitment. The Bitcoin-only path
+  uses `SweepTapscriptRoot`. Mixing the two produces a key that verifies
+  against neither. No caller may accept a tweak as given: one taken from the
+  wire can commit to any script, such as an OP_TRUE leaf that lets anyone
+  spend the output before expiry.
 - **Every retained child edge binds its parent output script to the child.**
   `ValidateChildScripts` recomputes each child key from its declared cosigners
-  and the Bitcoin sweep root or asset per-node signing tweak, then requires the
-  parent output at that child's index to pay the recomputed taproot script.
-  Structural outpoint links and value conservation do not establish this
-  ownership relation.
+  and `Tree.SigningTweak`, then requires the parent output at that child's
+  index to pay the recomputed taproot script. `ValidateScripts` applies the
+  same rule to the batch output as well. Structural outpoint links and value
+  conservation do not establish this ownership relation.
 - **Cache-aliasing invariant**: a `*Tree` is effectively immutable once published from
   a builder or resolver. Multiple downstream consumers may share the same `*Tree`
   pointer through caches and ancestry-fragment slices. Silently mutating a shared
