@@ -260,6 +260,10 @@ func vtxoAdmissionCode(err error) codes.Code {
 	case errors.Is(err, vtxo.ErrChangeBelowMin):
 		return codes.OutOfRange
 
+	case errors.Is(err, round.ErrRoundAssemblyConflict),
+		errors.Is(err, round.ErrAssetDepositInFlight):
+		return codes.FailedPrecondition
+
 	default:
 		return codes.Internal
 	}
@@ -1987,16 +1991,25 @@ func (r *RPCServer) RefreshVTXOs(ctx context.Context,
 	}
 
 	// Send the refresh request to the wallet actor and await its
-	// response.
+	// response. AllowFreeAssetOnly is set strictly when resolveRefresh
+	// PreviewTargets admitted an asset-only selection inside the
+	// operator's free refresh window.
 	refreshReq := &wallet.RefreshVTXOsRequest{
-		TargetOutpoints: targets,
-		ForceRefresh:    true,
+		TargetOutpoints:    targets,
+		ForceRefresh:       true,
+		AllowFreeAssetOnly: !hasPlainBTCDescriptor(descs),
 	}
 	future := wRef.Ask(ctx, refreshReq)
 	result := future.Await(ctx)
 
 	refreshResp, err := result.Unpack()
 	if err != nil {
+		if errors.Is(err, round.ErrRoundAssemblyConflict) ||
+			errors.Is(err, round.ErrAssetDepositInFlight) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"%v", err)
+		}
+
 		return nil, status.Errorf(codes.Internal, "refresh request "+
 			"failed: %v", err)
 	}
@@ -2751,6 +2764,12 @@ func (r *RPCServer) leaveVTXOs(ctx context.Context,
 
 	leaveResp, err := result.Unpack()
 	if err != nil {
+		if errors.Is(err, round.ErrRoundAssemblyConflict) ||
+			errors.Is(err, round.ErrAssetDepositInFlight) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"%v", err)
+		}
+
 		return nil, status.Errorf(codes.Internal, "leave request "+
 			"failed: %v", err)
 	}
