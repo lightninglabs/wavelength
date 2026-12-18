@@ -22,3 +22,7 @@ import Assets
 #print axioms Assets.checkOutputs_ok
 #print axioms Assets.leafOutputs_sound
 #print axioms Assets.forfeit_covered
+#print axioms Assets.intended_timeLocked
+#print axioms Assets.bound_timeLocked
+#print axioms Assets.production_accepts_spendable
+#print axioms Assets.tweak_unbound
