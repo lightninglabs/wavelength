@@ -832,9 +832,13 @@ unilateral claims and respends. `RefreshVTXOs` shares `resolveRefreshPreviewTarg
 between dry-run and real refresh: `--all` skips asset VTXOs when `Assets.Enabled`
 is false, the VTXO is expired, metadata is incomplete/unadmitted by the cached
 `OperatorTerms.AssetRefs`, or no plain Bitcoin VTXO is available to fund round
-fees; explicit asset outpoints require `Assets.Enabled` (`InvalidArgument`),
+fees (except asset VTXOs strictly inside `OperatorTerms.FreeRefreshWindowBlocks`,
+which remain eligible for zero-fee refresh when the chain tip is available);
+explicit asset outpoints require `Assets.Enabled` (`InvalidArgument`),
 live status (`FailedPrecondition`), valid canonical asset ref admitted by the
 operator (`FailedPrecondition`), and at least one plain Bitcoin VTXO in the
-selection (`InvalidArgument`); and the `wallet.VTXOReader` adapter forwards
+selection unless every selected VTXO is strictly inside the free refresh window
+(`InvalidArgument`), passing `wallet.RefreshVTXOsRequest.AllowFreeAssetOnly`
+when an asset-only selection is admitted; and the `wallet.VTXOReader` adapter forwards
 `TaprootAssetRoot`, `TaprootAssetRef`, and `TaprootAssetAmount` so `wallet.Ark`
 can initiate composed asset refreshes.

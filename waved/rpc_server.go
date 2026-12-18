@@ -1928,10 +1928,13 @@ func (r *RPCServer) RefreshVTXOs(ctx context.Context,
 	}
 
 	// Send the refresh request to the wallet actor and await its
-	// response.
+	// response. AllowFreeAssetOnly is set strictly when resolveRefresh
+	// PreviewTargets admitted an asset-only selection inside the
+	// operator's free refresh window.
 	refreshReq := &wallet.RefreshVTXOsRequest{
-		TargetOutpoints: targets,
-		ForceRefresh:    true,
+		TargetOutpoints:    targets,
+		ForceRefresh:       true,
+		AllowFreeAssetOnly: !hasPlainBTCDescriptor(descs),
 	}
 	future := wRef.Ask(ctx, refreshReq)
 	result := future.Await(ctx)
