@@ -204,7 +204,7 @@ when the local wallet owns the receive script.
 - **New incoming expiry is authenticated before persistence.** The thin
   indexer event is only a wake-up hint. `AuthenticateBatchExpiry` reconstructs
   the sweep leaf, recomputes the tree-root output script (combining
-  `SweepTapscriptRoot` with `BatchAssetRoot` via `arkscript.TapBranchHash` when
+  `SweepTapscriptRoot` with `BatchAssetRoot` via `tree.AssetSigningTweak` when
   present on an asset tree), byte-matches that output in a locally confirmed
   commitment transaction, and derives the earliest
   `confirmation height + sweep delay` across ancestry fragments.

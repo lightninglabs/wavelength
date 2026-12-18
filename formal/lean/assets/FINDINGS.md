@@ -98,6 +98,18 @@ inclusion proof verify against it. The binding rests on tap-sdk verifying
 every step's inclusion proof; the server builds `A` from tapd's commitment
 leaf, so it needs no change.
 
+The proof binds `A` only for a client that runs it, which is a client with an
+asset VTXO request. A Bitcoin client's leaf could otherwise be placed in an
+asset tree with `A = TapBranch(OP_TRUE leaf, x)` on its path: the script check
+passes, no proof runs, and the client would sign a tree whose funding output
+anyone can spend. `validateRequestedVTXO` (`round/transitions.go`) therefore
+refuses any tree with an asset context for a Bitcoin request, in
+`CommitmentTxReceivedState`, before any nonce or signature. Each request is
+still matched to a tree of its own kind, so a round with both kinds of tree
+is unaffected. `TestCommitmentTxReceivedRefusesBitcoinVTXOInAssetTree`
+(`round`) builds this tree, spends its batch output through the hidden leaf,
+and shows the client fails the round instead of advancing to signing.
+
 ## 2. Leave admission accepts asset VTXOs that the FSM then refuses
 
 Class: production bug (liveness). A leave of every VTXO, a sweep of every
