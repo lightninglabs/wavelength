@@ -1769,12 +1769,14 @@ type GetBalanceResponse struct {
 	// vtxo_pending_sat is the value of VTXOs being consumed by an
 	// in-flight round or out-of-round spend (pending-forfeit,
 	// forfeiting, spending). Excluded from vtxo_balance_sat and
-	// total_confirmed_sat.
+	// total_confirmed_sat. Asset carriers are excluded, as from
+	// vtxo_balance_sat.
 	VtxoPendingSat int64 `protobuf:"varint,9,opt,name=vtxo_pending_sat,json=vtxoPendingSat,proto3" json:"vtxo_pending_sat,omitempty"`
 	// vtxo_unilateral_exit_sat is the value of VTXOs mid unilateral
 	// exit, not yet swept. Excluded from vtxo_balance_sat and
 	// total_confirmed_sat; reappears under onchain_wallet_confirmed_sat
-	// once the sweep confirms.
+	// once the sweep confirms. Asset carriers are excluded: an asset
+	// claim pays its carrier to the asset wallet.
 	VtxoUnilateralExitSat int64 `protobuf:"varint,10,opt,name=vtxo_unilateral_exit_sat,json=vtxoUnilateralExitSat,proto3" json:"vtxo_unilateral_exit_sat,omitempty"`
 	// asset_balances reports live asset holdings separately from spendable
 	// Bitcoin. Carrier satoshis are excluded from vtxo_balance_sat.
@@ -4578,8 +4580,14 @@ type SendAssetOORResponse struct {
 	// whose session predates a stored replay row, on a legacy v2 replay, or
 	// against an older daemon that does not populate this field.
 	RecipientPkScript []byte `protobuf:"bytes,9,opt,name=recipient_pk_script,json=recipientPkScript,proto3" json:"recipient_pk_script,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// reclaimed_carrier_sat is the Bitcoin carrier value of the spent asset
+	// VTXOs. The transfer pays it to the operator's carrier float, not back
+	// to the sender; the operator funds the new asset outputs' carriers
+	// instead. On dry_run it is the carrier value of the VTXOs the transfer
+	// would spend. Zero on a replay.
+	ReclaimedCarrierSat int64 `protobuf:"varint,10,opt,name=reclaimed_carrier_sat,json=reclaimedCarrierSat,proto3" json:"reclaimed_carrier_sat,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SendAssetOORResponse) Reset() {
@@ -4673,6 +4681,13 @@ func (x *SendAssetOORResponse) GetRecipientPkScript() []byte {
 		return x.RecipientPkScript
 	}
 	return nil
+}
+
+func (x *SendAssetOORResponse) GetReclaimedCarrierSat() int64 {
+	if x != nil {
+		return x.ReclaimedCarrierSat
+	}
+	return 0
 }
 
 type PrepareOORRequest struct {
@@ -12991,7 +13006,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanosB\r\n" +
-	"\vdestination\"\x9d\x03\n" +
+	"\vdestination\"\xd1\x03\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +
 	"\n" +
@@ -13002,7 +13017,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x15sender_btc_change_sat\x18\x06 \x01(\x03R\x12senderBtcChangeSat\x12,\n" +
 	"\x12failed_before_ponr\x18\a \x01(\bR\x10failedBeforePonr\x12,\n" +
 	"\x12taproot_asset_root\x18\b \x01(\fR\x10taprootAssetRoot\x12.\n" +
-	"\x13recipient_pk_script\x18\t \x01(\fR\x11recipientPkScript\"\x80\x01\n" +
+	"\x13recipient_pk_script\x18\t \x01(\fR\x11recipientPkScript\x122\n" +
+	"\x15reclaimed_carrier_sat\x18\n" +
+	" \x01(\x03R\x13reclaimedCarrierSat\"\x80\x01\n" +
 	"\x11PrepareOORRequest\x12-\n" +
 	"\trecipient\x18\x01 \x01(\v2\x0f.waverpc.OutputR\trecipient\x12<\n" +
 	"\rcustom_inputs\x18\x02 \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\"\xad\x01\n" +
