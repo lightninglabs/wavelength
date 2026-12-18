@@ -55,9 +55,11 @@ message TreeNode {
     // for the input. Empty if unsigned.
     bytes signature = 6;
 
-    // signing_tweak is the node's taproot tweak for an asset tree. Empty for
-    // Bitcoin-only trees, which use sweep_tapscript_root.
-    bytes signing_tweak = 7;
+    // Field 7 carried a raw taproot tweak per asset node. A tweak taken as
+    // given can commit to any script, so the tweak is now derived from
+    // input_asset_root instead.
+    reserved 7;
+    reserved "signing_tweak";
 
     // asset_amount is the number of asset units carried by this subtree.
     // Zero for Bitcoin-only trees.
