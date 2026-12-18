@@ -1,0 +1,13 @@
+'ArkChannel.step_valid' depends on axioms: [propext]
+'ArkChannel.validate_activation_barrier' depends on axioms: [propext, Quot.sound]
+'ArkChannel.step_activation_barrier' depends on axioms: [propext, Quot.sound]
+'ArkChannel.step_terminal' depends on axioms: [propext, Quot.sound]
+'ArkChannel.fail_refused_after_boundary' depends on axioms: [propext]
+'ArkChannel.expiry_inert_after_boundary' depends on axioms: [propext, Quot.sound]
+'ArkChannel.source_events_need_oor_finalized' depends on axioms: [propext, Quot.sound]
+'ArkChannel.sourceExpiring_materializes' depends on axioms: [propext, Quot.sound]
+'ArkChannel.phase_roundtrip' does not depend on any axioms
+'ArkChannel.phase_codes' does not depend on any axioms
+'ArkChannel.client_events_rejected_from_hub' depends on axioms: [propext]
+'ArkChannel.hub_events_rejected_from_client' depends on axioms: [propext]
+'ArkChannel.local_evidence_never_from_peer' depends on axioms: [propext]
