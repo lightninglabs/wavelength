@@ -1632,7 +1632,7 @@ func TestNativeFundingCancellationAfterFinalization(t *testing.T) {
 	for _, node := range []*fundingFlowNode{alice, bob} {
 		require.NoError(
 			t, node.runtime.Funding().CancelBacking(
-				pendingID, &channelPoint,
+				pendingID, &channelPoint, nil,
 			),
 		)
 		_, err := node.db.ChannelStateDB().FetchChannel(channelPoint)
@@ -1643,7 +1643,7 @@ func TestNativeFundingCancellationAfterFinalization(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(
 			t, node.runtime.Funding().CancelBacking(
-				pendingID, &channelPoint,
+				pendingID, &channelPoint, nil,
 			),
 		)
 		require.Error(
