@@ -85,7 +85,10 @@ differ only in the enabled faults:
 | --- | --- |
 | `*Funding.cfg` | Operator rejection before PONR, failure after PONR, a lost hub reply, call deadlines, one crash. |
 | `*Close.cfg` | Close OOR failure, hub rejection, a transient local quiesce failure, a lost hub reply, call deadlines, one crash, one close attempt. |
-| `*Chain.cfg` | A third-party spend of a source parent, batch expiry, call deadlines, one crash, one close attempt. |
+| `*Chain.cfg` | A third-party spend of a source parent, batch expiry, one close attempt. No crash and no call deadline. |
+
+Every configuration sets `HubPayout = FALSE`, so a cooperative close that
+pays the hub is not explored.
 
 `Spec` gives weak fairness to both endpoints' workers, the hub's peer lane,
 the operator, call deadlines, the wall clock, and restarts. It does not make
