@@ -111,8 +111,9 @@ def renderBoarding : Option (Int × Int) → String
 
 /--
 boardingVectors covers `boardingAmounts` with the intended split as the
-expectation. The grid skips zero-floor terms, where the two differ by
-`boardingIntended_eq`, and one named vector pins that divergence.
+expectation, which `boardingIntended_eq` shows is the production split. The
+grid skips zero-floor terms, and one named vector pins the zero-floor
+refusal.
 -/
 def boardingVectors : List String :=
   let grid := termsGrid.filter (effectiveAssetCarrierFloor · ≠ 0)
