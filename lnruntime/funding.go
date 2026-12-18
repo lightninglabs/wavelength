@@ -147,6 +147,10 @@ type FundingRuntime struct {
 	maxChanSize  btcutil.Amount
 	acceptor     chanacceptor.ChannelAcceptor
 
+	// heldReady counts, per peer, the channel_ready waits that hold an
+	// ingress worker. See waitHeld.
+	heldReady sync.Map
+
 	mu      sync.Mutex
 	started bool
 	stopped bool
@@ -742,16 +746,87 @@ func (f *FundingRuntime) ProcessMessage(message lnwire.Message,
 	}
 }
 
+// maxHeldChannelReady bounds the channel_ready waits one peer can hold at
+// once. Each wait occupies one of the peer's ingress workers until the backing
+// confirms, so the bound must leave workers for every other lane of that peer.
+const maxHeldChannelReady = 2
+
+// The bound is checked at compile time: it must be below the worker count.
+const _ = uint(peerMessageWorkers - maxHeldChannelReady - 1)
+
+// errTooManyHeldReady asks the durable ingress to redeliver a channel_ready
+// later, because the peer already has the most waits it may hold.
+var errTooManyHeldReady = errors.New("too many channel_ready messages " +
+	"waiting for confirmation")
+
+// waitHeld runs a wait that can last until a backing confirms. It returns when
+// the wait does or when ctx ends, so the message stays unacked and is
+// redelivered. At most maxHeldChannelReady such waits run per peer, so a peer
+// opening many channels cannot take every ingress worker from its other
+// lanes; extras fail with a retryable error.
+func (f *FundingRuntime) waitHeld(ctx context.Context, peerKey *btcec.PublicKey,
+	wait func() error) error {
+
+	var key [33]byte
+	copy(key[:], peerKey.SerializeCompressed())
+	slots, _ := f.heldReady.LoadOrStore(
+		key, make(chan struct{}, maxHeldChannelReady),
+	)
+	sem, ok := slots.(chan struct{})
+	if !ok {
+		return fmt.Errorf("unexpected held channel_ready slots %T",
+			slots)
+	}
+	select {
+	case sem <- struct{}{}:
+		defer func() {
+			<-sem
+		}()
+
+	default:
+		return errTooManyHeldReady
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- wait()
+	}()
+	select {
+	case err := <-done:
+		return err
+
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // ProcessMessageSync dispatches one native funding message and waits until
-// lnd's funding coordinator has handled it. Durable ingress uses this before
-// acknowledging the application transport envelope.
+// lnd's funding coordinator has handled it, or until ctx ends for a
+// channel_ready that lnd parks. Durable ingress uses this before acknowledging
+// the application transport envelope.
 func (f *FundingRuntime) ProcessMessageSync(ctx context.Context,
 	message lnwire.Message, peer lnpeer.Peer) error {
 
 	switch message.(type) {
+	case *lnwire.ChannelReady:
+		// lnd completes a channel_ready only after its local discovery
+		// signal fires, which for a virtual channel waits on the Ark
+		// confirmation of the backing. lnd keeps a parked message in
+		// memory only, so the durable envelope must stay unacked until
+		// lnd has handled it. Return when the caller's context ends
+		// instead: the message is then redelivered, and lnd ignores a
+		// duplicate that it is already handling.
+		return f.waitHeld(
+			ctx, peer.IdentityKey(), func() error {
+				return f.manager.ProcessFundingMsgAndWait(
+					ctx, message, peer,
+				)
+			},
+		)
+
 	case *lnwire.OpenChannel, *lnwire.AcceptChannel,
 		*lnwire.FundingCreated, *lnwire.FundingSigned,
-		*lnwire.ChannelReady, *lnwire.Warning, *lnwire.Error:
+		*lnwire.Warning, *lnwire.Error:
 		return f.manager.ProcessFundingMsgAndWait(ctx, message, peer)
 
 	default:
