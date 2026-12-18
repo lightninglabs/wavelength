@@ -11,3 +11,7 @@
 'ArkChannel.client_events_rejected_from_hub' depends on axioms: [propext]
 'ArkChannel.hub_events_rejected_from_client' depends on axioms: [propext]
 'ArkChannel.local_evidence_never_from_peer' depends on axioms: [propext]
+'ArkChannel.stuckBackingReady_reachable' depends on axioms: [propext]
+'ArkChannel.backingReady_dead_end' depends on axioms: [propext, Quot.sound]
+'ArkChannel.progress_fails' depends on axioms: [propext]
+'ArkChannel.signed_step_prompt' depends on axioms: [propext, Quot.sound]

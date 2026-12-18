@@ -13,3 +13,7 @@ import ArkChannel
 #print axioms ArkChannel.client_events_rejected_from_hub
 #print axioms ArkChannel.hub_events_rejected_from_client
 #print axioms ArkChannel.local_evidence_never_from_peer
+#print axioms ArkChannel.stuckBackingReady_reachable
+#print axioms ArkChannel.backingReady_dead_end
+#print axioms ArkChannel.progress_fails
+#print axioms ArkChannel.signed_step_prompt
