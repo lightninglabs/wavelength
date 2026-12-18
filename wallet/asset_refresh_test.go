@@ -526,3 +526,141 @@ func TestRefreshMixedBTCAndAssetVTXOs(t *testing.T) {
 			require.Empty(t, mgr.forfeitReleaseReqs)
 		})
 }
+
+// TestRefreshAssetOnlyAllowedWhenFreeOptIn verifies that asset-only refresh
+// batches proceed when AllowFreeAssetOnly is explicitly set, reserve strictly
+// with AllowAssetTransition=true (never issuing a plain-BTC forfeit
+// reservation), preserve composed asset metadata and carrier amounts, and
+// remain fail-closed when AllowFreeAssetOnly is false even if a companion BTC
+// input fails to load.
+func TestRefreshAssetOnlyAllowedWhenFreeOptIn(t *testing.T) {
+	t.Parallel()
+
+	assetRef := testWalletAssetRef(0x55)
+
+	t.Run("single 330-sat asset VTXO allowed with opt-in", func(
+		t *testing.T) {
+
+		t.Parallel()
+
+		op := testOutpoint(51)
+		desc, _ := newTestAssetVTXODescriptor(t, op, 330, assetRef, 750)
+		mgr := &mockVTXOManagerBehavior{
+			forfeitReserveResp: &actormsg.ReserveForfeitResponse{},
+		}
+		roundActor := &mockRoundActorBehavior{}
+		w := newTestWalletWithManagerAndRound(
+			t, mgr, roundActor,
+			testVTXOReader(
+				map[wire.OutPoint]*VTXODescriptor{
+					op: desc,
+				},
+			),
+		)
+
+		res := w.Receive(t.Context(), &RefreshVTXOsRequest{
+			TargetOutpoints:    []wire.OutPoint{op},
+			ForceRefresh:       true,
+			AllowFreeAssetOnly: true,
+		})
+		require.True(t, res.IsOk(), "got err: %v", res.Err())
+		require.Len(t, mgr.forfeitReserveReqs, 1)
+		require.True(t, mgr.forfeitReserveReqs[0].AllowAssetTransition)
+		require.Equal(
+			t, []wire.OutPoint{op},
+			mgr.forfeitReserveReqs[0].Outpoints,
+		)
+		require.Equal(t, 1, roundActor.registerCalls)
+
+		intent := roundActor.capturedIntent
+		require.Len(t, intent.Forfeits, 1)
+		require.Equal(t, assetRef, intent.Forfeits[0].AssetRef)
+		require.Equal(t, uint64(750), intent.Forfeits[0].AssetAmount)
+		require.False(t, intent.Forfeits[0].IsCustom)
+		require.NotNil(t, intent.Forfeits[0].AuthSpend)
+
+		require.Len(t, intent.VTXOs, 1)
+		require.EqualValues(t, 330, intent.VTXOs[0].Amount)
+		require.True(t, intent.VTXOs[0].FixedAmount)
+		require.False(t, intent.VTXOs[0].IsChange)
+		require.Equal(t, assetRef, intent.VTXOs[0].AssetRef)
+		require.Equal(t, uint64(750), intent.VTXOs[0].AssetAmount)
+		require.NotNil(t, intent.VTXOs[0].RefreshSourceOutpoint)
+		require.Equal(t, op, *intent.VTXOs[0].RefreshSourceOutpoint)
+	})
+
+	t.Run("multiple asset VTXOs allowed with opt-in", func(t *testing.T) {
+		t.Parallel()
+
+		op1 := testOutpoint(52)
+		op2 := testOutpoint(53)
+		desc1, _ := newTestAssetVTXODescriptor(
+			t, op1, 330, assetRef, 100,
+		)
+		desc2, _ := newTestAssetVTXODescriptor(
+			t, op2, 330, assetRef, 200,
+		)
+		mgr := &mockVTXOManagerBehavior{
+			forfeitReserveResp: &actormsg.ReserveForfeitResponse{},
+		}
+		roundActor := &mockRoundActorBehavior{}
+		w := newTestWalletWithManagerAndRound(
+			t, mgr, roundActor,
+			testVTXOReader(
+				map[wire.OutPoint]*VTXODescriptor{
+					op1: desc1,
+					op2: desc2,
+				},
+			),
+		)
+
+		res := w.Receive(t.Context(), &RefreshVTXOsRequest{
+			TargetOutpoints:    []wire.OutPoint{op1, op2},
+			ForceRefresh:       true,
+			AllowFreeAssetOnly: true,
+		})
+		require.True(t, res.IsOk(), "got err: %v", res.Err())
+		require.Len(t, mgr.forfeitReserveReqs, 1)
+		require.True(t, mgr.forfeitReserveReqs[0].AllowAssetTransition)
+		require.Len(t, roundActor.capturedIntent.VTXOs, 2)
+		require.NotEqual(
+			t, *roundActor.capturedIntent.VTXOs[0].
+				RefreshSourceOutpoint,
+			*roundActor.capturedIntent.VTXOs[1].
+				RefreshSourceOutpoint,
+		)
+	})
+
+	t.Run("missing companion BTC without opt-in stays rejected", func(
+		t *testing.T) {
+
+		t.Parallel()
+
+		btcOP := testOutpoint(54)
+		assetOP := testOutpoint(55)
+		assetDesc, _ := newTestAssetVTXODescriptor(
+			t, assetOP, 330, assetRef, 100,
+		)
+		mgr := &mockVTXOManagerBehavior{
+			forfeitReserveResp: &actormsg.ReserveForfeitResponse{},
+		}
+		roundActor := &mockRoundActorBehavior{}
+		w := newTestWalletWithManagerAndRound(
+			t, mgr, roundActor,
+			testVTXOReader(
+				map[wire.OutPoint]*VTXODescriptor{
+					assetOP: assetDesc,
+				},
+			),
+		)
+
+		res := w.Receive(t.Context(), &RefreshVTXOsRequest{
+			TargetOutpoints: []wire.OutPoint{btcOP, assetOP},
+			ForceRefresh:    true,
+		})
+		require.True(t, res.IsErr())
+		require.ErrorContains(t, res.Err(), "plain Bitcoin VTXO")
+		require.Empty(t, mgr.forfeitReserveReqs)
+		require.Equal(t, 0, roundActor.registerCalls)
+	})
+}
