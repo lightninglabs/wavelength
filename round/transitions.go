@@ -5180,10 +5180,12 @@ func (s *InputSigSentState) ProcessEvent(ctx context.Context, event ClientEvent,
 		// spend on chain; the alternative (never releasing without an
 		// on-chain proof of death, which absence cannot provide) is
 		// the permanent #844 strand for every honest failure. We
-		// accept the operator's self-report here and keep the
-		// commitment confirmation watch registered at checkpoint, so
-		// a later fraudulent broadcast still surfaces as a detected
-		// conflict rather than passing silently.
+		// accept the operator's self-report here. A commitment the
+		// operator broadcasts after this answer is not detected:
+		// ClientFailedState drops every event but recovery and a
+		// replayed intent package, the confirmation of the watch
+		// registered at checkpoint included, so the round's new VTXOs
+		// are never stored.
 		failure := s.PendingFailure
 		if failure == nil {
 			reason := "round dead at operator"
