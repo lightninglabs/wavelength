@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -824,3 +825,110 @@ func preparedChannelBinding(t *testing.T) (arkchannel.Terms,
 var _ actor.ActorRef[
 	oor.OORDurableMsg, oor.ActorResp,
 ] = (*controllerTestRef)(nil)
+
+// TestCooperativeCloseFailureClassifiesPONR proves only a close session that
+// failed before its point of no return is reported as provably unspent.
+func TestCooperativeCloseFailureClassifiesPONR(t *testing.T) {
+	t.Parallel()
+
+	var sessionID [32]byte
+	sessionID[0] = 7
+	for _, tc := range []struct {
+		name    string
+		prePONR bool
+	}{
+		{
+			name:    "pre-PONR",
+			prePONR: true,
+		},
+		{
+			name: "post-PONR",
+		},
+	} {
+		ref := &controllerTestRef{state: &oor.Failed{
+			Reason: "operator rejected", PrePONR: tc.prePONR,
+		}}
+		controller, err := NewWithRef(ref, nil)
+		require.NoError(t, err)
+
+		err = controller.waitForOORCompletion(t.Context(), sessionID)
+		require.ErrorContains(t, err, "operator rejected", tc.name)
+		require.Equal(
+			t, tc.prePONR, errors.Is(
+				err,
+				arkchannel.ErrCooperativeCloseFailedPrePONR,
+			),
+			tc.name,
+		)
+	}
+}
+
+// TestSettleCooperativeCloseAbortsMismatchedCheckpoint proves a prepared close
+// whose checkpoint can never match the hub authorization is released before
+// signing, so the channel can fall back to force close.
+func TestSettleCooperativeCloseAbortsMismatchedCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	terms, source, _, clientKey, hubKey := preparedChannelBinding(t)
+	request := arkchannel.CooperativeCloseRequest{
+		Initiator:            arkchannel.PartyClient,
+		ClientDeliveryScript: clientKey.PubKey().SerializeCompressed(),
+		HubDeliveryScript:    hubKey.PubKey().SerializeCompressed(),
+	}
+	template, err := arkchannel.NewCooperativeCloseTemplate(
+		terms, source, request, 60_000, 40_000, 0,
+	)
+	require.NoError(t, err)
+	hubSigner := input.NewMockSigner([]*btcec.PrivateKey{hubKey}, nil)
+	hubDesc := keychain.KeyDescriptor{PubKey: hubKey.PubKey()}
+	desc, err := template.SignDescriptor(
+		terms, arkchannel.PartyHub, hubDesc,
+	)
+	require.NoError(t, err)
+	checkpoint, err := psbtutil.Parse(template.Proposal().Transaction)
+	require.NoError(t, err)
+	hubSig, err := hubSigner.SignOutputRaw(checkpoint.UnsignedTx, desc)
+	require.NoError(t, err)
+	arkDesc, err := template.ArkSignDescriptor(
+		terms, arkchannel.PartyHub, hubDesc,
+	)
+	require.NoError(t, err)
+	hubArkSig, err := hubSigner.SignOutputRaw(
+		template.ArkTransaction(), arkDesc,
+	)
+	require.NoError(t, err)
+	settlement, err := template.Complete(
+		terms, source, request, hubSig, hubArkSig,
+	)
+	require.NoError(t, err)
+
+	// The prepared session holds a checkpoint other than the one the
+	// hub signed.
+	other, err := psbtutil.Parse(template.Proposal().Transaction)
+	require.NoError(t, err)
+	other.UnsignedTx.LockTime++
+	ref := &controllerTestRef{
+		state: &oor.Prepared{
+			CheckpointPSBTs: []*psbt.Packet{
+				other,
+			},
+		},
+		startSessionID: oor.SessionID(settlement.TxID),
+	}
+	controller, err := NewWithRef(ref, nil)
+	require.NoError(t, err)
+	lookup := func(context.Context, arkchannel.ID) ([]byte, error) {
+		return request.ClientDeliveryScript, nil
+	}
+
+	err = controller.SettleCooperativeClose(
+		t.Context(), terms.ID, terms, source, request, settlement,
+		keychain.KeyDescriptor{
+			PubKey: clientKey.PubKey(),
+		},
+		lookup,
+	)
+	require.ErrorIs(t, err, arkchannel.ErrCooperativeCloseFailedPrePONR)
+	require.ErrorContains(t, err, "does not match hub authorization")
+	require.IsType(t, &oor.AbortPreparedEvent{}, ref.driveEvent)
+}
