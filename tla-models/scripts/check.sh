@@ -8,6 +8,9 @@ MODEL_ROOT="$(dirname "$SCRIPT_DIR")"
 REPO_ROOT="$(dirname "$MODEL_ROOT")"
 MODEL_DIR="${MODEL_ROOT}/durablehandoff"
 MODULE="${MODEL_DIR}/DurableHandoff.tla"
+ARK_DIR="${MODEL_ROOT}/arkchannel"
+ARK_MODULE="${ARK_DIR}/ArkChannel.tla"
+TLC_WORKERS="${TLC_WORKERS:-1}"
 
 TLA_VERSION="1.7.4"
 TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
@@ -61,17 +64,30 @@ fi
 
 run_tlc() {
     local config="$1"
-    local state_dir="${TLC_STATE_ROOT}/${config}"
+
+    run_tlc_file "$config" "${MODEL_DIR}/${config}.cfg" "$MODULE"
+}
+
+run_tlc_file() {
+    local name="$1"
+    local config_file="$2"
+    local module="$3"
+    local state_dir="${TLC_STATE_ROOT}/${name}"
 
     mkdir -p "$state_dir"
 
-    java -cp "$JAR" tlc2.TLC \
-        -cleanup \
-        -deadlock \
-        -metadir "$state_dir" \
-        -workers 1 \
-        -config "${MODEL_DIR}/${config}.cfg" \
-        "$MODULE"
+    # TLC resolves a configuration outside the module's directory only when
+    # it runs from that directory with a relative module name.
+    (
+        cd "$(dirname "$module")"
+        java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
+            -cleanup \
+            -deadlock \
+            -metadir "$state_dir" \
+            -workers "$TLC_WORKERS" \
+            -config "$config_file" \
+            "$(basename "$module")"
+    )
 }
 
 check_negative() {
@@ -106,3 +122,61 @@ check_negative SplitHandoff AckHasDurableSuccessor
 check_negative OmitDelayedRecovery PendingTargetHasConsumer
 check_negative OmitLeasedRecovery PendingTargetHasConsumer
 check_negative ReapTerminalConsumer PendingTargetHasConsumer
+
+# check_ark runs one Ark channel property against one configuration. Each
+# run checks exactly one invariant or temporal property, so a violation of
+# one property never hides a violation of another. The expected outcome is
+# "holds" or "violated".
+check_ark() {
+    local config="$1"
+    local spec="$2"
+    local kind="$3"
+    local property="$4"
+    local expected="$5"
+    local name="ark-${config}-${spec}-${property}"
+    local config_file="${TLC_STATE_ROOT}/configs/${name}.cfg"
+    local output="${TLC_STATE_ROOT}/configs/${name}.out"
+    local status=0
+
+    mkdir -p "${TLC_STATE_ROOT}/configs"
+
+    {
+        cat "${ARK_DIR}/${config}.cfg"
+        echo "SPECIFICATION ${spec}"
+        echo "${kind} ${property}"
+    } >"$config_file"
+
+    run_tlc_file "$name" "$config_file" "$ARK_MODULE" </dev/null >"$output" 2>&1 ||
+        status=$?
+
+    if [ "$expected" = "holds" ]; then
+        if [ "$status" -ne 0 ]; then
+            cat "$output"
+            echo "Error: ${config} ${spec} violates ${property}."
+            return 1
+        fi
+        echo "OK: ${config} ${spec} satisfies ${property}."
+        return 0
+    fi
+
+    local pattern="Temporal properties were violated"
+    if [ "$kind" = "INVARIANT" ]; then
+        pattern="Invariant ${property} is violated"
+    fi
+    if [ "$status" -eq 0 ] || ! grep -Fq "$pattern" "$output"; then
+        cat "$output"
+        echo "Error: ${config} ${spec} has no expected ${property} counterexample."
+        return 1
+    fi
+    echo "OK: ${config} ${spec} violates ${property} as expected."
+}
+
+echo "=== Ark channel protocol model ==="
+while read -r config spec kind property expected; do
+    case "$config" in
+    "" | "#"*)
+        continue
+        ;;
+    esac
+    check_ark "$config" "$spec" "$kind" "$property" "$expected"
+done <"${ARK_DIR}/expected.txt"

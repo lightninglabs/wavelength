@@ -247,8 +247,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check TLA+ model and counterexamples
+      - name: Check TLA+ models and counterexamples
         run: ./tla-models/scripts/check.sh
+        env:
+          TLC_WORKERS: auto
 
   ########################
   # cross compilation
