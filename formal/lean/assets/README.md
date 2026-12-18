@@ -20,7 +20,7 @@ concrete input, and `FINDINGS.md` records it.
 | `Assets/Floors.lean` | `OperatorTerms.MinVTXOAmountFloor`, `EffectiveAssetCarrierFloor`, `waved.boardingAmounts` | `effectiveFloor_zero_iff`, `boarding_split`, `dustCarrier_fails` |
 | `Assets/Ledger.lean`, `Assets/Conservation.lean` | `tapassets.validateIssuanceConservation`, `checkLeafOutputs`, `round.validateAssetForfeitConservation` | `issuance_conserved`, `issuance_complete`, `leafOutputs_sound`, `forfeit_covered` |
 | `Assets/Tree.lean` | `AssetTreeContext.Validate`, `Tree.ValidateValueConservation`, `Tree.ValidateChildScripts` | `intended_timeLocked`, `production_accepts_spendable`, `tweak_unbound` |
-| `Assets/Vtxo.lean` | `vtxo.CheckForfeitAdmission`, the daemon's leave callers `admitLeaveTargets` and `sweepAllTargets`, the FSM's `PendingForfeitEvent` and `SpendReserveEvent` handlers, `SelectAssetVTXOCandidates`, `tapassets.validateOORPathCapacity` | `asset_guard`, `admission_unsound`, `select_complete`, `selection_incomplete`, `capacity_room` |
+| `Assets/Vtxo.lean` | `vtxo.CheckForfeitAdmission`, the daemon's leave callers `admitLeaveTargets` and `sweepAllTargets`, the FSM's `PendingForfeitEvent` and `SpendReserveEvent` handlers, `SelectAssetVTXOCandidates`, `tapassets.validateOORPathCapacity` | `asset_guard`, `admission_sound`, `select_complete`, `selection_incomplete`, `capacity_room` |
 | `Assets/*Vectors.lean`, `Assets/Json.lean`, `Main.lean` | Vector emitter | `vectors.jsonl` |
 | `Axioms.lean`, `axioms.txt` | Axiom audit | Only `propext`, `Quot.sound`, and `Classical.choice` |
 
@@ -85,7 +85,6 @@ intended rule for the leave callers.
 |---------|--------|-----|
 | `waved` | `boarding/zero-floor` | Boarding does not fail closed on a zero effective carrier floor |
 | `lib/tree` | `asset_tree/spendable-root`, `spendable-branch`, `spendable-leaf`, `opaque-branch` | A node signing tweak is not bound to the sweep leaf and the node's asset root |
-| `waved` | `leave/live-asset`, `leave/expired-asset` | The leave callers admit asset VTXOs the FSM then refuses |
 
 Each entry records the exact difference its replay reports, so a fix, or any
 other change in behaviour on that vector, fails the replay. Depth-blind
