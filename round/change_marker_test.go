@@ -370,3 +370,119 @@ func TestDesignateChangeMarkerEmpty(t *testing.T) {
 	require.Empty(t, vtxos)
 	require.Empty(t, leaves)
 }
+
+// assetRefreshVTXOReq builds a fixed-amount asset refresh VTXORequest for
+// testing designateAssetRefreshChangeMarker.
+func assetRefreshVTXOReq(amount btcutil.Amount) types.VTXORequest {
+	return types.VTXORequest{
+		Amount:      amount,
+		AssetRef:    "asset:11",
+		AssetAmount: 100,
+		FixedAmount: true,
+		Origin:      types.VTXOOriginRoundRefresh,
+	}
+}
+
+// TestDesignateAssetRefreshChangeMarker verifies that pure asset-only refresh
+// intents promote exactly one replacement output to IsChange=true with
+// FixedAmount=false, while mixed BTC/asset, boarding, leave, and non-asset
+// fixed intents remain untouched.
+func TestDesignateAssetRefreshChangeMarker(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single asset refresh", func(t *testing.T) {
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{assetRefreshVTXOReq(330)}
+		designateChangeMarker(vtxos, nil)
+		designateAssetRefreshChangeMarker(nil, vtxos, nil)
+
+		require.True(t, vtxos[0].IsChange)
+		require.False(t, vtxos[0].FixedAmount)
+	})
+
+	t.Run("multiple asset refreshes pick largest carrier", func(
+		t *testing.T) {
+
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{
+			assetRefreshVTXOReq(330),
+			assetRefreshVTXOReq(1_000),
+			assetRefreshVTXOReq(1_000),
+		}
+		designateChangeMarker(vtxos, nil)
+		designateAssetRefreshChangeMarker(nil, vtxos, nil)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+		require.True(t, vtxos[1].IsChange)
+		require.False(t, vtxos[1].FixedAmount)
+		require.False(t, vtxos[2].IsChange)
+		require.True(t, vtxos[2].FixedAmount)
+	})
+
+	t.Run("mixed BTC and asset keeps asset fixed", func(t *testing.T) {
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{
+			assetRefreshVTXOReq(330),
+			vtxoReqWithChange(false),
+		}
+		designateChangeMarker(vtxos, nil)
+		designateAssetRefreshChangeMarker(nil, vtxos, nil)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+		require.True(t, vtxos[1].IsChange)
+		require.False(t, vtxos[1].FixedAmount)
+	})
+
+	t.Run("asset transfer origin stays fixed", func(t *testing.T) {
+		t.Parallel()
+
+		req := assetRefreshVTXOReq(330)
+		req.Origin = types.VTXOOriginRoundTransfer
+		vtxos := []types.VTXORequest{req}
+		designateChangeMarker(vtxos, nil)
+		designateAssetRefreshChangeMarker(nil, vtxos, nil)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+	})
+
+	t.Run("boarding input skips promotion", func(t *testing.T) {
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{assetRefreshVTXOReq(330)}
+		boarding := []types.BoardingRequest{{}}
+		designateAssetRefreshChangeMarker(boarding, vtxos, nil)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+	})
+
+	t.Run("leave output skips promotion", func(t *testing.T) {
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{assetRefreshVTXOReq(330)}
+		leaves := []*types.LeaveRequest{leaveReqWithChange(false)}
+		designateChangeMarker(vtxos, leaves)
+		designateAssetRefreshChangeMarker(nil, vtxos, leaves)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+		require.True(t, leaves[0].IsChange)
+	})
+
+	t.Run("non-asset fixed output stays fixed", func(t *testing.T) {
+		t.Parallel()
+
+		vtxos := []types.VTXORequest{fixedVTXOReqWithChange(false)}
+		designateChangeMarker(vtxos, nil)
+		designateAssetRefreshChangeMarker(nil, vtxos, nil)
+
+		require.False(t, vtxos[0].IsChange)
+		require.True(t, vtxos[0].FixedAmount)
+	})
+}

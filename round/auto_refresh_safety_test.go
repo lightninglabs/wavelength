@@ -3,6 +3,7 @@ package round
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -348,4 +349,250 @@ func TestEvaluateQuoteAssetCarrierFloor(t *testing.T) {
 	rejected, ok = decision.(*QuoteRejected)
 	require.True(t, ok)
 	require.Contains(t, rejected.Reason, "below operator minimum 1000")
+}
+
+// TestAssetOnlyRefreshRequiresZeroFee verifies that an asset-only refresh
+// whose asset output carries IsChange=true accepts zero-fee quotes preserving
+// carrier amounts (including at the 330-sat asset carrier floor) and rejects
+// any non-zero fee or carrier-amount shift, while leaving paid asset boarding
+// unaffected.
+func TestAssetOnlyRefreshRequiresZeroFee(t *testing.T) {
+	t.Parallel()
+
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	makeAssetRefresh := func(amounts ...btcutil.Amount) Intents {
+		t.Helper()
+
+		var intents Intents
+		for i, amount := range amounts {
+			req := mkReq(t, operator.PubKey(), byte(i+1), true).req
+			req.Amount = amount
+			req.AssetRef = "asset:11"
+			req.AssetAmount = 250
+			req.FixedAmount = true
+			req.Origin = types.VTXOOriginRoundRefresh
+			op := wire.OutPoint{Index: uint32(i)}
+			intents.Forfeits = append(
+				intents.Forfeits, types.ForfeitRequest{
+					VTXOOutpoint: &op,
+					Amount:       amount,
+					AssetRef:     "asset:11",
+					AssetAmount:  250,
+				},
+			)
+			intents.VTXOs = append(intents.VTXOs, req)
+		}
+		designateAssetRefreshChangeMarker(nil, intents.VTXOs, nil)
+
+		return intents
+	}
+
+	newEnv := func() *ClientEnvironment {
+		env := quoteReceivedTestEnv(1_000_000)
+		env.OperatorTerms = &types.OperatorTerms{
+			MinVTXOAmount:     1_000,
+			AssetCarrierFloor: 330,
+		}
+
+		return env
+	}
+
+	t.Run("single 330-sat carrier zero fee accepted", func(t *testing.T) {
+		t.Parallel()
+
+		intents := makeAssetRefresh(330)
+		quote := quoteFromIntents(t, intents, 0)
+		decision := evaluateQuote(
+			t.Context(), newEnv(), RoundID{}, intents, quote,
+		)
+		require.IsType(t, &QuoteAccepted{}, decision)
+	})
+
+	t.Run("multiple asset carriers zero fee accepted", func(t *testing.T) {
+		t.Parallel()
+
+		intents := makeAssetRefresh(330, 1_000)
+		quote := quoteFromIntents(t, intents, 0)
+		decision := evaluateQuote(
+			t.Context(), newEnv(), RoundID{}, intents, quote,
+		)
+		require.IsType(t, &QuoteAccepted{}, decision)
+	})
+
+	t.Run("non-zero fee deducting from asset carrier rejected", func(
+		t *testing.T) {
+
+		t.Parallel()
+
+		intents := makeAssetRefresh(1_000)
+		quote := quoteFromIntents(t, intents, 100)
+		quote.VTXOQuotes[0].AmountSat = 900
+		decision := evaluateQuote(
+			t.Context(), newEnv(), RoundID{}, intents, quote,
+		)
+		rejected, ok := decision.(*QuoteRejected)
+		require.True(t, ok)
+		require.Contains(
+			t, rejected.Reason,
+			"asset-only refresh requires zero fee",
+		)
+	})
+
+	t.Run("asset transfer with fee still accepted", func(t *testing.T) {
+		t.Parallel()
+
+		intents := makeAssetRefresh(1_000)
+		intents.VTXOs[0].Origin = types.VTXOOriginRoundTransfer
+		quote := quoteFromIntents(t, intents, 100)
+		quote.VTXOQuotes[0].AmountSat = 900
+		decision := evaluateQuote(
+			t.Context(), newEnv(), RoundID{}, intents, quote,
+		)
+		require.IsType(t, &QuoteAccepted{}, decision)
+	})
+}
+
+// TestDesignateAssetRefreshChangeMarkerAndQuoteProperty fuzzes random mixes of
+// boarding inputs, leaves, plain BTC outputs, and asset outputs (refresh,
+// auto-refresh, transfer) through designateChangeMarker +
+// designateAssetRefreshChangeMarker + evaluateQuote to prove two invariants:
+// no accepted quote ever alters a fixed asset carrier, and whenever
+// hasAssetRefreshChange holds, no accepted quote ever charges a non-zero fee
+// or alters any asset carrier amount.
+func TestDesignateAssetRefreshChangeMarkerAndQuoteProperty(t *testing.T) {
+	t.Parallel()
+
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	rng := rand.New(rand.NewPCG(0x1781, 0xfeedface))
+	origins := []types.VTXOOrigin{
+		types.VTXOOriginRoundRefresh,
+		types.VTXOOriginAutoRefresh,
+		types.VTXOOriginRoundTransfer,
+	}
+
+	env := quoteReceivedTestEnv(1_000_000)
+	env.OperatorTerms = &types.OperatorTerms{
+		MinVTXOAmount:     1_000,
+		AssetCarrierFloor: 330,
+	}
+
+	for trial := range 300 {
+		var intents Intents
+		nVTXOs := 1 + rng.IntN(4)
+		for i := range nVTXOs {
+			isAsset := rng.IntN(2) == 0
+			amt := btcutil.Amount(1_000 + rng.IntN(5_000))
+			if isAsset && rng.IntN(2) == 0 {
+				amt = btcutil.Amount(330 + rng.IntN(700))
+			}
+
+			req := mkReq(
+				t, operator.PubKey(), byte(i+1), true,
+			).req
+			req.Amount = amt
+			req.Origin = origins[rng.IntN(len(origins))]
+			if isAsset {
+				req.AssetRef = "asset:11"
+				req.AssetAmount = uint64(100 + rng.IntN(500))
+				req.FixedAmount = true
+			}
+
+			op := wire.OutPoint{
+				Index: uint32(trial*10 + i),
+			}
+			intents.Forfeits = append(
+				intents.Forfeits, types.ForfeitRequest{
+					VTXOOutpoint: &op,
+					Amount:       amt,
+					AssetRef:     req.AssetRef,
+					AssetAmount:  req.AssetAmount,
+				},
+			)
+			intents.VTXOs = append(intents.VTXOs, req)
+		}
+
+		if rng.IntN(4) == 0 {
+			intents.Leaves = append(
+				intents.Leaves, &types.LeaveRequest{
+					Output: &wire.TxOut{
+						Value: 1_500,
+						PkScript: append(
+							[]byte{0x51, 0x20},
+							make([]byte, 32)...,
+						),
+					},
+				},
+			)
+			op := wire.OutPoint{Index: uint32(trial*10 + 9)}
+			intents.Forfeits = append(
+				intents.Forfeits, types.ForfeitRequest{
+					VTXOOutpoint: &op,
+					Amount:       1_500,
+				},
+			)
+		}
+
+		designateChangeMarker(intents.VTXOs, intents.Leaves)
+		designateAssetRefreshChangeMarker(
+			nil, intents.VTXOs, intents.Leaves,
+		)
+
+		for _, fee := range []int64{0, 1, 50, 250} {
+			quote := quoteFromIntents(t, intents, fee)
+			// Apply fee deduction to the change output (if any) or
+			// output 0 to simulate an operator trying to charge a
+			// fee on every candidate slot.
+			targetIdx := 0
+			for i, v := range intents.VTXOs {
+				if v.IsChange {
+					targetIdx = i
+					break
+				}
+			}
+			if quote.VTXOQuotes[targetIdx].AmountSat >= fee {
+				quote.VTXOQuotes[targetIdx].AmountSat -= fee
+			}
+
+			decision := evaluateQuote(
+				t.Context(), env, RoundID{}, intents, quote,
+			)
+			if _, accepted := decision.(*QuoteAccepted); !accepted {
+				continue
+			}
+
+			if hasAssetRefreshChange(intents) {
+				require.Zero(
+					t, quote.OperatorFeeSat, "trial %d "+
+						"accepted paid quote on "+
+						"asset-only refresh", trial,
+				)
+				for i, v := range intents.VTXOs {
+					if v.AssetRef == "" {
+						continue
+					}
+					quoted := quote.VTXOQuotes[i].AmountSat
+					require.Equal(
+						t, int64(v.Amount), quoted,
+						"trial %d altered carrier",
+						trial,
+					)
+				}
+			}
+			for i, v := range intents.VTXOs {
+				if v.AssetRef != "" && !v.IsChange {
+					require.Equal(
+						t, int64(v.Amount),
+						quote.VTXOQuotes[i].AmountSat,
+						"trial %d deducted from "+
+							"fixed asset output",
+						trial,
+					)
+				}
+			}
+		}
+	}
 }
