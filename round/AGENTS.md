@@ -102,7 +102,13 @@ state transitions and validation rules live under [Invariants](#invariants).
 - `RefreshVTXORequest` — per-VTXO refresh. Under the seal-time fee
   handshake (#270) `OperatorFee` is **advisory only**: the FSM does NOT
   subtract it from `Amount`. The actor's `designateChangeMarker` stamps
-  exactly one `IsChange=true` across the assembled intent.
+  exactly one `IsChange=true` across the assembled intent; when a composed
+  intent consists strictly of fixed-amount asset refresh outputs with no
+  boarding, leave, or plain Bitcoin output, `designateAssetRefreshChangeMarker`
+  promotes the largest asset replacement to `IsChange=true, FixedAmount=false`
+  and `evaluateQuote` rejects any non-zero realised fee or carrier-amount
+  change so a free-window asset-only refresh can never pay fees out of a
+  carrier output.
 - `ConfirmationEvent`, `TimeoutMsg` — chain confirmation / timeout
   delivery to the actor.
 - `boardingIntentsReply` — the wallet's answer to a board trigger's
