@@ -24,6 +24,7 @@ import (
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 	"github.com/lightninglabs/wavelength/waverpc"
@@ -1039,4 +1040,25 @@ func TestLoadAssetOORInputsUsesCurrentOperatorKeyForCheckpoint(t *testing.T) {
 		),
 		schnorr.SerializePubKey(ms.Keys[1]),
 	)
+}
+
+// TestAssetTransferRoomLeavesUndecodablePackages verifies that the selection
+// room check excludes only VTXOs the builder refuses for lack of proof path
+// room. A package that doesn't decode stays selectable, so the transfer
+// reports the decode failure for its outpoint instead of a shortfall.
+func TestAssetTransferRoomLeavesUndecodablePackages(t *testing.T) {
+	t.Parallel()
+
+	desc := &vtxo.Descriptor{
+		Outpoint: wire.OutPoint{
+			Index: 1,
+		},
+		TaprootAssetSealedPackage: []byte("not-a-package"),
+	}
+	require.Error(
+		t, tapassets.CheckAssetVTXOTransferRoom(
+			desc.TaprootAssetSealedPackage, desc.Outpoint,
+		),
+	)
+	require.NoError(t, assetTransferRoom(desc))
 }

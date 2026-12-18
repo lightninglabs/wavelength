@@ -962,6 +962,25 @@ func (r *RPCServer) leaseOORCarrier(ctx context.Context,
 	return lease, nil
 }
 
+// assetTransferRoom is the vtxo.AssetTransferRoom of an out-of-round asset
+// transfer. It decodes the VTXO's pieces as the transfer does and applies the
+// builder's proof path check, so selection, including the dry-run preview,
+// skips a VTXO the builder would refuse for lack of room.
+//
+// Only that refusal excludes a VTXO. A package that doesn't decode is left to
+// the transfer, which reports the decode failure for that outpoint; skipping
+// it here would hide a corrupt row behind a balance shortfall.
+func assetTransferRoom(desc *vtxo.Descriptor) error {
+	err := tapassets.CheckAssetVTXOTransferRoom(
+		desc.TaprootAssetSealedPackage, desc.Outpoint,
+	)
+	if errors.Is(err, tapassets.ErrOORProofLimit) {
+		return err
+	}
+
+	return nil
+}
+
 // previewSendAssetOOR validates live asset VTXO availability without locking
 // VTXOs, leasing a carrier float, or submitting a transfer.
 func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
@@ -982,6 +1001,7 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 
 	selected, totalSelected, err := vtxo.SelectAssetVTXOCandidates(
 		liveDescs, assetRef, amount, tapassets.MaxOORAssetInputs,
+		assetTransferRoom,
 	)
 	if err != nil {
 		return nil, status.Errorf(vtxoAdmissionCode(err), "asset VTXO "+

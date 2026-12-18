@@ -24,7 +24,7 @@ when the local wallet owns the receive script.
   verbatim once persisted). Use `EffectivePkScript`/`EffectivePolicyTemplate`
   to derive the current script/policy rather than reading `PkScript`
   directly, since custom policies decode through `PolicyTemplate`.
-- `Manager` — Actor managing per-VTXO FSM instances, lifecycle, and admission gating. Configured via `ManagerConfig`. Supports `SelectAndReserveAssetSpendRequest` (via `SelectAssetVTXOCandidates`, strictly isolating live asset VTXOs matching one canonical `AssetRef` with sealed packages, largest-first up to `MaxInputs`) alongside Bitcoin spend/forfeit selection.
+- `Manager` — Actor managing per-VTXO FSM instances, lifecycle, and admission gating. Configured via `ManagerConfig`. Supports `SelectAndReserveAssetSpendRequest` (via `SelectAssetVTXOCandidates`, strictly isolating live asset VTXOs matching one canonical `AssetRef` with sealed packages and, through `ManagerConfig.AssetTransferRoom`, proof path room for a transfer, largest-first up to `MaxInputs`) alongside Bitcoin spend/forfeit selection.
 - `ManagerConfig` — Configuration holding Store, Wallet, ChainSource,
   ActorSystem, ChainParams, ExpiryConfig, RoundActor ref, ChainResolver ref,
   `TimeoutActor`, optional `Log`, optional `LedgerSink fn.Option[ledger.Sink]`,

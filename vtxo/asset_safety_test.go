@@ -94,7 +94,7 @@ func TestAssetRefSelectionCaseInsensitive(t *testing.T) {
 	}}
 
 	selected, total, err := SelectAssetVTXOCandidates(
-		descs, "aabbcc", 250, 4,
+		descs, "aabbcc", 250, 4, nil,
 	)
 	require.NoError(t, err)
 	require.Len(t, selected, 1)
