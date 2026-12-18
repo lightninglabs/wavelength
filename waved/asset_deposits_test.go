@@ -708,6 +708,58 @@ func TestAssetDepositClaim(t *testing.T) {
 	require.Equal(t, 2, claimer.prepares)
 }
 
+// TestAssetDepositClaimRetryKeepsPreparedDestination checks that a claim
+// prepared but not recorded, because a round held the deposit, holds a retry
+// to its destination. The claim journal binds it, so another destination is
+// refused up front rather than failing in Prepare as a journal conflict.
+func TestAssetDepositClaimRetryKeepsPreparedDestination(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	reserveErr := round.ErrBoardingInFlight
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return reserveErr
+	}
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	f.backend.height = 210 + 143
+
+	// The first attempt prepares, which journals its destination, and
+	// then finds the deposit in a round.
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Equal(t, 1, claimer.prepares)
+	claimer.journaled = true
+
+	// Once the round lets go, a retry naming another destination is
+	// refused before Prepare.
+	reserveErr = nil
+	otherDest := "taprt1qotherclaimdestination"
+	f.backend.decoded[otherDest] = f.backend.decoded[testExternalV2Dest]
+	_, err = f.service.Claim(ctx, "alice-1", otherDest)
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Equal(t, 1, claimer.prepares)
+
+	// The prepared destination claims.
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+	require.Equal(t, testExternalV2Dest, claimer.request.DestinationAddress)
+}
+
 // TestAssetDepositClaimCurrentProof checks that a claim proves the asset
 // from the block that confirms the deposit now, not from the one its row
 // recorded, and that it waits for a deposit that left the chain.
