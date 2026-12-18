@@ -584,10 +584,29 @@ func (f *FundingRuntime) RegisterBacking(funding VirtualFunding) error {
 	return f.notifier.RegisterVirtualFunding(funding)
 }
 
+// identityPeer carries only a peer's node key. lnd's funding manager indexes
+// its reservations by that key alone, and IsPendingChannel calls no other
+// method, so it is all that lookup needs. The embedded interface is nil on
+// purpose: use identityPeer only for IsPendingChannel, because any other
+// method call panics with a nil dereference.
+type identityPeer struct {
+	lnpeer.Peer
+
+	key *btcec.PublicKey
+}
+
+// IdentityKey returns the peer's node key.
+func (p identityPeer) IdentityKey() *btcec.PublicKey {
+	return p.key
+}
+
 // CancelBacking cancels either an in-memory PSBT intent or the pending lnd
-// channel that replaced it after commitment finalization.
+// channel that replaced it after commitment finalization. The remote key
+// names the peer that negotiates the reservation, and lets a missing intent
+// be settled when lnd's funding manager no longer holds that reservation. A
+// nil key keeps the stricter rule that only durable evidence settles it.
 func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
-	channelPoint *wire.OutPoint) error {
+	channelPoint *wire.OutPoint, remote *btcec.PublicKey) error {
 
 	if channelPoint != nil {
 		done, err := f.cancelStoredBacking(*channelPoint)
@@ -625,7 +644,16 @@ func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
 	}
 
 	// CompleteReservation removes the PSBT intent before it persists the
-	// pending channel. Absence alone cannot settle this case.
+	// pending channel. Absence alone cannot settle this case. lnd's funding
+	// manager keeps its reservation until that channel is persisted, so the
+	// reservation being gone is read before the stored channel is looked up
+	// again: a flow that completed in between is then found there.
+	reservationGone := remote != nil && f.manager != nil &&
+		!f.manager.IsPendingChannel(
+			pendingID, identityPeer{
+				key: remote,
+			},
+		)
 	done, err := f.cancelStoredBacking(*channelPoint)
 	if done || err != nil {
 		return err
@@ -638,6 +666,19 @@ func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
 	f.pendingMu.Unlock()
 	if ok && reservation.flow == nil &&
 		reservation.detached == *channelPoint {
+		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
+	}
+
+	// lnd dropped the reservation itself, as it does when the peer's
+	// funding error fails the flow. That is the state a restart rebuilds
+	// as a detached backing, so record it the same way.
+	if reservationGone {
+		f.pendingMu.Lock()
+		f.setReservation(pendingID, fundingReservation{
+			detached: *channelPoint,
+		})
+		f.pendingMu.Unlock()
+
 		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
 	}
 

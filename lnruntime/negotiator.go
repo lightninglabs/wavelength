@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
@@ -51,7 +52,8 @@ type NativeFundingBackend interface {
 	ChannelActive(context.Context, arkchannel.Terms,
 		arkchannel.Backing) (bool, error)
 
-	CancelBacking(lndfunding.PendingChanID, *wire.OutPoint) error
+	CancelBacking(lndfunding.PendingChanID, *wire.OutPoint,
+		*btcec.PublicKey) error
 }
 
 // FundingCounterparty is the application transport boundary used for the
@@ -794,7 +796,19 @@ func (e *NativeFundingEndpoint) cancelBacking(terms arkchannel.Terms,
 		channelPoint = &backing.ChannelPoint
 	}
 
-	return e.funding.CancelBacking(terms.PendingChannelID, channelPoint)
+	// The reservation is negotiated with the other party's node.
+	remoteKey := terms.ClientNodeKey
+	if e.party == arkchannel.PartyClient {
+		remoteKey = terms.HubNodeKey
+	}
+	remote, err := btcec.ParsePubKey(remoteKey[:])
+	if err != nil {
+		return fmt.Errorf("parse remote node key: %w", err)
+	}
+
+	return e.funding.CancelBacking(
+		terms.PendingChannelID, channelPoint, remote,
+	)
 }
 
 // waitForFundingFinalized polls the authoritative lnd databases rather than
