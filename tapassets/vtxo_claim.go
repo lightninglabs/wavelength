@@ -60,6 +60,13 @@ func CheckAssetVTXOTransferRoom(sealedPackage []byte,
 	if err != nil {
 		return err
 	}
+
+	return checkTransferRoom(pieces)
+}
+
+// checkTransferRoom applies the OOR path capacity check to every piece of an
+// asset VTXO and names the first piece without room.
+func checkTransferRoom(pieces []AssetVTXOClaimInput) error {
 	for idx := range pieces {
 		err := ValidateOORPathCapacity(pieces[idx].ProofPath)
 		if err != nil {
