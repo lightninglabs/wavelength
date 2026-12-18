@@ -133,7 +133,7 @@ func (q *Queries) GetAssetDepositClaim(ctx context.Context, requestID string) (A
 }
 
 const GetAssetDepositRound = `-- name: GetAssetDepositRound :one
-SELECT rad.round_id, r.status
+SELECT rad.round_id, r.status, r.confirmation_height
 FROM round_asset_deposits AS rad
 JOIN rounds AS r ON r.round_id = rad.round_id
 WHERE rad.request_id = $1 AND r.status != 'failed'
@@ -142,8 +142,9 @@ LIMIT 1
 `
 
 type GetAssetDepositRoundRow struct {
-	RoundID string
-	Status  string
+	RoundID            string
+	Status             string
+	ConfirmationHeight sql.NullInt32
 }
 
 // GetAssetDepositRound returns the round that spends a deposit. A failed round
@@ -151,7 +152,7 @@ type GetAssetDepositRoundRow struct {
 func (q *Queries) GetAssetDepositRound(ctx context.Context, requestID string) (GetAssetDepositRoundRow, error) {
 	row := q.db.QueryRowContext(ctx, GetAssetDepositRound, requestID)
 	var i GetAssetDepositRoundRow
-	err := row.Scan(&i.RoundID, &i.Status)
+	err := row.Scan(&i.RoundID, &i.Status, &i.ConfirmationHeight)
 	return i, err
 }
 
