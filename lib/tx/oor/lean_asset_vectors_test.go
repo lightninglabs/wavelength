@@ -14,7 +14,7 @@ import (
 // leanKnownDivergences lists every Lean vector on which the carrier planner
 // is known to disagree with the model, keyed by vector ID, with the reason.
 // It is empty: the model transcribes both functions exactly.
-var leanKnownDivergences = map[string]string{}
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanCarrierErrors maps each Lean carrier rejection class to the message
 // that rejection site produces in carrier.go.

@@ -14,7 +14,7 @@ import (
 // leanKnownDivergences lists every Lean vector on which the conservation
 // checks are known to disagree with the model, keyed by vector ID, with the
 // reason. It is empty: the model transcribes both checks exactly.
-var leanKnownDivergences = map[string]string{}
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanConservationErrors maps each Lean rejection class without an index to
 // the message its Go site produces.

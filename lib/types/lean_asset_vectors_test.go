@@ -11,7 +11,7 @@ import (
 // leanKnownDivergences lists every Lean vector on which the floor helpers are
 // known to disagree with the model, keyed by vector ID, with the reason. It
 // is empty: the model transcribes both helpers exactly.
-var leanKnownDivergences = map[string]string{}
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanTerms is the operator terms slice in the vector encoding.
 type leanTerms struct {

@@ -13,7 +13,7 @@ import (
 // leanKnownDivergences lists every Lean vector on which the forfeit
 // conservation check is known to disagree with the model, keyed by vector
 // ID, with the reason. It is empty: the model transcribes the check exactly.
-var leanKnownDivergences = map[string]string{}
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanForfeitErrors maps each Lean rejection class to the message its Go
 // site produces.
