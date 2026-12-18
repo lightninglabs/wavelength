@@ -12,6 +12,7 @@ import Assets
 #print axioms Assets.effectiveFloor_zero_iff
 #print axioms Assets.boarding_split
 #print axioms Assets.boarding_complete
+#print axioms Assets.zeroFloor_boards_dust
 #print axioms Assets.dustCarrier_fails
 #print axioms Assets.boardingIntended_dust
 #print axioms Assets.boardingIntended_eq

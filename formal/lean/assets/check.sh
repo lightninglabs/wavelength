@@ -42,5 +42,25 @@ if ! cmp -s vectors.jsonl "${SCRATCH}/vectors.jsonl"; then
     exit 1
 fi
 
+# Every vector kind needs a replay that loads it, or its vectors check
+# nothing. The loaded kinds are the string arguments of leanvectors.Load.
+loaded="$(
+    for pkg in "${GO_PACKAGES[@]}"; do
+        perl -0ne 'while (/leanvectors\.Load\(\s*t,([^)]*)\)/g) {
+            print "$1\n" }' "${REPO_ROOT}/${pkg}/lean_asset_vectors_test.go"
+    done | grep -oE '"[a-z_]+"' | tr -d '"' | sort -u
+)"
+for kind in $(sed -n 's/.*"kind":"\([^"]*\)".*/\1/p' vectors.jsonl | sort -u); do
+    if ! grep -qx "${kind}" <<<"${loaded}"; then
+        echo "Error: no Go replay loads vector kind ${kind}."
+        exit 1
+    fi
+done
+
 cd "${REPO_ROOT}"
-go test "${GO_PACKAGES[@]}" -count=1 -run '^TestLeanAssetVectors$'
+go test "${GO_PACKAGES[@]}" -count=1 -run '^TestLeanAssetVectors$' \
+    2>&1 | tee "${SCRATCH}/go-test.txt"
+if grep -qE 'no tests to run|no test files' "${SCRATCH}/go-test.txt"; then
+    echo "Error: a package listed in GO_PACKAGES has no TestLeanAssetVectors."
+    exit 1
+fi
