@@ -40,6 +40,7 @@ import (
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/unroll"
 	"github.com/lightninglabs/wavelength/unrollplan"
 	"github.com/lightninglabs/wavelength/vtxo"
@@ -134,6 +135,18 @@ type RPCServer struct {
 	// carrier float lease without booting a mailbox transport.
 	oorCarrierLeaseOverride func(context.Context, btcutil.Amount,
 		string) (*oor.OORCarrierLease, error)
+
+	// assetOORTransferBuilderOverride lets focused RPC tests substitute
+	// tapassets.BuildOORTransfer without booting a full Taproot Assets
+	// backend.
+	assetOORTransferBuilderOverride func(context.Context,
+		tapassets.OORTransferRequest) (*tapassets.OORTransfer, error)
+
+	// assetVTXOPieceDecoderOverride lets focused RPC tests substitute
+	// tapassets.DecodeAssetVTXOClaimInputs without constructing a signed
+	// Taproot Assets transfer package.
+	assetVTXOPieceDecoderOverride func([]byte, wire.OutPoint) (
+		[]tapassets.AssetVTXOClaimInput, error)
 }
 
 // NewRPCServer creates a new RPCServer backed by the given Server.
@@ -345,7 +358,8 @@ func classifyCustomOORInputs(inputs []*waverpc.CustomOORInput) ([]wire.OutPoint,
 			len(input.GetPkScript()) > 0 ||
 			len(input.GetExternalSignatures()) > 0 ||
 			input.GetPreserveSourceOwners() ||
-			len(input.GetPayoutSignatures()) > 0
+			len(input.GetPayoutSignatures()) > 0 ||
+			customInputHasAssetFields(input)
 		if explicit {
 			hasCustom = true
 		} else {

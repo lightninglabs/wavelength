@@ -3,6 +3,7 @@ package waved
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"time"
@@ -24,11 +25,13 @@ import (
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 	"github.com/lightninglabs/wavelength/waverpc"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
+	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1039,4 +1042,946 @@ func TestLoadAssetOORInputsUsesCurrentOperatorKeyForCheckpoint(t *testing.T) {
 		),
 		schnorr.SerializePubKey(ms.Keys[1]),
 	)
+}
+
+// testAssetVHTLCFixture bundles keys, composed scripts, and encoded spend paths
+// for a 6-leaf Taproot Asset vHTLC used across SendAssetOOR custom-input tests.
+type testAssetVHTLCFixture struct {
+	senderPriv   *btcec.PrivateKey
+	receiverPriv *btcec.PrivateKey
+	operatorPriv *btcec.PrivateKey
+	carrierPriv  *btcec.PrivateKey
+	recipPriv    *btcec.PrivateKey
+
+	preimage       lntypes.Preimage
+	refundLocktime uint32
+	policy         *arkscript.VHTLCPolicy
+	policyTemplate []byte
+	uncomposedPk   []byte
+	assetRoot      chainhash.Hash
+	composedPk     []byte
+	outpoint       wire.OutPoint
+	amountSat      int64
+	assetAmount    uint64
+	claimPathRaw   []byte
+	refundPathRaw  []byte
+	claimLeaf      []byte
+	refundLeaf     []byte
+}
+
+func newTestAssetVHTLCFixture(t *testing.T) *testAssetVHTLCFixture {
+	t.Helper()
+
+	senderPriv, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{0x11}, 32))
+	receiverPriv, _ := btcec.PrivKeyFromBytes(
+		bytes.Repeat(
+			[]byte{0x22}, 32,
+		),
+	)
+	operatorPriv, _ := btcec.PrivKeyFromBytes(
+		bytes.Repeat(
+			[]byte{0x33}, 32,
+		),
+	)
+	carrierPriv, _ := btcec.PrivKeyFromBytes(
+		bytes.Repeat(
+			[]byte{0x44}, 32,
+		),
+	)
+	recipPriv, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{0x55}, 32))
+
+	preimage := lntypes.Preimage(sha256.Sum256([]byte("waved-asset-vhtlc")))
+	const refundLocktime = uint32(500_000)
+
+	policy, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender:                               senderPriv.PubKey(),
+		Receiver:                             receiverPriv.PubKey(),
+		Server:                               operatorPriv.PubKey(),
+		PreimageHash:                         preimage.Hash(),
+		RefundLocktime:                       refundLocktime,
+		UnilateralClaimDelay:                 10,
+		UnilateralRefundDelay:                20,
+		UnilateralRefundWithoutReceiverDelay: 30,
+	})
+	require.NoError(t, err)
+
+	policyTemplate, err := policy.Template.Encode()
+	require.NoError(t, err)
+	uncomposedPk, err := policy.PkScript()
+	require.NoError(t, err)
+
+	assetRoot := chainhash.HashH([]byte("waved-asset-vhtlc-root"))
+	composed, err := policy.ComposeWithSiblingRoot(assetRoot)
+	require.NoError(t, err)
+	composedPk, err := composed.PkScript()
+	require.NoError(t, err)
+
+	claimPath, err := composed.ClaimPath(preimage)
+	require.NoError(t, err)
+	claimPathRaw, err := claimPath.Encode()
+	require.NoError(t, err)
+
+	refundPath, err := composed.RefundWithoutReceiverPath()
+	require.NoError(t, err)
+	refundPathRaw, err := refundPath.Encode()
+	require.NoError(t, err)
+
+	return &testAssetVHTLCFixture{
+		senderPriv:     senderPriv,
+		receiverPriv:   receiverPriv,
+		operatorPriv:   operatorPriv,
+		carrierPriv:    carrierPriv,
+		recipPriv:      recipPriv,
+		preimage:       preimage,
+		refundLocktime: refundLocktime,
+		policy:         policy,
+		policyTemplate: policyTemplate,
+		uncomposedPk:   uncomposedPk,
+		assetRoot:      assetRoot,
+		composedPk:     composedPk,
+		outpoint: wire.OutPoint{
+			Hash: chainhash.Hash{
+				0x77,
+				0x88,
+			},
+			Index: 0,
+		},
+		amountSat:     1_000,
+		assetAmount:   500,
+		claimPathRaw:  claimPathRaw,
+		refundPathRaw: refundPathRaw,
+		claimLeaf:     claimPath.WitnessScript,
+		refundLeaf:    refundPath.WitnessScript,
+	}
+}
+
+func (f *testAssetVHTLCFixture) infoResp() *arkrpc.GetInfoResponse {
+	carrierPub := f.carrierPriv.PubKey().SerializeCompressed()
+	opPub := f.operatorPriv.PubKey().SerializeCompressed()
+
+	return &arkrpc.GetInfoResponse{
+		Pubkey:             opPub,
+		VtxoExitDelay:      144,
+		DustLimit:          330,
+		MinVtxoAmountSat:   1_000,
+		SelectedArkVersion: arkrpc.ArkProtocolVersionV1,
+		OorCarrierPubkey:   carrierPub,
+		Assets: []*arkrpc.AssetPolicy{{
+			AssetRef: testAssetOORRef,
+		}},
+	}
+}
+
+func (f *testAssetVHTLCFixture) inlineClaimInput() *waverpc.CustomOORInput {
+	return &waverpc.CustomOORInput{
+		Outpoint:                  f.outpoint.String(),
+		VtxoPolicyTemplate:        bytes.Clone(f.policyTemplate),
+		SpendPath:                 bytes.Clone(f.claimPathRaw),
+		AmountSat:                 f.amountSat,
+		PkScript:                  bytes.Clone(f.composedPk),
+		TaprootAssetRoot:          bytes.Clone(f.assetRoot[:]),
+		TaprootAssetRef:           testAssetOORRef,
+		TaprootAssetAmount:        f.assetAmount,
+		TaprootAssetSealedPackage: []byte("inline-sealed-pkg"),
+	}
+}
+
+func (f *testAssetVHTLCFixture) baseReq(
+	inputs ...*waverpc.CustomOORInput) *waverpc.SendAssetOORRequest {
+
+	return &waverpc.SendAssetOORRequest{
+		AssetRef: testAssetOORRef,
+		Amount:   f.assetAmount,
+		Destination: &waverpc.SendAssetOORRequest_Pubkey{
+			Pubkey: schnorr.SerializePubKey(f.recipPriv.PubKey()),
+		},
+		CustomInputs: inputs,
+	}
+}
+
+// mockOORStartBehavior captures StartTransferRequest messages sent to the OOR
+// service actor and returns a synthetic StartTransferResponse keyed by the
+// prepared Ark transaction id.
+type mockOORStartBehavior struct {
+	lastReq *oor.StartTransferRequest
+}
+
+func (m *mockOORStartBehavior) Receive(_ context.Context,
+	msg oor.OORDurableMsg) fn.Result[oor.ActorResp] {
+
+	req, ok := msg.(*oor.StartTransferRequest)
+	if !ok {
+		return fn.Err[oor.ActorResp](errors.New("unexpected OOR msg"))
+	}
+	m.lastReq = req
+
+	sessionID := oor.SessionID(
+		req.PreparedSubmit.ArkPSBT.UnsignedTx.TxHash(),
+	)
+
+	return fn.Ok[oor.ActorResp](&oor.StartTransferResponse{
+		SessionID: sessionID,
+	})
+}
+
+// TestSendAssetOORCustomInputValidation verifies that SendAssetOOR rejects
+// malformed, partial, conflicting, unbound, or outpoint-only custom_inputs
+// with InvalidArgument, that BuildCustomTransferInputs fails closed on asset
+// fields for plain Bitcoin OOR, and that dry_run previews valid custom inputs
+// without locking wallet VTXOs or leasing a carrier float.
+func TestSendAssetOORCustomInputValidation(t *testing.T) {
+	t.Parallel()
+
+	f := newTestAssetVHTLCFixture(t)
+	rpcSrv, vtxoStore, _, walletBehavior := newSendAssetOORTestRPC(
+		t, f.infoResp(),
+	)
+	rpcSrv.server.storeClientKeyDesc(keychain.KeyDescriptor{
+		PubKey: f.receiverPriv.PubKey(),
+	})
+	walletBehavior.onSelect = func() {
+		t.Fatal("wallet selection must not run for custom_inputs")
+	}
+	rpcSrv.oorCarrierLeaseOverride = func(_ context.Context,
+		_ btcutil.Amount, _ string) (*oor.OORCarrierLease, error) {
+
+		t.Fatal("carrier lease must not run for validation or dry_run")
+
+		return nil, nil
+	}
+
+	otherRef := tapsdk.AssetRefFromAssetID(
+		tapsdk.AssetID{0xaa, 0xbb, 0xcc},
+	).String()
+
+	uncomposedClaim, err := f.policy.ClaimPath(f.preimage)
+	require.NoError(t, err)
+	uncomposedClaimRaw, err := uncomposedClaim.Encode()
+	require.NoError(t, err)
+
+	tooMany := make(
+		[]*waverpc.CustomOORInput, tapassets.MaxOORAssetInputs+1,
+	)
+	for i := range tooMany {
+		in := f.inlineClaimInput()
+		in.Outpoint = wire.OutPoint{
+			Hash: chainhash.Hash{
+				byte(i + 1),
+			},
+			Index: 0,
+		}.String()
+		tooMany[i] = in
+	}
+
+	mutate := func(
+		fn func(*waverpc.CustomOORInput)) []*waverpc.CustomOORInput {
+
+		in := f.inlineClaimInput()
+		fn(in)
+
+		return []*waverpc.CustomOORInput{in}
+	}
+
+	invalidCases := []struct {
+		name   string
+		amount uint64
+		inputs []*waverpc.CustomOORInput
+	}{
+		{
+			name: "outpoint-only managed input",
+			inputs: []*waverpc.CustomOORInput{{
+				Outpoint: f.outpoint.String(),
+			}},
+		},
+		{
+			name: "mixed managed and explicit custom inputs",
+			inputs: []*waverpc.CustomOORInput{
+				f.inlineClaimInput(),
+				{
+					Outpoint: wire.OutPoint{
+						Hash: chainhash.Hash{
+							0x99,
+						},
+						Index: 1,
+					}.String(),
+				},
+			},
+		},
+		{
+			name: "duplicate outpoint",
+			inputs: []*waverpc.CustomOORInput{
+				f.inlineClaimInput(),
+				f.inlineClaimInput(),
+			},
+		},
+		{
+			name:   "too many custom inputs",
+			inputs: tooMany,
+		},
+		{
+			name: "missing policy template",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.VtxoPolicyTemplate = nil
+			}),
+		},
+		{
+			name: "missing spend path",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.SpendPath = nil
+			}),
+		},
+		{
+			name: "preserve source owners unsupported",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.PreserveSourceOwners = true
+			}),
+		},
+		{
+			name: "payout signatures rejected",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				sig := &waverpc.TaprootScriptSignature{
+					Pubkey: f.senderPriv.PubKey().
+						SerializeCompressed(),
+					WitnessScript: f.claimLeaf,
+					Signature:     make([]byte, 64),
+				}
+				in.PayoutSignatures = append(
+					in.PayoutSignatures, sig,
+				)
+			}),
+		},
+		{
+			name: "partial asset metadata root only",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetRef = ""
+				in.TaprootAssetAmount = 0
+			}),
+		},
+		{
+			name: "short taproot asset root",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetRoot = []byte{
+					0x01,
+					0x02,
+				}
+			}),
+		},
+		{
+			name: "all-zero taproot asset root",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetRoot = make([]byte, 32)
+			}),
+		},
+		{
+			name: "mismatched taproot asset ref",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetRef = otherRef
+			}),
+		},
+		{
+			name: "missing asset metadata when not stored",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetRoot = nil
+				in.TaprootAssetRef = ""
+				in.TaprootAssetAmount = 0
+			}),
+		},
+		{
+			name: "missing sealed package when not stored",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.TaprootAssetSealedPackage = nil
+			}),
+		},
+		{
+			name: "missing amount and pkscript when not stored",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.AmountSat = 0
+				in.PkScript = nil
+			}),
+		},
+		{
+			name: "partial amount without pkscript",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.PkScript = nil
+			}),
+		},
+		{
+			name: "uncomposed pkscript does not match asset root",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.PkScript = bytes.Clone(f.uncomposedPk)
+			}),
+		},
+		{
+			name: "uncomposed spend path does not bind",
+			inputs: mutate(func(in *waverpc.CustomOORInput) {
+				in.SpendPath = uncomposedClaimRaw
+			}),
+		},
+		{
+			name:   "insufficient custom input asset amount",
+			amount: f.assetAmount + 1,
+			inputs: []*waverpc.CustomOORInput{
+				f.inlineClaimInput(),
+			},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := f.baseReq(tc.inputs...)
+			if tc.amount > 0 {
+				req.Amount = tc.amount
+			}
+			_, err := rpcSrv.SendAssetOOR(t.Context(), req)
+			require.Equal(
+				t, codes.InvalidArgument, status.Code(err),
+				"unexpected error: %v", err,
+			)
+		})
+	}
+
+	// Corrupt inline sealed package fails real DecodeAssetVTXOClaimInputs
+	// with InvalidArgument (not FailedPrecondition).
+	_, err = rpcSrv.SendAssetOOR(
+		t.Context(),
+		f.baseReq(
+			f.inlineClaimInput(),
+		),
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "decode asset VTXO")
+
+	// Valid custom input succeeds on dry_run without leasing or submitting.
+	previewReq := f.baseReq(f.inlineClaimInput())
+	previewReq.DryRun = true
+	preview, err := rpcSrv.SendAssetOOR(t.Context(), previewReq)
+	require.NoError(t, err)
+	require.Equal(t, "preview", preview.Status)
+	require.EqualValues(t, 1, preview.SelectedInputCount)
+	require.Zero(t, preview.AssetChangeAmount)
+
+	// Conflicting inline metadata against a stored descriptor is rejected.
+	storedRoot := f.assetRoot
+	require.NoError(
+		t,
+		vtxoStore.SaveVTXO(
+			t.Context(), &vtxo.Descriptor{
+				Outpoint:           f.outpoint,
+				Amount:             btcutil.Amount(f.amountSat),
+				PolicyTemplate:     f.policyTemplate,
+				PkScript:           f.composedPk,
+				OperatorKey:        f.operatorPriv.PubKey(),
+				RoundID:            "round-1",
+				CommitmentTxID:     chainhash.Hash{0xaa},
+				BatchExpiry:        10_000,
+				RelativeExpiry:     144,
+				CreatedHeight:      100,
+				Status:             vtxo.VTXOStatusLive,
+				TaprootAssetRoot:   &storedRoot,
+				TaprootAssetRef:    testAssetOORRef,
+				TaprootAssetAmount: f.assetAmount,
+				TaprootAssetSealedPackage: []byte(
+					"stored-sealed-pkg",
+				),
+			},
+		),
+	)
+	conflict := f.inlineClaimInput()
+	conflict.TaprootAssetSealedPackage = []byte("different-pkg")
+	_, err = rpcSrv.SendAssetOOR(t.Context(), f.baseReq(conflict))
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "differs from stored VTXO")
+
+	// Plain Bitcoin BuildCustomTransferInputs fails closed when any asset
+	// field is set on CustomOORInput.
+	_, err = BuildCustomTransferInputs(
+		t.Context(), nil,
+		[]*waverpc.CustomOORInput{f.inlineClaimInput()},
+		keychain.KeyDescriptor{
+			PubKey: f.receiverPriv.PubKey(),
+		},
+		f.operatorPriv.PubKey(),
+		144,
+	)
+	require.ErrorIs(t, err, vtxo.ErrAssetVTXORequiresTransition)
+}
+
+// testCustomSpendSeq returns the sequence number expected for a custom spend.
+func testCustomSpendSeq(cs *arkscript.SpendPath) uint32 {
+	if cs.RequiredSequence != 0 {
+		return cs.RequiredSequence
+	}
+	if cs.RequiredLockTime != 0 {
+		return wire.MaxTxInSequenceNum - 1
+	}
+
+	return wire.MaxTxInSequenceNum
+}
+
+// TestSendAssetOORCustomInputVHTLCClaimAndRefund exercises full SendAssetOOR
+// assembly, carrier float leasing, PreparedSubmitPackage validation, CLTV
+// maturity gating, reservation enforcement, and OOR actor dispatch for both a
+// composed asset vHTLC preimage claim (inline metadata) and a CLTV timeout
+// refund (metadata loaded from vtxoStore).
+func TestSendAssetOORCustomInputVHTLCClaimAndRefund(t *testing.T) {
+	t.Parallel()
+
+	f := newTestAssetVHTLCFixture(t)
+	cpAssetRoot := chainhash.HashH([]byte("checkpoint-asset-root"))
+	recipAssetRoot := chainhash.HashH([]byte("recipient-asset-root"))
+
+	leasePolicy, err := arkscript.EncodeStandardVTXOTemplate(
+		f.carrierPriv.PubKey(), f.operatorPriv.PubKey(), 144,
+	)
+	require.NoError(t, err)
+	leaseTmpl, err := arkscript.DecodePolicyTemplate(leasePolicy)
+	require.NoError(t, err)
+	leaseCompiled, err := leaseTmpl.Compile()
+	require.NoError(t, err)
+	leasePkScript, err := txscript.PayToTaprootScript(
+		leaseCompiled.OutputKey(),
+	)
+	require.NoError(t, err)
+
+	type builderFn = func(context.Context,
+		tapassets.OORTransferRequest) (*tapassets.OORTransfer, error)
+	makeBuilder := func(captured *tapassets.OORTransferRequest) builderFn {
+		return func(_ context.Context,
+			req tapassets.OORTransferRequest) (
+			*tapassets.OORTransfer, error) {
+
+			reqCopy := req
+			*captured = reqCopy
+
+			var (
+				cpArtifacts []*oortx.CheckpointArtifact
+				cpRoots     []chainhash.Hash
+				cpPkgs      [][]byte
+				allCPOuts   []oortx.CheckpointOutput
+			)
+			lockByCP := make(map[chainhash.Hash]uint32)
+			seqByCP := make(map[chainhash.Hash]uint32)
+
+			for _, in := range req.Inputs {
+				art, err := oortx.BuildCheckpointPSBT(
+					req.CheckpointPolicy, in.Checkpoint,
+				)
+				if err != nil {
+					return nil, err
+				}
+				var lockTime uint32
+				seq := wire.MaxTxInSequenceNum
+				if cs := in.CustomSpend; cs != nil {
+					lockTime = cs.RequiredLockTime
+					seq = testCustomSpendSeq(cs)
+				}
+				art.PSBT.UnsignedTx.LockTime = lockTime
+				art.PSBT.UnsignedTx.TxIn[0].Sequence = seq
+
+				cpScript, err := arkscript.CheckpointTapScript(
+					req.CheckpointPolicy,
+					art.OwnerLeafScript,
+				)
+				if err != nil {
+					return nil, err
+				}
+				cpLeaves := make(
+					[]arkscript.PolicyLeaf,
+					len(cpScript.Leaves),
+				)
+				for i, l := range cpScript.Leaves {
+					cpLeaves[i] = arkscript.PolicyLeaf{
+						Leaf: l,
+					}
+				}
+				cpCompiled, err := arkscript.BuildTree(
+					cpLeaves, &arkscript.ARKNUMSKey,
+				)
+				if err != nil {
+					return nil, err
+				}
+				composed, err := arkscript.
+					ComposeWithSiblingRoot(
+						cpCompiled, cpAssetRoot,
+					)
+				if err != nil {
+					return nil, err
+				}
+				pk, err := composed.PkScript()
+				if err != nil {
+					return nil, err
+				}
+				art.PSBT.UnsignedTx.TxOut[0].PkScript = pk
+				art.PSBT.Outputs[0].TaprootTapTree =
+					bytes.Clone(art.TapTreeEncoded)
+
+				cpOut, err := art.ToCheckpointOutput()
+				if err != nil {
+					return nil, err
+				}
+				if in.CustomSpend != nil {
+					lockByCP[cpOut.Txid] = lockTime
+					seqByCP[cpOut.Txid] = seq
+				}
+
+				cpArtifacts = append(cpArtifacts, art)
+				cpRoots = append(cpRoots, cpAssetRoot)
+				cpPkgs = append(
+					cpPkgs, []byte("sealed-cp-pkg"),
+				)
+				allCPOuts = append(allCPOuts, cpOut)
+			}
+			allCPOuts = append(allCPOuts, req.Checkpoints...)
+
+			recipients := make(
+				[]oortx.RecipientOutput, 0,
+				len(req.AssetOutputs)+len(req.Outputs),
+			)
+			for _, ao := range req.AssetOutputs {
+				pk, err := composedPolicyPkScript(
+					ao.PolicyTemplate, recipAssetRoot,
+				)
+				if err != nil {
+					return nil, err
+				}
+				assetMeta := &oortx.RecipientAsset{
+					Root:   recipAssetRoot,
+					Ref:    req.AssetRef.String(),
+					Amount: ao.Amount,
+				}
+				recipients = append(
+					recipients, oortx.RecipientOutput{
+						PkScript: pk,
+						Value:    ao.Value,
+						VTXOPolicyTemplate: bytes.Clone(
+							ao.PolicyTemplate,
+						),
+						Asset: assetMeta,
+					},
+				)
+			}
+			recipients = append(recipients, req.Outputs...)
+
+			arkPSBT, err := oortx.BuildArkPSBT(
+				allCPOuts, recipients,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for i := range arkPSBT.UnsignedTx.TxIn {
+				h := arkPSBT.UnsignedTx.TxIn[i].
+					PreviousOutPoint.Hash
+				if lt, ok := lockByCP[h]; ok {
+					if lt > arkPSBT.UnsignedTx.LockTime {
+						arkPSBT.UnsignedTx.LockTime = lt
+					}
+					arkPSBT.UnsignedTx.TxIn[i].Sequence =
+						seqByCP[h]
+				}
+			}
+
+			// Match canonical BuildArkPSBT output ordering.
+			ordered := make(
+				[]oortx.RecipientOutput, 0, len(recipients),
+			)
+			used := make([]bool, len(recipients))
+			for i := range recipients {
+				txOut := arkPSBT.UnsignedTx.TxOut[i]
+				for j, r := range recipients {
+					if !used[j] &&
+						int64(r.Value) == txOut.Value &&
+						bytes.Equal(
+							r.PkScript,
+							txOut.PkScript,
+						) {
+
+						used[j] = true
+						ordered = append(ordered, r)
+
+						break
+					}
+				}
+			}
+
+			return &tapassets.OORTransfer{
+				Checkpoints:          cpArtifacts,
+				CheckpointAssetRoots: cpRoots,
+				CheckpointPackages:   cpPkgs,
+				Ark:                  arkPSBT,
+				ArkPackage:           []byte("sealed-ark-pkg"),
+				Recipients:           ordered,
+			}, nil
+		}
+	}
+
+	setupRPC := func(t *testing.T, idPriv *btcec.PrivateKey) (*RPCServer,
+		*db.VTXOPersistenceStore, *mockOORStartBehavior,
+		*tapassets.OORTransferRequest, *[]byte, *int) {
+
+		t.Helper()
+
+		rpcSrv, vtxoStore, _, walletBehavior := newSendAssetOORTestRPC(
+			t, f.infoResp(),
+		)
+		rpcSrv.server.storeClientKeyDesc(keychain.KeyDescriptor{
+			PubKey: idPriv.PubKey(),
+		})
+		walletBehavior.onSelect = func() {
+			t.Fatal("wallet selection must not run")
+		}
+
+		oorMock := &mockOORStartBehavior{}
+		oor.NewServiceKey().Spawn(
+			rpcSrv.server.actorSystem, "oor-test", oorMock,
+		)
+
+		var (
+			capturedReq tapassets.OORTransferRequest
+			decodedPkg  []byte
+			leaseCalls  int
+		)
+		rpcSrv.oorCarrierLeaseOverride = func(_ context.Context,
+			requiredSat btcutil.Amount, _ string) (
+			*oor.OORCarrierLease, error) {
+
+			leaseCalls++
+			require.Equal(t, btcutil.Amount(1_000), requiredSat)
+
+			return &oor.OORCarrierLease{
+				Outpoint: wire.OutPoint{
+					Hash: chainhash.Hash{
+						0xcc,
+					},
+					Index: 0,
+				},
+				Value:          requiredSat,
+				PolicyTemplate: leasePolicy,
+				PkScript:       leasePkScript,
+				ExpiresAtUnix: time.Now().Add(
+					time.Hour,
+				).Unix(),
+			}, nil
+		}
+		rpcSrv.assetVTXOPieceDecoderOverride = func(pkg []byte,
+			op wire.OutPoint) ([]tapassets.AssetVTXOClaimInput,
+			error) {
+
+			require.Equal(t, f.outpoint, op)
+			decodedPkg = bytes.Clone(pkg)
+
+			return []tapassets.AssetVTXOClaimInput{{
+				Amount: f.assetAmount,
+			}}, nil
+		}
+		rpcSrv.assetOORTransferBuilderOverride = makeBuilder(
+			&capturedReq,
+		)
+
+		return rpcSrv, vtxoStore, oorMock, &capturedReq, &decodedPkg,
+			&leaseCalls
+	}
+
+	t.Run("claim with preimage", func(t *testing.T) {
+		rpcSrv, vtxoStore, oorMock, capturedReq, decodedPkg,
+			leaseCalls := setupRPC(t, f.receiverPriv)
+
+		// Without local commitment lineage or a local OOR package, the
+		// proof verifier cannot authenticate the sealed package and
+		// fails with FailedPrecondition before leasing a carrier float.
+		_, err := rpcSrv.SendAssetOOR(
+			t.Context(),
+			f.baseReq(
+				f.inlineClaimInput(),
+			),
+		)
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		require.ErrorContains(t, err, "no local commitment lineage")
+		require.Zero(t, *leaseCalls)
+
+		// Persist minimal lineage in vtxoStore (without asset metadata
+		// or sealed package) so the claim exercises inline metadata
+		// and inline sealed package supply alongside local lineage.
+		commitTxID := chainhash.Hash{0xaa}
+		claimAnc := recoveryTestFragment(commitTxID, 0)
+		claimAnc.TreePath.Root.Outputs = []*wire.TxOut{
+			wire.NewTxOut(f.amountSat, f.composedPk),
+		}
+		claimDesc := &vtxo.Descriptor{
+			Outpoint:       f.outpoint,
+			Amount:         btcutil.Amount(f.amountSat),
+			PolicyTemplate: f.policyTemplate,
+			PkScript:       f.composedPk,
+			OperatorKey:    f.operatorPriv.PubKey(),
+			RoundID:        "round-1",
+			CommitmentTxID: commitTxID,
+			Ancestry: []vtxo.Ancestry{
+				claimAnc,
+			},
+			BatchExpiry:    10_000,
+			RelativeExpiry: 144,
+			CreatedHeight:  100,
+			Status:         vtxo.VTXOStatusLive,
+		}
+		require.NoError(t, vtxoStore.SaveVTXO(t.Context(), claimDesc))
+
+		resp, err := rpcSrv.SendAssetOOR(
+			t.Context(),
+			f.baseReq(
+				f.inlineClaimInput(),
+			),
+		)
+		require.NoError(t, err)
+		require.Equal(t, "submitted", resp.Status)
+		require.EqualValues(t, 1, resp.SelectedInputCount)
+		require.Zero(t, resp.AssetChangeAmount)
+		require.Equal(t, recipAssetRoot[:], resp.TaprootAssetRoot)
+		require.NotEmpty(t, resp.RecipientPkScript)
+		require.NotEmpty(t, resp.RecipientOutpoint)
+		require.Equal(t, 1, *leaseCalls)
+		require.Equal(t, []byte("inline-sealed-pkg"), *decodedPkg)
+
+		require.Len(t, capturedReq.Inputs, 1)
+		require.NotNil(t, capturedReq.Inputs[0].CustomSpend)
+		require.Equal(
+			t, [][]byte{
+				f.preimage[:],
+			},
+			capturedReq.Inputs[0].CustomSpend.Conditions,
+		)
+		require.Zero(
+			t, capturedReq.Inputs[0].CustomSpend.RequiredLockTime,
+		)
+
+		require.NotNil(t, oorMock.lastReq)
+		require.Len(t, oorMock.lastReq.Inputs, 2)
+		require.Equal(
+			t, f.claimLeaf,
+			oorMock.lastReq.Inputs[0].OwnerLeafScript,
+		)
+		require.Equal(
+			t, [][]byte{
+				f.preimage[:],
+			},
+			oorMock.lastReq.Inputs[0].CustomSpend.Conditions,
+		)
+		require.True(t, oorMock.lastReq.Inputs[1].OperatorFunded)
+		require.Equal(
+			t, oorMock.lastReq.PreparedSubmit.ArkPSBT.UnsignedTx.
+				TxHash().String(),
+			resp.SessionId,
+		)
+
+		// Concurrent double-use reservation is rejected with Aborted.
+		release, err := rpcSrv.reserveCustomInputs(
+			[]wire.OutPoint{f.outpoint},
+		)
+		require.NoError(t, err)
+		_, err = rpcSrv.SendAssetOOR(
+			t.Context(),
+			f.baseReq(
+				f.inlineClaimInput(),
+			),
+		)
+		require.Equal(t, codes.Aborted, status.Code(err))
+		release()
+	})
+
+	t.Run("CLTV refund maturity and stored fallback", func(t *testing.T) {
+		rpcSrv, vtxoStore, oorMock, capturedReq, decodedPkg,
+			leaseCalls := setupRPC(t, f.senderPriv)
+
+		chain := &heightOnlyChainBackend{
+			height: int32(f.refundLocktime - 1),
+		}
+		rpcSrv.server.chainBackend = chain
+
+		storedRoot := f.assetRoot
+		commitTxID := chainhash.Hash{0xbb}
+		refundAnc := recoveryTestFragment(commitTxID, 0)
+		refundAnc.TreePath.Root.Outputs = []*wire.TxOut{
+			wire.NewTxOut(f.amountSat, f.composedPk),
+		}
+		require.NoError(
+			t,
+			vtxoStore.SaveVTXO(
+				t.Context(), &vtxo.Descriptor{
+					Outpoint: f.outpoint,
+					Amount: btcutil.Amount(
+						f.amountSat,
+					),
+					PolicyTemplate: f.policyTemplate,
+					PkScript:       f.composedPk,
+					OperatorKey:    f.operatorPriv.PubKey(),
+					RoundID:        "round-1",
+					CommitmentTxID: commitTxID,
+					Ancestry: []vtxo.Ancestry{
+						refundAnc,
+					},
+					BatchExpiry:        10_000,
+					RelativeExpiry:     144,
+					CreatedHeight:      100,
+					Status:             vtxo.VTXOStatusLive,
+					TaprootAssetRoot:   &storedRoot,
+					TaprootAssetRef:    testAssetOORRef,
+					TaprootAssetAmount: f.assetAmount,
+					TaprootAssetSealedPackage: []byte(
+						"stored-pkg",
+					),
+				},
+			),
+		)
+
+		// Omit inline amount, pkScript, asset metadata, and sealed
+		// package so SendAssetOOR resolves them from vtxoStore.
+		refundInput := &waverpc.CustomOORInput{
+			Outpoint:           f.outpoint.String(),
+			VtxoPolicyTemplate: bytes.Clone(f.policyTemplate),
+			SpendPath:          bytes.Clone(f.refundPathRaw),
+		}
+
+		// Immature height fails before leasing a carrier float and
+		// releases the in-memory reservation.
+		_, err := rpcSrv.SendAssetOOR(
+			t.Context(), f.baseReq(refundInput),
+		)
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		require.ErrorContains(t, err, "not mature")
+		require.Zero(t, *leaseCalls)
+
+		// Advance chain to refund locktime and retry.
+		chain.height = int32(f.refundLocktime)
+		resp, err := rpcSrv.SendAssetOOR(
+			t.Context(), f.baseReq(refundInput),
+		)
+		require.NoError(t, err)
+		require.Equal(t, "submitted", resp.Status)
+		require.Equal(t, 1, *leaseCalls)
+		require.Equal(t, []byte("stored-pkg"), *decodedPkg)
+
+		require.Len(t, capturedReq.Inputs, 1)
+		require.Equal(
+			t, f.refundLocktime,
+			capturedReq.Inputs[0].CustomSpend.RequiredLockTime,
+		)
+		require.Equal(
+			t, wire.MaxTxInSequenceNum-1,
+			capturedReq.Inputs[0].CustomSpend.RequiredSequence,
+		)
+
+		cpTx := oorMock.lastReq.PreparedSubmit.CheckpointPSBTs[0].
+			UnsignedTx
+		require.Equal(t, f.refundLocktime, cpTx.LockTime)
+		require.Equal(
+			t, wire.MaxTxInSequenceNum-1, cpTx.TxIn[0].Sequence,
+		)
+		require.Equal(
+			t, f.refundLocktime,
+			oorMock.lastReq.PreparedSubmit.ArkPSBT.UnsignedTx.
+				LockTime,
+		)
+		require.Equal(
+			t, f.refundLeaf,
+			oorMock.lastReq.Inputs[0].OwnerLeafScript,
+		)
+	})
 }
