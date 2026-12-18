@@ -232,7 +232,9 @@ func armRequestFromJob(
 // vHTLC as an asset job, from the request's asset fields or, when the request
 // has none, from the wallet's record of the VTXO. Without the commitment root
 // recovery targets the bare policy script, which the asset output never
-// matches.
+// matches. An asset job needs assets enabled and an exit destination, since a
+// vHTLC claim cannot wait for one, and request fields that contradict the
+// wallet's record are refused.
 func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 	t.Parallel()
 
@@ -253,16 +255,41 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 	)
 	require.NoError(t, err)
 	rpcServer := &RPCServer{server: &Server{
+		cfg: &Config{
+			Assets: &AssetsConfig{
+				Enabled: true,
+			},
+		},
 		walletReady:   walletReady,
 		vhtlcRecovery: recoveryService,
 	}}
 
-	// The caller names the asset the vHTLC carries.
-	req := armRequestFromJob(job)
-	req.TaprootAssetRoot = job.TaprootAssetRoot[:]
-	req.TaprootAssetRef = job.TaprootAssetRef
-	req.TaprootAssetAmount = job.TaprootAssetAmount
-	_, err = rpcServer.ArmVHTLCRecovery(ctx, req)
+	// The caller names the asset of a vHTLC this wallet does not hold.
+	assetReq := armRequestFromJob(job)
+	assetReq.TaprootAssetRoot = job.TaprootAssetRoot[:]
+	assetReq.TaprootAssetRef = job.TaprootAssetRef
+	assetReq.TaprootAssetAmount = job.TaprootAssetAmount
+
+	// Without the asset backend the job could never claim the asset.
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Nor without an exit destination for the asset.
+	f := newDepositFixture(t)
+	rpcServer.server.assetClient = &fakeV2AddrDecoder{backend: f.backend}
+	rpcServer.server.assetJournal = f.journal
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Empty(t, store.armed)
+
+	require.NoError(
+		t,
+		f.journal.Store(
+			ctx, vtxoClaimDestPrefix+job.VTXOOutpoint.String(),
+			[]byte(testExternalV2Dest),
+		),
+	)
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
 	require.NoError(t, err)
 	require.Len(t, store.armed, 1)
 	armed := store.armed[0]
@@ -284,8 +311,10 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 				TreeDepth: 1,
 			},
 		},
-		RoundID:                   "round-asset-vhtlc",
-		CommitmentTxID:            chainhash.Hash{0x66},
+		RoundID: "round-asset-vhtlc",
+		CommitmentTxID: chainhash.Hash{
+			0x66,
+		},
 		BatchExpiry:               1_000,
 		CreatedHeight:             100,
 		TaprootAssetRef:           job.TaprootAssetRef,
@@ -297,7 +326,6 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 
 	// A request with no asset fields for an asset VTXO this wallet holds
 	// takes them from the wallet's record.
-	f := newDepositFixture(t)
 	vtxoStore, _, _, _, _ := newSendOORTestStores(t)
 	policy, err := recoveryPolicy(job)
 	require.NoError(t, err)
@@ -312,15 +340,9 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 	local.TaprootAssetRoot = job.TaprootAssetRoot
 	local.TaprootAssetAmount = job.TaprootAssetAmount
 	require.NoError(t, vtxoStore.SaveVTXO(ctx, &local))
-	require.NoError(t, f.journal.Store(
-		ctx, vtxoClaimDestPrefix+local.Outpoint.String(),
-		[]byte(testExternalV2Dest),
-	))
 	rpcServer.server.vtxoStore = vtxoStore
-	rpcServer.server.assetClient = &fakeV2AddrDecoder{backend: f.backend}
-	rpcServer.server.assetJournal = f.journal
 
-	req = armRequestFromJob(job)
+	req := armRequestFromJob(job)
 	req.RequestId = "req-local"
 	_, err = rpcServer.ArmVHTLCRecovery(ctx, req)
 	require.NoError(t, err)
@@ -330,4 +352,26 @@ func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
 	require.Equal(t, *job.TaprootAssetRoot, *armed.TaprootAssetRoot)
 	require.Equal(t, job.TaprootAssetRef, armed.TaprootAssetRef)
 	require.Equal(t, job.TaprootAssetAmount, armed.TaprootAssetAmount)
+
+	// Asset fields that contradict the wallet's record are refused, since
+	// a wrong arm would block the right one.
+	otherRoot := chainhash.HashH([]byte("other-root"))
+	for _, mutate := range []func(*waverpc.ArmVHTLCRecoveryRequest){
+		func(r *waverpc.ArmVHTLCRecoveryRequest) {
+			r.TaprootAssetRoot = otherRoot[:]
+		},
+		func(r *waverpc.ArmVHTLCRecoveryRequest) {
+			r.TaprootAssetAmount++
+		},
+	} {
+		bad := armRequestFromJob(job)
+		bad.RequestId = "req-bad"
+		bad.TaprootAssetRoot = job.TaprootAssetRoot[:]
+		bad.TaprootAssetRef = job.TaprootAssetRef
+		bad.TaprootAssetAmount = job.TaprootAssetAmount
+		mutate(bad)
+		_, err = rpcServer.ArmVHTLCRecovery(ctx, bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
+	require.Len(t, store.armed, 2)
 }

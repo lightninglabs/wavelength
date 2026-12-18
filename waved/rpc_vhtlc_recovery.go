@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
@@ -68,34 +70,43 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 		return nil, err
 	}
 
-	// Refuse to arm vHTLC recovery for an asset VTXO unless a usable
-	// external V2 destination already exists (either per-VTXO or via
-	// assets.defaultexitaddress): unlike a standard exit leaf, a vHTLC
-	// claim races the counterparty's refund locktime and cannot park
-	// waiting for a destination.
-	if r.server.vtxoStore != nil && r.server.assetClient != nil {
+	// An asset VTXO this wallet holds fixes the asset the job targets.
+	// Without the commitment root the job targets the bare policy
+	// script, which the asset output never matches, so a caller that
+	// knows the VTXO only from this wallet need not repeat its asset. A
+	// caller that does must name the same asset: arming is idempotent
+	// per swap, action and outpoint, so a wrong arm would block the
+	// right one.
+	if r.server.vtxoStore != nil {
 		desc, err := r.server.vtxoStore.GetVTXO(ctx, job.VTXOOutpoint)
 		if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
 			return nil, status.Errorf(codes.Internal, "load "+
 				"VTXO: %v", err)
 		}
-		if desc != nil && desc.TaprootAssetRef != "" {
-			if err := r.requireAssetVHTLCExitDestination(
-				ctx, desc,
-			); err != nil {
+		if desc != nil && desc.TaprootAssetRoot != nil {
+			if err := fillRecoveryAsset(&job, desc); err != nil {
 				return nil, err
 			}
+		}
+	}
 
-			// Without the commitment root the job targets the
-			// bare policy script, which an asset VTXO's output
-			// never matches, so materialization could never
-			// succeed. A caller that knows the VTXO only from
-			// this wallet need not repeat its asset.
-			if !job.IsAsset() {
-				job.TaprootAssetRoot = desc.TaprootAssetRoot
-				job.TaprootAssetRef = desc.TaprootAssetRef
-				job.TaprootAssetAmount = desc.TaprootAssetAmount
-			}
+	// Refuse to arm vHTLC recovery for an asset vHTLC unless the asset
+	// backend runs and a usable external V2 destination already exists
+	// (either per-VTXO or via assets.defaultexitaddress): unlike a
+	// standard exit leaf, a vHTLC claim races the counterparty's refund
+	// locktime and cannot park waiting for a destination. This holds
+	// for a vHTLC this wallet does not hold too.
+	if job.IsAsset() {
+		if r.server.assetClient == nil {
+			return nil, status.Error(
+				codes.FailedPrecondition,
+				"asset vHTLC recovery needs the asset backend",
+			)
+		}
+		if err := r.requireAssetVHTLCExitDestination(
+			ctx, job.VTXOOutpoint, job.TaprootAssetRef,
+		); err != nil {
+			return nil, err
 		}
 	}
 
@@ -270,15 +281,51 @@ func (r *RPCServer) requireVHTLCRecovery() (*coordinator.Service, error) {
 	return r.server.vhtlcRecovery, nil
 }
 
+// fillRecoveryAsset sets a recovery job's asset from the wallet's record of
+// its asset VTXO when the request names none, and otherwise refuses a request
+// whose asset differs from the record.
+func fillRecoveryAsset(job *vhtlcrecovery.RecoveryJob,
+	desc *vtxo.Descriptor) error {
+
+	if !job.IsAsset() {
+		root := *desc.TaprootAssetRoot
+		job.TaprootAssetRoot = &root
+		job.TaprootAssetRef = desc.TaprootAssetRef
+		job.TaprootAssetAmount = desc.TaprootAssetAmount
+
+		return nil
+	}
+
+	jobRef, err := tapsdk.ParseAssetRef(job.TaprootAssetRef)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "invalid "+
+			"taproot_asset_ref: %v", err)
+	}
+	descRef, err := tapsdk.ParseAssetRef(desc.TaprootAssetRef)
+	if err != nil {
+		return status.Errorf(codes.Internal, "stored asset ref of "+
+			"VTXO %s: %v", desc.Outpoint, err)
+	}
+	if *job.TaprootAssetRoot != *desc.TaprootAssetRoot ||
+		jobRef.String() != descRef.String() ||
+		job.TaprootAssetAmount != desc.TaprootAssetAmount {
+		return status.Errorf(codes.InvalidArgument, "asset fields do "+
+			"not match the wallet's record of VTXO %s",
+			desc.Outpoint)
+	}
+
+	return nil
+}
+
 // requireAssetVHTLCExitDestination checks that an asset VTXO has either a
 // persisted per-VTXO exit destination or a matching assets.defaultexitaddress
 // before arming a racing vHTLC recovery job.
 func (r *RPCServer) requireAssetVHTLCExitDestination(ctx context.Context,
-	desc *vtxo.Descriptor) error {
+	outpoint wire.OutPoint, assetRef string) error {
 
 	if r.server.assetJournal != nil {
 		raw, err := r.server.assetJournal.Load(
-			ctx, vtxoClaimDestPrefix+desc.Outpoint.String(),
+			ctx, vtxoClaimDestPrefix+outpoint.String(),
 		)
 		if err != nil && !errors.Is(err, tapassets.ErrStoreNotFound) {
 			return status.Errorf(codes.Internal, "load asset VTXO "+
@@ -290,7 +337,7 @@ func (r *RPCServer) requireAssetVHTLCExitDestination(ctx context.Context,
 	}
 
 	fallback, err := r.server.resolveDefaultAssetExitAddress(
-		ctx, desc.TaprootAssetRef,
+		ctx, assetRef,
 	)
 	if err != nil {
 		return status.Errorf(codes.Internal, "resolve default asset "+
@@ -299,8 +346,7 @@ func (r *RPCServer) requireAssetVHTLCExitDestination(ctx context.Context,
 	if fallback == "" {
 		return status.Errorf(codes.FailedPrecondition, "arming vHTLC "+
 			"recovery for asset VTXO %s requires a configured "+
-			"assets.defaultexitaddress for %s", desc.Outpoint,
-			desc.TaprootAssetRef)
+			"assets.defaultexitaddress for %s", outpoint, assetRef)
 	}
 
 	return nil

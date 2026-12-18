@@ -317,7 +317,9 @@ func TestAssetVTXOUnrollDestinationLifecycle(t *testing.T) {
 
 	// Arming a vHTLC recovery on an asset VTXO without a destination fails
 	// up front.
-	err = rpcServer.requireAssetVHTLCExitDestination(ctx, assetDesc)
+	err = rpcServer.requireAssetVHTLCExitDestination(
+		ctx, assetDesc.Outpoint, assetDesc.TaprootAssetRef,
+	)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 
 	detail := unrollPhaseDetail(
@@ -340,7 +342,9 @@ func TestAssetVTXOUnrollDestinationLifecycle(t *testing.T) {
 	}
 	rpcServer.server.cfg.Assets.DefaultExitAddresses = []string{defaultDest}
 	require.NoError(
-		t, rpcServer.requireAssetVHTLCExitDestination(ctx, assetDesc),
+		t, rpcServer.requireAssetVHTLCExitDestination(
+			ctx, assetDesc.Outpoint, assetDesc.TaprootAssetRef,
+		),
 	)
 	resolved, err := rpcServer.validateAssetVTXOUnrollDestination(
 		ctx, assetOp, assetDesc, "",
