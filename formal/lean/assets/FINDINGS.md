@@ -54,6 +54,50 @@ divergences in `lib/tree/lean_asset_vectors_test.go`; the replay now runs
 output through the hidden OP_TRUE leaf at the root, a branch, and a leaf, and
 shows the script check refuses each tree.
 
+Residual, closed by the asset proof: the derived tweak binds each output to
+`TapBranch(sweepLeaf, A)`, but `A` is still an opaque hash from the wire. An
+operator could send `A = TapBranch(OP_TRUE leaf, C)` for a real commitment
+leaf `C`, tweak the output to match, and pass `Tree.ValidateScripts`; the
+OP_TRUE leaf at depth two would let anyone spend the output. The client
+refuses such a tree at round time, before it sends nonces or signs any tree
+transaction or forfeit, because its asset VTXO check binds `A` for every
+output on its path:
+
+- `CommitmentTxReceivedState` runs the script check
+  (`round/transitions.go`, `verifyVTXOTreeRoot`), then `validateRequestedVTXO`,
+  which composes the VTXO output from the client's own policy and the leaf
+  asset root, then `verifyRequestedAssetVTXO`, which calls
+  `VTXOVerifier.VerifyAssetVTXO` (`tapassets/vtxo_verifier.go`).
+- `VerifyAssetVTXO` verifies the proof path of every asset output in the
+  leaf with tap-sdk's `customanchor.VerifyAnchorProofPaths`, and
+  `checkProvenOutput` requires each path to end in the VTXO's outpoint.
+- tap-sdk verifies every unconfirmed step of a path with tapd's
+  `Proof.Verify`, whose inclusion check derives the step's output key from its
+  internal key, the commitment leaf `C`, and one sibling `S`, and compares it
+  with the anchor transaction's output. The step must spend the previous
+  step's anchor, and `roundProofVerifier.VerifyUnconfirmedAnchor` requires its
+  transaction to be the commitment transaction or a node transaction of the
+  client's path, by TXID, and its anchor to be the batch outpoint, a node
+  input, or the VTXO.
+- Each node transaction has one input, the output that funds it. A path that
+  ends in the VTXO must therefore hold one verified step per output: the
+  batch output, every branch output down to the leaf, and the VTXO.
+
+At each such output, Taproot's commitment binding forces the proof's internal
+key and `TapBranch(C, S)` to equal the tree's MuSig2 key and
+`TapBranch(sweepLeaf, A)`, so `{C, S} = {sweepLeaf, A}`. `C` is a tapd
+commitment leaf, not the sweep leaf, so `A = C`. The VTXO output is the same
+with the client's policy root in place of the sweep leaf. The two checks need
+each other: a tapd-valid output that hides an OP_TRUE leaf as `C`'s sibling
+fails the script check, and an output that hides it beside `C` inside `A`
+fails the proof. `TestAssetRootBoundByAnchorProof` (`tapassets`) builds the
+hostile output at the batch output, a branch output, a leaf's funding output,
+and the VTXO, spends each through its OP_TRUE leaf, and shows that the
+script check accepts each tree while no sibling makes the asset's tapd
+inclusion proof verify against it. The binding rests on tap-sdk verifying
+every step's inclusion proof; the server builds `A` from tapd's commitment
+leaf, so it needs no change.
+
 ## 2. Leave admission accepts asset VTXOs that the FSM then refuses
 
 Class: production bug (liveness). A leave of every VTXO, a sweep of every

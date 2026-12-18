@@ -184,7 +184,10 @@ packages for restart recovery.
   step must anchor in the commitment transaction or on the client's tree
   path. Deposits from other clients are not in this wallet, so their anchor
   inventory comes from `customanchor.DeriveConfirmedProofInventory`, and the
-  backend only verifies the confirmed proof chain.
+  backend only verifies the confirmed proof chain. Each step's tapd
+  inclusion proof is what binds the input asset root, which the tree's tweak
+  hashes, to the real commitment leaf, so an operator cannot hide a script
+  beside the commitment inside that root.
 - **Custom spend tx-context is stamped before asset commitment.**
   `OORAssetInput.CustomSpend` must bind to `Checkpoint.SpentVTXO.Output.PkScript`
   (`VerifyBindsToPkScript`), rejects mixed block-height and timestamp locktimes
