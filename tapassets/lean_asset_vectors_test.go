@@ -37,6 +37,14 @@ var leanConservationErrors = map[string]*regexp.Regexp{
 	"total": regexp.MustCompile(
 		`^asset VTXO holds \d+ units, want \d+$`,
 	),
+	"depth": regexp.MustCompile(
+		`^asset proofs exceed the bounds of an OOR transfer: \d+ ` +
+			`unconfirmed steps$`,
+	),
+	"size": regexp.MustCompile(
+		`^asset proofs exceed the bounds of an OOR transfer: proof ` +
+			`path is too large$`,
+	),
 }
 
 // leanIndexedErrors maps each Lean rejection class that names an output
@@ -189,13 +197,41 @@ func replayLeafVector(t *testing.T, vector leanvectors.Vector) string {
 	)
 }
 
+// replayPathCapacityVector builds a proof path with a confirmed base proof
+// and unconfirmed steps of the vector's sizes, and runs
+// validateOORPathCapacity on it. The bytes are placeholders: the check reads
+// only lengths. Every base proof is a prefix of one shared buffer.
+func replayPathCapacityVector(t *testing.T, vector leanvectors.Vector,
+	buf []byte) string {
+
+	var v struct {
+		Base   int                `json:"base"`
+		Steps  []int              `json:"steps"`
+		Result leanvectors.Result `json:"result"`
+	}
+	vector.Decode(t, &v)
+
+	path := &customanchor.ProofPath{ConfirmedBaseProof: buf[:v.Base]}
+	for _, size := range v.Steps {
+		path.Steps = append(path.Steps, customanchor.ProofPathStep{
+			TransitionProof: buf[:size],
+		})
+	}
+
+	return matchLeanResult(v.Result, validateOORPathCapacity(path))
+}
+
 // TestLeanAssetVectors replays the Lean conservation vectors through
-// validateIssuanceConservation and checkLeafOutputs. The set of
-// disagreements must equal leanKnownDivergences exactly.
+// validateIssuanceConservation and checkLeafOutputs, and the path capacity
+// vectors through validateOORPathCapacity. The set of disagreements must
+// equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
 
-	vectors := leanvectors.Load(t, "issuance", "leaf_outputs")
+	vectors := leanvectors.Load(
+		t, "issuance", "leaf_outputs", "path_capacity",
+	)
+	buf := make([]byte, customanchor.ProofPathMaxSize)
 
 	divergences := make(map[string]string)
 	for _, vector := range vectors {
@@ -206,6 +242,9 @@ func TestLeanAssetVectors(t *testing.T) {
 
 		case "leaf_outputs":
 			diff = replayLeafVector(t, vector)
+
+		case "path_capacity":
+			diff = replayPathCapacityVector(t, vector, buf)
 		}
 		if diff != "" {
 			divergences[vector.ID] = diff
