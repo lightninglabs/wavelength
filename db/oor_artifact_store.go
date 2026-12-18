@@ -15,6 +15,7 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/db/sqlc"
+	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
 	types "github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightningnetwork/lnd/clock"
@@ -132,6 +133,12 @@ type OORArtifactStore interface {
 
 	ListOORPackageCheckpoints(ctx context.Context,
 		sessionID []byte) ([]sqlc.OorPackageCheckpoint, error)
+
+	InsertOORPackageAssetTransfer(ctx context.Context,
+		arg sqlc.InsertOORPackageAssetTransferParams) error
+
+	GetOORPackageAssetTransfer(ctx context.Context,
+		sessionID []byte) ([]byte, error)
 
 	ListOORPackages(ctx context.Context) ([]sqlc.OorPackage, error)
 
@@ -389,6 +396,46 @@ func (s *OORArtifactPersistenceStore) UpsertPackage(ctx context.Context,
 	direction OORPackageDirection, sessionID chainhash.Hash,
 	ark *psbt.Packet, checkpoints []*psbt.Packet) error {
 
+	return s.upsertPackage(
+		ctx, direction, sessionID, ark, checkpoints, nil,
+	)
+}
+
+// UpsertPackageWithAssetTransfer writes one finalized OOR package alongside
+// its optional raw versioned Taproot Asset transfer container in a single
+// transaction. Passing an empty rawTransfer behaves identically to
+// UpsertPackage. Rewriting an existing package with a different transfer
+// container is rejected.
+//
+// Trust contract: callers must only supply containers constructed locally by
+// the wallet or previously authenticated against the committed Ark
+// transaction. Because rows in oor_package_assets are immutable (first write
+// wins), non-empty containers are currently accepted only for
+// OORPackageDirectionOutgoing so unverified peer- or operator-supplied
+// containers cannot be pinned onto incoming packages.
+func (s *OORArtifactPersistenceStore) UpsertPackageWithAssetTransfer(
+	ctx context.Context, direction OORPackageDirection,
+	sessionID chainhash.Hash, ark *psbt.Packet, checkpoints []*psbt.Packet,
+	rawTransfer []byte) error {
+
+	if len(rawTransfer) > 0 && direction != OORPackageDirectionOutgoing {
+		return fmt.Errorf("asset transfer containers are only "+
+			"accepted for outgoing packages, got %s", direction)
+	}
+
+	return s.upsertPackage(
+		ctx, direction, sessionID, ark, checkpoints, rawTransfer,
+	)
+}
+
+// upsertPackage implements UpsertPackage and UpsertPackageWithAssetTransfer
+// inside a single write transaction.
+
+func (s *OORArtifactPersistenceStore) upsertPackage(ctx context.Context,
+	direction OORPackageDirection, sessionID chainhash.Hash,
+	ark *psbt.Packet, checkpoints []*psbt.Packet,
+	rawTransfer []byte) error {
+
 	if s == nil || s.db == nil {
 		return fmt.Errorf("store must be provided")
 	}
@@ -407,6 +454,11 @@ func (s *OORArtifactPersistenceStore) UpsertPackage(ctx context.Context,
 
 	if len(checkpoints) == 0 {
 		return fmt.Errorf("checkpoint psbts must be provided")
+	}
+
+	if len(rawTransfer) > oortx.MaxTaprootAssetTransferBytes {
+		return fmt.Errorf("taproot asset transfer exceeds %d bytes",
+			oortx.MaxTaprootAssetTransferBytes)
 	}
 
 	arkRaw, err := psbtutil.Serialize(ark)
@@ -457,7 +509,13 @@ func (s *OORArtifactPersistenceStore) UpsertPackage(ctx context.Context,
 					"exists with different payload", id)
 			}
 
-			return nil
+			if len(rawTransfer) == 0 {
+				return nil
+			}
+
+			return upsertImmutablePackageAssetTransfer(
+				ctx, q, id, rawTransfer, now,
+			)
 
 		case errors.Is(err, sql.ErrNoRows):
 			// New package insert path.
@@ -517,8 +575,47 @@ func (s *OORArtifactPersistenceStore) UpsertPackage(ctx context.Context,
 			}
 		}
 
+		if len(rawTransfer) > 0 {
+			if err := upsertImmutablePackageAssetTransfer(
+				ctx, q, id, rawTransfer, now,
+			); err != nil {
+				return err
+			}
+		}
+
 		return nil
 	})
+}
+
+// upsertImmutablePackageAssetTransfer persists rawTransfer for session id when
+// absent, treats an identical payload as an idempotent no-op, and rejects a
+// conflicting overwrite.
+func upsertImmutablePackageAssetTransfer(ctx context.Context,
+	q OORArtifactStore, id, rawTransfer []byte, now int64) error {
+
+	existing, err := q.GetOORPackageAssetTransfer(ctx, id)
+	switch {
+	case err == nil:
+		if !bytes.Equal(existing, rawTransfer) {
+			return fmt.Errorf("oor package %x asset transfer "+
+				"already exists with different payload", id)
+		}
+
+		return nil
+
+	case errors.Is(err, sql.ErrNoRows):
+		return q.InsertOORPackageAssetTransfer(
+			ctx, sqlc.InsertOORPackageAssetTransferParams{
+				SessionID:            id,
+				TaprootAssetTransfer: bytes.Clone(rawTransfer),
+				CreatedAt:            now,
+				UpdatedAt:            now,
+			},
+		)
+
+	default:
+		return err
+	}
 }
 
 // UpsertBinding writes or updates one local outpoint-to-session binding.
@@ -721,6 +818,35 @@ func (s *OORArtifactPersistenceStore) GetPackage(ctx context.Context,
 		}
 
 		result = pkg
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// GetPackageAssetTransfer returns a cloned copy of the optional raw versioned
+// Taproot Asset transfer container stored alongside sessionID's finalized OOR
+// package, or sql.ErrNoRows when none is stored. Callers load this on demand so
+// routine package reads do not pull transfer payloads.
+func (s *OORArtifactPersistenceStore) GetPackageAssetTransfer(
+	ctx context.Context, sessionID chainhash.Hash) ([]byte, error) {
+
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("store must be provided")
+	}
+
+	var result []byte
+	err := s.db.ExecTx(ctx, ReadTxOption(), func(q OORArtifactStore) error {
+		raw, err := q.GetOORPackageAssetTransfer(ctx, sessionID[:])
+		if err != nil {
+			return err
+		}
+
+		result = bytes.Clone(raw)
 
 		return nil
 	})
