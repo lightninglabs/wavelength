@@ -38,6 +38,7 @@ require (
 	github.com/lightninglabs/neutrino v0.18.1-0.20261212221151-3eaad906eb66
 	github.com/lightninglabs/neutrino/cache v1.1.4
 	github.com/lightninglabs/tap-sdk v0.3.1-0.20261215142642-427ad92c4951
+	github.com/lightninglabs/taproot-assets v0.7.1-0.20261124144251-84ab2642333d
 	github.com/lightninglabs/wavelength/baselib v0.0.0-00010101000000-000000000000
 	github.com/lightningnetwork/lightning-onion v1.4.0
 	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20261216115934-916c2a918665
@@ -145,7 +146,6 @@ require (
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/lightninglabs/gozmq v0.0.0-20191113021534-d20a764486bf // indirect
 	github.com/lightninglabs/lightning-node-connect/hashmailrpc v1.0.4-0.20250610182311-2f1d46ef18b7 // indirect
-	github.com/lightninglabs/taproot-assets v0.7.1-0.20261124144251-84ab2642333d // indirect
 	github.com/lightninglabs/taproot-assets/taprpc v1.1.1-0.20261124144251-84ab2642333d // indirect
 	github.com/lightningnetwork/lnd/healthcheck v1.3.0 // indirect
 	github.com/lightningnetwork/lnd/queue v1.3.0 // indirect
