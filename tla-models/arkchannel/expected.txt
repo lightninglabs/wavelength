@@ -1,0 +1,116 @@
+# Every TLC run of the Ark channel model and its expected outcome.
+#
+# Columns: configuration, specification, property kind, property, and
+# expected outcome. Each line is one TLC run. A Current violation is a
+# documented gap in README.md; every Proposed run must hold.
+
+# The code as it is, one run per property.
+CurrentFunding Spec INVARIANT TypeOK holds
+CurrentFunding Spec INVARIANT ActivationNeedsRecovery holds
+CurrentFunding Spec INVARIANT ExitPathAfterPONR violated
+CurrentFunding Spec INVARIANT CoopForceExclusive holds
+CurrentFunding Spec INVARIANT SingleHubAuthorization holds
+CurrentFunding Spec INVARIANT OORFactsConsistent holds
+CurrentFunding Spec PROPERTY ChannelSettles violated
+CurrentFunding Spec PROPERTY FinalizedActivates violated
+CurrentFunding Spec PROPERTY CommitGateResolves violated
+CurrentFunding Spec PROPERTY PreparedResolves violated
+CurrentFunding Spec PROPERTY CoopResolves holds
+CurrentFunding Spec PROPERTY ClosePropagates holds
+CurrentFunding Spec PROPERTY ExitInstalled violated
+CurrentClose Spec INVARIANT TypeOK holds
+CurrentClose Spec INVARIANT ActivationNeedsRecovery holds
+CurrentClose Spec INVARIANT ExitPathAfterPONR holds
+CurrentClose Spec INVARIANT CoopForceExclusive holds
+CurrentClose Spec INVARIANT SingleHubAuthorization holds
+CurrentClose Spec INVARIANT OORFactsConsistent holds
+CurrentClose Spec PROPERTY ChannelSettles violated
+CurrentClose Spec PROPERTY FinalizedActivates violated
+CurrentClose Spec PROPERTY CommitGateResolves violated
+CurrentClose Spec PROPERTY PreparedResolves violated
+CurrentClose Spec PROPERTY CoopResolves violated
+CurrentClose Spec PROPERTY ClosePropagates holds
+CurrentClose Spec PROPERTY ExitInstalled violated
+CurrentChain Spec INVARIANT TypeOK holds
+CurrentChain Spec INVARIANT ActivationNeedsRecovery holds
+CurrentChain Spec INVARIANT ExitPathAfterPONR holds
+CurrentChain Spec INVARIANT CoopForceExclusive holds
+CurrentChain Spec INVARIANT SingleHubAuthorization holds
+CurrentChain Spec INVARIANT OORFactsConsistent holds
+CurrentChain Spec PROPERTY ChannelSettles violated
+CurrentChain Spec PROPERTY FinalizedActivates violated
+CurrentChain Spec PROPERTY CommitGateResolves holds
+CurrentChain Spec PROPERTY PreparedResolves violated
+CurrentChain Spec PROPERTY CoopResolves holds
+CurrentChain Spec PROPERTY ClosePropagates violated
+CurrentChain Spec PROPERTY ExitInstalled holds
+
+# Batch expiry made fair: which Current gaps expiry does not repair.
+CurrentChain ExpirySpec PROPERTY ChannelSettles violated
+CurrentChain ExpirySpec PROPERTY FinalizedActivates violated
+CurrentChain ExpirySpec PROPERTY CommitGateResolves holds
+CurrentChain ExpirySpec PROPERTY PreparedResolves violated
+CurrentChain ExpirySpec PROPERTY CoopResolves holds
+CurrentChain ExpirySpec PROPERTY ClosePropagates violated
+CurrentChain ExpirySpec PROPERTY ExitInstalled holds
+
+# One fault at a time, so each Current gap keeps its own counterexample.
+CurrentNoFault Spec PROPERTY FinalizedActivates holds
+CurrentNoFault Spec PROPERTY PreparedResolves violated
+CurrentCallDeadline Spec PROPERTY FinalizedActivates violated
+CurrentClientRestart Spec PROPERTY FinalizedActivates violated
+CurrentPostPONR Spec INVARIANT ExitPathAfterPONR violated
+CurrentPostPONR Spec PROPERTY CommitGateResolves violated
+CurrentHubReject Spec PROPERTY CoopResolves violated
+CurrentCloseOOR Spec PROPERTY CoopResolves violated
+CurrentCloseRace Spec PROPERTY CoopResolves violated
+CurrentSourceSpend Spec PROPERTY ClosePropagates violated
+
+# The proposed design: every property holds.
+ProposedFunding Spec INVARIANT TypeOK holds
+ProposedFunding Spec INVARIANT ActivationNeedsRecovery holds
+ProposedFunding Spec INVARIANT ExitPathAfterPONR holds
+ProposedFunding Spec INVARIANT CoopForceExclusive holds
+ProposedFunding Spec INVARIANT SingleHubAuthorization holds
+ProposedFunding Spec INVARIANT OORFactsConsistent holds
+ProposedFunding Spec PROPERTY ChannelSettles holds
+ProposedFunding Spec PROPERTY FinalizedActivates holds
+ProposedFunding Spec PROPERTY CommitGateResolves holds
+ProposedFunding Spec PROPERTY PreparedResolves holds
+ProposedFunding Spec PROPERTY CoopResolves holds
+ProposedFunding Spec PROPERTY ClosePropagates holds
+ProposedFunding Spec PROPERTY ExitInstalled holds
+ProposedClose Spec INVARIANT TypeOK holds
+ProposedClose Spec INVARIANT ActivationNeedsRecovery holds
+ProposedClose Spec INVARIANT ExitPathAfterPONR holds
+ProposedClose Spec INVARIANT CoopForceExclusive holds
+ProposedClose Spec INVARIANT SingleHubAuthorization holds
+ProposedClose Spec INVARIANT OORFactsConsistent holds
+ProposedClose Spec PROPERTY ChannelSettles holds
+ProposedClose Spec PROPERTY FinalizedActivates holds
+ProposedClose Spec PROPERTY CommitGateResolves holds
+ProposedClose Spec PROPERTY PreparedResolves holds
+ProposedClose Spec PROPERTY CoopResolves holds
+ProposedClose Spec PROPERTY ClosePropagates holds
+ProposedClose Spec PROPERTY ExitInstalled holds
+ProposedChain Spec INVARIANT TypeOK holds
+ProposedChain Spec INVARIANT ActivationNeedsRecovery holds
+ProposedChain Spec INVARIANT ExitPathAfterPONR holds
+ProposedChain Spec INVARIANT CoopForceExclusive holds
+ProposedChain Spec INVARIANT SingleHubAuthorization holds
+ProposedChain Spec INVARIANT OORFactsConsistent holds
+ProposedChain Spec PROPERTY ChannelSettles holds
+ProposedChain Spec PROPERTY FinalizedActivates holds
+ProposedChain Spec PROPERTY CommitGateResolves holds
+ProposedChain Spec PROPERTY PreparedResolves holds
+ProposedChain Spec PROPERTY CoopResolves holds
+ProposedChain Spec PROPERTY ClosePropagates holds
+ProposedChain Spec PROPERTY ExitInstalled holds
+
+# Reachability canaries: each outcome must be reachable, so each
+# invariant that forbids it must be violated.
+ProposedFunding Spec INVARIANT NeverBothActive violated
+ProposedFunding Spec INVARIANT NeverCancelled violated
+ProposedClose Spec INVARIANT NeverCoopClosed violated
+ProposedClose Spec INVARIANT NeverFallback violated
+ProposedChain Spec INVARIANT NeverForceClosed violated
