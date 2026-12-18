@@ -297,19 +297,9 @@ func (r *Runtime) FinalizeExternalCooperativeClose(channelPoint wire.OutPoint,
 	stateDB := r.cfg.DB.ChannelStateDB()
 	channel, err := stateDB.FetchChannel(channelPoint)
 	if errors.Is(err, channeldb.ErrChannelNotFound) {
-		closed, closedErr := stateDB.FetchClosedChannel(&channelPoint)
-		if closedErr != nil {
-			return fmt.Errorf("find externally closed channel: %w",
-				closedErr)
-		}
-		if closed.CloseType != channeldb.CooperativeClose ||
-			closed.ClosingTXID != closingTxID ||
-			closed.SettledBalance != settledBalance {
-			return fmt.Errorf("channel was archived with another " +
-				"close")
-		}
-
-		return r.forgetExternallyClosedChannel(channelPoint)
+		return r.finishArchivedExternalClose(
+			channelPoint, closingTxID, settledBalance,
+		)
 	}
 	if err != nil {
 		return fmt.Errorf("find channel for external close: %w", err)
@@ -322,7 +312,22 @@ func (r *Runtime) FinalizeExternalCooperativeClose(channelPoint wire.OutPoint,
 			"capacity %d", settledBalance, channel.Capacity)
 	}
 
+	if r.beforeExternalCloseRemoveLink != nil {
+		r.beforeExternalCloseRemoveLink()
+	}
 	r.RemoveLink(channelPoint)
+
+	// The link may sign a commitment or process a revocation before it
+	// stops. Archive the state it left durable, not the earlier read.
+	channel, err = stateDB.FetchChannel(channelPoint)
+	if errors.Is(err, channeldb.ErrChannelNotFound) {
+		return r.finishArchivedExternalClose(
+			channelPoint, closingTxID, settledBalance,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("re-read channel for external close: %w", err)
+	}
 	_, height, err := r.cfg.Chain.GetBestBlock()
 	if err != nil {
 		return fmt.Errorf("read height for external close: %w", err)
@@ -354,6 +359,26 @@ func (r *Runtime) FinalizeExternalCooperativeClose(channelPoint wire.OutPoint,
 	}
 	if err := channel.CloseChannel(closeSummary, status); err != nil {
 		return fmt.Errorf("archive externally closed channel: %w", err)
+	}
+
+	return r.forgetExternallyClosedChannel(channelPoint)
+}
+
+// finishArchivedExternalClose accepts a channel whose open record is already
+// gone only when it was archived by this exact close.
+func (r *Runtime) finishArchivedExternalClose(channelPoint wire.OutPoint,
+	closingTxID chainhash.Hash, settledBalance btcutil.Amount) error {
+
+	closed, err := r.cfg.DB.ChannelStateDB().FetchClosedChannel(
+		&channelPoint,
+	)
+	if err != nil {
+		return fmt.Errorf("find externally closed channel: %w", err)
+	}
+	if closed.CloseType != channeldb.CooperativeClose ||
+		closed.ClosingTXID != closingTxID ||
+		closed.SettledBalance != settledBalance {
+		return fmt.Errorf("channel was archived with another close")
 	}
 
 	return r.forgetExternallyClosedChannel(channelPoint)
