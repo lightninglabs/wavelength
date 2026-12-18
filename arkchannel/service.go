@@ -22,6 +22,7 @@ type ChannelEventSink interface {
 type ActionHandlers struct {
 	ConfirmBacking            func(chainhash.Hash) error
 	FinishActivation          func(context.Context, ID, Terms, VTXOBinding, Backing) error          //nolint:ll
+	CheckChannelActive        func(context.Context, ID, Terms, Backing) error                       //nolint:ll
 	CancelChannel             func(context.Context, ID, Terms, VTXOBinding, *Backing, string) error //nolint:ll
 	NegotiateChannel          func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
 	PrepareChannelRecovery    func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
@@ -316,7 +317,8 @@ func (s *Service) applyEvent(ctx context.Context, id ID, event Event,
 	if err != nil {
 		return Record{}, err
 	}
-	if err := s.execute(ctx, id, actions); err != nil {
+	err = s.execute(ctx, id, actions)
+	if err != nil && !errors.Is(err, ErrActionNotReady) {
 		return Record{}, err
 	}
 	if len(actions) > 0 {
@@ -708,9 +710,26 @@ func (s *Service) executeAction(ctx context.Context, id ID,
 
 	case *ActivateChannel:
 		err := h.ConfirmBacking(action.Backing.ChannelPoint.Hash)
-		if err != nil || h.FinishActivation == nil ||
-			action.Terms.Funder != s.localParty {
+		if err != nil {
 			return err
+		}
+
+		// The endpoint that did not fund the channel has no barrier to
+		// replay. It checks once whether its own link is active and
+		// returns a retryable error otherwise, so a reply lost to the
+		// funder cannot leave it Activating, and a link that stays
+		// down cannot hold the row's worker from a newer action.
+		if action.Terms.Funder != s.localParty {
+			if h.CheckChannelActive == nil {
+				return nil
+			}
+
+			return h.CheckChannelActive(
+				ctx, id, action.Terms, action.Backing,
+			)
+		}
+		if h.FinishActivation == nil {
+			return nil
 		}
 
 		// The funder tells its peer that the OOR finalized and waits
