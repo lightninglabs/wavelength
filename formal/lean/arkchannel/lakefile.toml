@@ -1,9 +1,17 @@
 name = "ark_channel_fsm"
 version = "0.1.0"
-defaultTargets = ["ArkChannel"]
+defaultTargets = ["ArkChannel", "arkVectors", "arkOracle"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
 name = "ArkChannel"
+
+[[lean_exe]]
+name = "arkVectors"
+root = "Main"
+
+[[lean_exe]]
+name = "arkOracle"
+root = "Oracle"
