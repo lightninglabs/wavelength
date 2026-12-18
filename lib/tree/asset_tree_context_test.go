@@ -106,24 +106,23 @@ func TestBuildStructureAssetAggregation(t *testing.T) {
 	})
 }
 
-// TestAssetTreeContextTweakLookup tests outpoint lookup and byte ownership.
-func TestAssetTreeContextTweakLookup(t *testing.T) {
+// TestAssetTreeContextByteOwnership tests outpoint lookup and byte ownership.
+func TestAssetTreeContextByteOwnership(t *testing.T) {
 	t.Parallel()
 
 	assetCtx := NewAssetTreeContext()
 	input := wire.OutPoint{Index: 3}
 	input.Hash[0] = 0xAB
 
-	tweak := bytes.Repeat([]byte{0x07}, 32)
-	assetCtx.SetSigningTweak(input, tweak)
-	tweak[0] = 0xFF
+	inputRoot := bytes.Repeat([]byte{0x07}, 32)
+	assetCtx.SetInputAssetRoot(input, inputRoot)
+	inputRoot[0] = 0xFF
 
-	lookup := assetCtx.tweakLookup()
-	got := lookup(&Node{Input: input})
+	got := assetCtx.InputAssetRoot(input)
 	require.Equal(t, bytes.Repeat([]byte{0x07}, 32), got)
 	got[0] = 0xEE
-	require.Equal(t, byte(0x07), lookup(&Node{Input: input})[0])
-	require.Nil(t, lookup(&Node{Input: wire.OutPoint{Index: 9}}))
+	require.Equal(t, byte(0x07), assetCtx.InputAssetRoot(input)[0])
+	require.Empty(t, assetCtx.InputAssetRoot(wire.OutPoint{Index: 9}))
 
 	pkg := []byte{0x01, 0x02}
 	assetCtx.SetSealedPackage(input, pkg)
@@ -246,8 +245,8 @@ func TestAssetTreeContextValidate(t *testing.T) {
 
 		ctx := NewAssetTreeContext()
 		ctx.SetAssetRef("asset")
-		ctx.SetSigningTweak(rootInput, bytes.Repeat([]byte{1}, 32))
-		ctx.SetSigningTweak(leafInput, bytes.Repeat([]byte{2}, 32))
+		ctx.SetInputAssetRoot(rootInput, bytes.Repeat([]byte{1}, 32))
+		ctx.SetInputAssetRoot(leafInput, bytes.Repeat([]byte{2}, 32))
 		ctx.SetNodeAssetAmount(root, 10)
 		ctx.SetNodeAssetAmount(leaf, 10)
 		ctx.SetLeafAssetRoot(leafInput, bytes.Repeat([]byte{3}, 32))
@@ -264,6 +263,15 @@ func TestAssetTreeContextValidate(t *testing.T) {
 		ctx, root, leaf := newContext()
 		leaf.Input = root.Input
 		require.ErrorContains(t, ctx.Validate(root), "multiple nodes")
+	})
+
+	t.Run("short input asset root", func(t *testing.T) {
+		ctx, root, leaf := newContext()
+		ctx.SetInputAssetRoot(leaf.Input, bytes.Repeat([]byte{2}, 31))
+		require.ErrorContains(
+			t, ctx.Validate(root),
+			"input asset root must be 32",
+		)
 	})
 
 	t.Run("child exceeds parent", func(t *testing.T) {

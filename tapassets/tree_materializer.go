@@ -62,11 +62,9 @@ type TreeRootAssetSource struct {
 	// Inputs are the asset states held by the batch output.
 	Inputs []TreeRootAssetInput
 
-	// SigningTweak is the batch output's taproot tweak.
-	SigningTweak []byte
-
-	// BatchAssetRoot is the optional 32-byte Taproot Asset commitment leaf
-	// hash composed beside the sweep leaf in BatchPkScript.
+	// BatchAssetRoot is the 32-byte Taproot Asset commitment leaf hash
+	// composed beside the sweep leaf in BatchPkScript. The root's signing
+	// tweak is derived from it, as every node's is.
 	BatchAssetRoot []byte
 
 	// BatchPkScript is the batch output's P2TR script.
@@ -167,10 +165,10 @@ func (v *treePathVerifier) appended(
 }
 
 type nodeAssetHandoff struct {
-	sources      []*assetSpendSource
-	amount       uint64
-	signingTweak tapsdk.Hash
-	pkScript     []byte
+	sources   []*assetSpendSource
+	amount    uint64
+	assetRoot tapsdk.Hash
+	pkScript  []byte
 }
 
 type treeMaterializer struct {
@@ -212,8 +210,8 @@ func newTreeMaterializer(cfg TreeMaterializerConfig,
 	if cfg.Digest == (tapsdk.Hash{}) {
 		return nil, fmt.Errorf("asset tree digest is required")
 	}
-	if len(cfg.Root.SigningTweak) != chainhash.HashSize {
-		return nil, fmt.Errorf("root signing tweak must be %d bytes",
+	if len(cfg.Root.BatchAssetRoot) != chainhash.HashSize {
+		return nil, fmt.Errorf("batch asset root must be %d bytes",
 			chainhash.HashSize)
 	}
 	if !txscript.IsPayToTaproot(cfg.Root.BatchPkScript) {
@@ -285,13 +283,20 @@ func (m *treeMaterializer) MaterializeNode(ctx context.Context, node *tree.Node,
 
 	node.Input = params.Input
 
-	sources, amount, tweak, spentPkScript, err := m.resolveInput(
+	sources, amount, inputAssetRoot, spentPkScript, err := m.resolveInput(
 		params.Input,
 	)
 	if err != nil {
 		return nil, err
 	}
 
+	// The tweak is derived exactly as the client derives it, so a spent
+	// output whose script tree differs from the sweep leaf beside its
+	// asset root fails here before anything is committed.
+	tweak, err := tree.AssetSigningTweak(m.sweepRoot(), inputAssetRoot)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", params.Input, err)
+	}
 	finalKey, err := boundFinalKey(node.CoSigners, tweak, spentPkScript)
 	if err != nil {
 		return nil, fmt.Errorf("node %s (%d children): %w",
@@ -320,7 +325,7 @@ func (m *treeMaterializer) MaterializeNode(ctx context.Context, node *tree.Node,
 	node.Outputs = committedTx.TxOut
 	node.FinalKey = finalKey
 
-	m.assetContext.SetSigningTweak(params.Input, tweak)
+	m.assetContext.SetInputAssetRoot(params.Input, inputAssetRoot)
 	m.assetContext.SetSealedPackage(
 		params.Input, committed.packageBytes,
 	)
@@ -348,7 +353,7 @@ func (m *treeMaterializer) resolveInput(input wire.OutPoint) (
 		delete(m.handoffs, input)
 
 		return handoff.sources, handoff.amount,
-			handoff.signingTweak[:], handoff.pkScript, nil
+			handoff.assetRoot[:], handoff.pkScript, nil
 	}
 	if input != m.rootInput {
 		return nil, 0, nil, nil, fmt.Errorf("unknown tree input %s",
@@ -399,7 +404,7 @@ func (m *treeMaterializer) resolveInput(input wire.OutPoint) (
 		sources[idx] = source
 	}
 
-	return sources, total, root.SigningTweak, root.BatchPkScript, nil
+	return sources, total, root.BatchAssetRoot, root.BatchPkScript, nil
 }
 
 // buildTemplate creates the Bitcoin template and its asset outputs.
@@ -924,9 +929,9 @@ func (m *treeMaterializer) prepareChildren(node *tree.Node,
 		}
 
 		m.handoffs[childInput] = &nodeAssetHandoff{
-			sources:      childSources,
-			amount:       childAmount,
-			signingTweak: outputs[0].taprootMerkleRoot,
+			sources:   childSources,
+			amount:    childAmount,
+			assetRoot: outputs[0].taprootAssetRoot,
 			pkScript: append(
 				[]byte(nil), committedTx.TxOut[idx].PkScript...,
 			),

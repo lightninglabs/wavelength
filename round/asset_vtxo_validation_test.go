@@ -91,14 +91,25 @@ func newBoundAssetVTXOFixture(t *testing.T,
 	leafScript, err := txscript.PayToTaprootScript(composed.OutputKey())
 	require.NoError(t, err)
 
-	rootTweak := chainhash.HashH([]byte("batch asset root"))
+	// The batch output commits to the sweep leaf beside the batch asset
+	// root, the only tweak the client derives for the root.
+	sweepLeaf, err := arkscript.UnilateralCSVTimeoutTapLeaf(
+		h.operatorPubKey, 1008,
+	)
+	require.NoError(t, err)
+	sweepRoot := sweepLeaf.TapHash()
+	batchAssetRoot := chainhash.HashH([]byte("batch asset root"))
+	rootTweak, err := tree.AssetSigningTweak(
+		sweepRoot[:], batchAssetRoot[:],
+	)
+	require.NoError(t, err)
 	rootKey, err := tree.ComputeFinalKey(
 		tree.UniqueCosigners(
 			[]*btcec.PublicKey{
 				h.clientPubKey, h.operatorPubKey,
 			},
 		),
-		rootTweak[:],
+		rootTweak,
 	)
 	require.NoError(t, err)
 	batchScript, err := txscript.PayToTaprootScript(rootKey)
@@ -122,11 +133,6 @@ func newBoundAssetVTXOFixture(t *testing.T,
 		},
 	}
 
-	sweepLeaf, err := arkscript.UnilateralCSVTimeoutTapLeaf(
-		h.operatorPubKey, 1008,
-	)
-	require.NoError(t, err)
-	sweepRoot := sweepLeaf.TapHash()
 	assetTree, err := tree.NewTree(
 		wire.OutPoint{Hash: commitment.TxHash()}, commitment.TxOut[0],
 		[]tree.LeafDescriptor{{
@@ -139,7 +145,9 @@ func newBoundAssetVTXOFixture(t *testing.T,
 	assetContext := tree.NewAssetTreeContext()
 	assetContext.SetAssetRef(request.AssetRef)
 	assetContext.SetNodeAssetAmount(assetTree.Root, request.AssetAmount)
-	assetContext.SetSigningTweak(assetTree.Root.Input, rootTweak[:])
+	assetContext.SetInputAssetRoot(
+		assetTree.Root.Input, batchAssetRoot[:],
+	)
 	assetContext.SetLeafAssetRoot(assetTree.Root.Input, assetRoot[:])
 	assetTree.AssetContext = assetContext
 
@@ -293,14 +301,14 @@ func TestValidateVTXOTreeBindingUsesAssetRoot(t *testing.T) {
 	)
 
 	wrongRoot := chainhash.HashH([]byte("wrong batch asset root"))
-	fixture.tree.AssetContext.SetSigningTweak(
+	fixture.tree.AssetContext.SetInputAssetRoot(
 		fixture.tree.Root.Input, wrongRoot[:],
 	)
 	require.ErrorContains(
 		t, validateVTXOTreeBinding(
 			fixture.commitmentTx.UnsignedTx, trees,
 		),
-		"recomputed tree root",
+		"batch output script does not match root cosigners",
 	)
 }
 

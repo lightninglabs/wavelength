@@ -15,6 +15,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/tap-sdk/customanchor"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,31 @@ func merkleRootFor(input wire.OutPoint, index uint32) tapsdk.Hash {
 	seed := sha256.Sum256([]byte(fmt.Sprintf("root/%s/%d", input, index)))
 
 	return tapsdk.Hash(seed)
+}
+
+// fakeAssetRootFor is the asset root the fake driver commits at an output.
+func fakeAssetRootFor(input wire.OutPoint, index uint32) tapsdk.Hash {
+	return sha256.Sum256([]byte(fmt.Sprintf("asset/%s/%d", input, index)))
+}
+
+// fakeMerkleRoot is the merkle root the fake driver commits at an output.
+// Like tapd, it places the asset commitment beside a lone sibling leaf.
+// Other sibling shapes get an opaque root.
+func fakeMerkleRoot(input wire.OutPoint, out customanchor.AssetOutput,
+	assetRoot tapsdk.Hash) tapsdk.Hash {
+
+	leaves := out.Anchor.Tapscript.TapLeaves
+	if len(leaves) != 1 {
+		return merkleRootFor(input, out.AnchorOutputIndex)
+	}
+
+	leafHash := txscript.NewBaseTapLeaf(leaves[0].Script).TapHash()
+
+	return tapsdk.Hash(
+		arkscript.TapBranchHash(
+			leafHash, chainhash.Hash(assetRoot),
+		),
+	)
 }
 
 func (f *fakeTreeDriver) Commit(_ context.Context,
@@ -91,13 +117,8 @@ func (f *fakeTreeDriver) Commit(_ context.Context,
 	}
 
 	for _, out := range request.Outputs {
-		merkleRoot := merkleRootFor(input, out.AnchorOutputIndex)
-		assetRoot := sha256.Sum256(
-			[]byte(
-				fmt.Sprintf("asset/%s/%d", input,
-					out.AnchorOutputIndex),
-			),
-		)
+		assetRoot := fakeAssetRootFor(input, out.AnchorOutputIndex)
+		merkleRoot := fakeMerkleRoot(input, out, assetRoot)
 
 		internalKey, err := btcec.ParsePubKey(
 			out.Anchor.InternalKey.PubKey[:],
@@ -130,7 +151,7 @@ func (f *fakeTreeDriver) Commit(_ context.Context,
 				assetRef:          out.AssetRef,
 				issuanceID:        issuanceID,
 				amount:            amount,
-				taprootAssetRoot:  tapsdk.Hash(assetRoot),
+				taprootAssetRoot:  assetRoot,
 				taprootMerkleRoot: merkleRoot,
 				scriptMode: customanchor.
 					AssetScriptOPTrue,
@@ -281,7 +302,7 @@ type treeMaterializerFixture struct {
 	operator  *btcec.PublicKey
 	batch     wire.OutPoint
 	batchOut  *wire.TxOut
-	rootTweak []byte
+	batchRoot []byte
 }
 
 func newTreeMaterializerFixture(t *testing.T,
@@ -329,8 +350,11 @@ func newTreeMaterializerFixtureAt(t *testing.T, batchOutpoint wire.OutPoint,
 	require.NotNil(t, structure.AssetContext)
 
 	sweepLeaf := txscript.NewBaseTapLeaf([]byte{0x51, 0xB2})
+	sweepRoot := sweepLeaf.TapHash()
 
-	rootTweak := bytes.Repeat([]byte{0x0C}, 32)
+	batchRoot := bytes.Repeat([]byte{0x0C}, 32)
+	rootTweak, err := tree.AssetSigningTweak(sweepRoot[:], batchRoot)
+	require.NoError(t, err)
 	rootInternal, err := tree.ComputeInternalKey(
 		structure.Root.CoSigners,
 	)
@@ -379,8 +403,8 @@ func newTreeMaterializerFixtureAt(t *testing.T, batchOutpoint wire.OutPoint,
 				},
 				Verifier: staticProofVerifier{},
 			}},
-			SigningTweak:  rootTweak,
-			BatchPkScript: batchScript,
+			BatchAssetRoot: batchRoot,
+			BatchPkScript:  batchScript,
 		},
 		Digest: tapsdk.Hash{
 			0xD1,
@@ -399,7 +423,7 @@ func newTreeMaterializerFixtureAt(t *testing.T, batchOutpoint wire.OutPoint,
 		operator:  operatorKey,
 		batch:     batchOutpoint,
 		batchOut:  wire.NewTxOut(batchValue, batchScript),
-		rootTweak: rootTweak,
+		batchRoot: batchRoot,
 	}
 }
 
@@ -439,8 +463,8 @@ func TestTreeMaterializerConfig(t *testing.T) {
 				AnchorOutpoint: rootInput,
 				Verifier:       staticProofVerifier{},
 			}},
-			SigningTweak:  bytes.Repeat([]byte{0x01}, 32),
-			BatchPkScript: batchScript,
+			BatchAssetRoot: bytes.Repeat([]byte{0x01}, 32),
+			BatchPkScript:  batchScript,
 		},
 		Digest: tapsdk.Hash{
 			0x01,
@@ -488,9 +512,9 @@ func TestTreeMaterializerConfig(t *testing.T) {
 			wantErr: "proof verifier",
 		},
 		{
-			name: "root tweak",
+			name: "batch asset root",
 			mutate: func(cfg *TreeMaterializerConfig) {
-				cfg.Root.SigningTweak = []byte{
+				cfg.Root.BatchAssetRoot = []byte{
 					0x01,
 				}
 			},
@@ -628,12 +652,12 @@ func TestTreeMaterializerBuildsAssetTree(t *testing.T) {
 	require.NoError(t, built.Verify())
 
 	assetCtx := f.structure.AssetContext
-	require.Equal(t, f.rootTweak, assetCtx.SigningTweak(f.batch))
+	require.Equal(t, f.batchRoot, assetCtx.InputAssetRoot(f.batch))
 
 	for node := range f.structure.Root.NodesIter() {
 		require.NotEmpty(t, node.Outputs)
 		require.NotNil(t, node.FinalKey)
-		require.NotEmpty(t, assetCtx.SigningTweak(node.Input))
+		require.Len(t, assetCtx.InputAssetRoot(node.Input), 32)
 		require.NotEmpty(t, assetCtx.SealedPackage(node.Input))
 
 		expectedOutputs := len(node.Children) + 1
@@ -644,9 +668,9 @@ func TestTreeMaterializerBuildsAssetTree(t *testing.T) {
 
 		for idx, child := range node.Children {
 			require.Equal(
-				t, merkleRootFor(node.Input, idx),
+				t, fakeAssetRootFor(node.Input, idx),
 				tapsdk.Hash(
-					assetCtx.SigningTweak(
+					assetCtx.InputAssetRoot(
 						child.Input,
 					),
 				),
