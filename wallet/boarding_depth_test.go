@@ -194,3 +194,58 @@ func TestUnconfirmedBoardingBalanceBelowOperatorDepth(t *testing.T) {
 	require.Equal(t, btcutil.Amount(7_000), total)
 	require.Equal(t, 1, count)
 }
+
+// TestBoardingUtxoDetectedWhenBackendLagsEpoch checks that a deposit the
+// backing wallet has not yet indexed when the block epoch arrives is still
+// detected, without waiting for another block. Previously the first empty scan
+// marked the tip processed, so the UTXO stayed unseen until the next block.
+func TestBoardingUtxoDetectedWhenBackendLagsEpoch(t *testing.T) {
+	t.Parallel()
+
+	fix := newEagerBoardFixture(t, false)
+	utxo := takeListUnspent(t, fix)
+
+	// The backend reports nothing on the first scan at the tip, then
+	// catches up and reports the deposit.
+	fix.backend.On(
+		"ListUnspent", mock.Anything, int32(MinBoardingConfs),
+		int32(MaxConfsForListUnspent),
+	).Return([]*Utxo(nil), nil).Once()
+	fix.backend.On(
+		"ListUnspent", mock.Anything, int32(MinBoardingConfs),
+		int32(MaxConfsForListUnspent),
+	).Return([]*Utxo{utxo}, nil)
+
+	tick(t, fix, 101)
+	fix.store.AssertNotCalled(
+		t, "InsertBoardingIntents", mock.Anything, mock.Anything,
+	)
+
+	// A plain tick at the same tip, with no new block, finds it.
+	res := fix.wallet.handleProcessTipTick(t.Context())
+	require.True(t, res.IsOk())
+	fix.store.AssertNumberOfCalls(t, "InsertBoardingIntents", 1)
+	require.Equal(t, int32(101), fix.wallet.processedTipHeight.Load())
+}
+
+// TestTipRescanIsBounded checks that an empty tip is rescanned a fixed number
+// of times and then left alone until the next block.
+func TestTipRescanIsBounded(t *testing.T) {
+	t.Parallel()
+
+	fix := newEagerBoardFixture(t, false)
+	takeListUnspent(t, fix)
+	fix.backend.On(
+		"ListUnspent", mock.Anything, int32(MinBoardingConfs),
+		int32(MaxConfsForListUnspent),
+	).Return([]*Utxo(nil), nil)
+
+	tick(t, fix, 101)
+	for i := 0; i < maxTipRescans+5; i++ {
+		res := fix.wallet.handleProcessTipTick(t.Context())
+		require.True(t, res.IsOk())
+	}
+
+	fix.backend.AssertNumberOfCalls(t, "ListUnspent", 1+maxTipRescans)
+	require.Equal(t, int32(101), fix.wallet.processedTipHeight.Load())
+}

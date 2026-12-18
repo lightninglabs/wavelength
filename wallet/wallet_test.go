@@ -2387,24 +2387,32 @@ func TestBlockEpochBurstCoalescesToOneTipPass(t *testing.T) {
 	require.Zero(t, walletActor.processedTipHeight.Load())
 
 	// One tick services the entire burst: a single ListUnspent runs
-	// against the latest tip and processedTipHeight advances to it.
-	// The pre-fix per-block path would have fired ListUnspent up to
-	// burstSize times; coalescing collapses that to one. A backend
-	// whose UTXO reporting lags the block epoch surfaces the missing
-	// UTXO on the next chain advance (whichever tick processes the
-	// new tip will re-run the scan), so we do not need an inline
-	// multi-tick retry budget here.
+	// against the latest tip rather than one per block. The scan found
+	// nothing, so the tip stays unprocessed and is rescanned on later
+	// ticks, but only up to maxTipRescans times and never per block.
 	result := walletActor.Receive(
 		t.Context(), ProcessTipTickNotification{},
 	)
 	require.True(t, result.IsOk())
-	require.Equal(
-		t, int32(burstSize), walletActor.processedTipHeight.Load(),
-		"a single tick must process the latest tip in the burst",
-	)
+	require.Zero(t, walletActor.processedTipHeight.Load())
 	require.Equal(
 		t, 1, countMockListUnspentCalls(backend),
 		"the burst tick must issue exactly one ListUnspent",
+	)
+
+	for i := 0; i < maxTipRescans; i++ {
+		result = walletActor.Receive(
+			t.Context(), ProcessTipTickNotification{},
+		)
+		require.True(t, result.IsOk())
+	}
+	require.Equal(
+		t, int32(burstSize), walletActor.processedTipHeight.Load(),
+		"the latest tip is processed once the rescan budget is spent",
+	)
+	require.Equal(
+		t, 1+maxTipRescans, countMockListUnspentCalls(backend),
+		"a burst must cost one scan plus the bounded rescans",
 	)
 
 	// A follow-up tick with no new blocks must short-circuit:
@@ -2415,7 +2423,7 @@ func TestBlockEpochBurstCoalescesToOneTipPass(t *testing.T) {
 	)
 	require.True(t, result.IsOk())
 	require.Equal(
-		t, 1, countMockListUnspentCalls(backend),
+		t, 1+maxTipRescans, countMockListUnspentCalls(backend),
 		"an idle tick at an already-processed tip must not issue "+
 			"any ListUnspent calls",
 	)

@@ -54,6 +54,13 @@ const (
 	// Configurable via WithTipTickInterval; tests pin this short to
 	// keep assertions tight.
 	defaultTipTickInterval = 1 * time.Second
+
+	// maxTipRescans bounds how many extra ticks re-run ListUnspent at an
+	// unchanged tip after a pass finds nothing new. The block epoch can
+	// arrive before the backing wallet has processed that block, so the
+	// first scan at a tip can miss a UTXO that confirmed in it, and no
+	// later block is guaranteed to arrive soon enough to catch it.
+	maxTipRescans = 20
 )
 
 // notifierInfo holds the configuration for a registered confirmation notifier.
@@ -263,6 +270,12 @@ type Ark struct {
 	// the steady-state idle cost of the tick loop is one atomic load
 	// per tick.
 	processedTipHeight atomic.Int32
+
+	// scanHeight and tipRescans track the unprocessed tip that scans have
+	// run at and how many of those scans have found nothing new. Only the
+	// actor's tip-tick handler touches them.
+	scanHeight int32
+	tipRescans int
 
 	// tickInflight is set to true when a ProcessTipTickNotification
 	// has been enqueued and not yet processed. runTipTickLoop
@@ -1320,10 +1333,22 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 		return fn.Ok[WalletResp](nil)
 	}
 
-	a.logger(ctx).InfoS(ctx, "Processing new chain tip",
-		slog.Int("height", int(epoch.Height)),
-		slog.Int("last_processed", int(processed)),
-	)
+	// A new tip starts a fresh rescan budget. Repeat scans at the same
+	// tip log at debug so a quiet wallet doesn't repeat itself.
+	if epoch.Height != a.scanHeight {
+		a.scanHeight = epoch.Height
+		a.tipRescans = 0
+
+		a.logger(ctx).InfoS(ctx, "Processing new chain tip",
+			slog.Int("height", int(epoch.Height)),
+			slog.Int("last_processed", int(processed)),
+		)
+	} else {
+		a.logger(ctx).DebugS(ctx, "Rescanning chain tip",
+			slog.Int("height", int(epoch.Height)),
+			slog.Int("rescans", a.tipRescans),
+		)
+	}
 
 	// Only UTXOs at the operator's boarding depth are recorded as
 	// confirmed intents, so every confirmed intent is one the operator
@@ -1364,10 +1389,21 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 		}
 	}
 
-	a.logger(ctx).InfoS(ctx, "ListUnspent returned UTXOs",
+	a.logger(ctx).DebugS(ctx, "ListUnspent returned UTXOs",
 		slog.Int("height", int(epoch.Height)),
 		slog.Int("utxo_count", len(utxos)),
 	)
+
+	// The backing wallet may not have caught up to this epoch yet, in
+	// which case ListUnspent omits a UTXO that confirmed in it. Leave
+	// the tip unprocessed so the next tick scans it again, until the
+	// rescan budget runs out. Nothing new means there is no eager join
+	// or sweep resume to drive yet.
+	if !foundNew && a.tipRescans < maxTipRescans {
+		a.tipRescans++
+
+		return fn.Ok[WalletResp](nil)
+	}
 
 	// Eager round-join: when at least one new boarding UTXO confirmed
 	// in this tip advance, drive the normal Board path inline so the
@@ -1415,13 +1451,9 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 		}
 	}
 
-	// Mark the tip processed. We deliberately advance even when
-	// foundNew is false: a backend whose UTXO reporting lags past
-	// scan time will surface the missing UTXO on the next tip
-	// advance (the next block's tick re-runs ListUnspent), which is
-	// the same coverage Roasbeef's review preferred over an inline
-	// multi-tick retry budget. Tests that need lag tolerance can
-	// drive successive tips explicitly.
+	// Mark the tip processed, either because it yielded new UTXOs or
+	// because the rescan budget above is spent. A UTXO that surfaces
+	// after that is picked up by the next tip advance.
 	a.processedTipHeight.Store(epoch.Height)
 
 	return fn.Ok[WalletResp](nil)
