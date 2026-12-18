@@ -3,6 +3,7 @@ package waved
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/lightninglabs/wavelength/arkchannel/oorbridge"
 	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightningnetwork/lnd/clock"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
@@ -320,3 +322,158 @@ func testPrePONRBinding(t *testing.T,
 }
 
 var _ prePONRResultController = (*testPrePONROORController)(nil)
+
+// bindingPeer accepts the remote half of a prepared OOR binding.
+type bindingPeer struct {
+	lnruntime.ProcessFundingPeer
+
+	binds int
+}
+
+// BindPreparedOOR records one remote binding.
+func (p *bindingPeer) BindPreparedOOR(context.Context, arkchannel.ID,
+	arkchannel.VTXOBinding) (arkchannel.Record, error) {
+
+	p.binds++
+
+	return arkchannel.Record{}, nil
+}
+
+// TestPrePONRReaperSkipsRunningPreparation proves the pre-PONR reaper does
+// not fail a row whose preparation is still running. If the lease elapses
+// after StartOORPreparation but before the source is bound, the lookup sees
+// no preparation yet. Failing the row then strands the inputs the running
+// call is about to lock, and leaves the hub row it binds in Negotiating.
+func TestPrePONRReaperSkipsRunningPreparation(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(30_000, 0).UTC()
+	controller, coordinator, terms, closeStore := testPrePONRController(
+		t, now, oorbridge.PreparationLookup{
+			Status: oorbridge.PreparationAbsent,
+		},
+	)
+	defer closeStore()
+	binding := testPrePONRBinding(t, terms)
+	service, err := arkchannel.NewService(
+		arkchannel.PartyClient, coordinator, arkchannel.ActionHandlers{
+			Execute: func(context.Context, arkchannel.ID,
+				arkchannel.Action) error {
+
+				return nil
+			},
+			ValidatePreparedOOR: func(context.Context,
+				arkchannel.Terms,
+				arkchannel.VTXOBinding) error {
+
+				return nil
+			},
+		},
+	)
+	require.NoError(t, err)
+	peer := &bindingPeer{}
+	controller.remote = peer
+	controller.cfg.PrepareOOR = func(ctx context.Context,
+		_ arkchannel.Terms, _ btcutil.Amount) (arkchannel.VTXOBinding,
+		error) {
+
+		// The lease elapses while the operator prepares the OOR.
+		err := controller.maintainPrePONRChannels(
+			ctx, service, now.Add(defaultArkChannelPrePONRTimeout),
+		)
+		if err != nil {
+			return arkchannel.VTXOBinding{}, err
+		}
+
+		return binding, nil
+	}
+
+	_, err = service.RegisterPromotion(t.Context(), terms)
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		controller.prepareAndBind(
+			t.Context(), service, terms,
+		),
+	)
+	record, err := coordinator.Get(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, arkchannel.PhaseNegotiating, record.Snapshot.Phase)
+	require.NotNil(t, record.Snapshot.Source)
+	require.Equal(t, 1, peer.binds)
+
+	// Once the window closes, the reaper owns the bound row again.
+	err = controller.maintainPrePONRChannels(
+		t.Context(), service, now.Add(defaultArkChannelPrePONRTimeout),
+	)
+	require.NoError(t, err)
+	record, err = coordinator.Get(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, arkchannel.PhaseCancelling, record.Snapshot.Phase)
+	require.True(t, record.Snapshot.OORAborted)
+}
+
+// TestPromotionRetryRefusesReapedRow proves a PromoteVTXO retry cannot prepare
+// fresh inputs for a row the reaper already failed. A first attempt records
+// the start and then fails to prepare; once its lease elapses the reaper fails
+// the row. The retry must stop at StartOORPreparation instead of preparing,
+// binding at the hub, and leaving the inputs behind a failed local row.
+func TestPromotionRetryRefusesReapedRow(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(40_000, 0).UTC()
+	controller, coordinator, terms, closeStore := testPrePONRController(
+		t, now, oorbridge.PreparationLookup{
+			Status: oorbridge.PreparationAbsent,
+		},
+	)
+	defer closeStore()
+	service, err := arkchannel.NewService(
+		arkchannel.PartyClient, coordinator, arkchannel.ActionHandlers{
+			Execute: func(context.Context, arkchannel.ID,
+				arkchannel.Action) error {
+
+				return nil
+			},
+			ValidatePreparedOOR: func(context.Context,
+				arkchannel.Terms,
+				arkchannel.VTXOBinding) error {
+
+				return nil
+			},
+		},
+	)
+	require.NoError(t, err)
+	peer := &bindingPeer{}
+	controller.remote = peer
+	prepares := 0
+	binding := testPrePONRBinding(t, terms)
+	controller.cfg.PrepareOOR = func(context.Context, arkchannel.Terms,
+		btcutil.Amount) (arkchannel.VTXOBinding, error) {
+
+		prepares++
+		if prepares == 1 {
+			return arkchannel.VTXOBinding{}, errors.New(
+				"operator unavailable")
+		}
+
+		return binding, nil
+	}
+
+	_, err = service.RegisterPromotion(t.Context(), terms)
+	require.NoError(t, err)
+	err = controller.prepareAndBind(t.Context(), service, terms)
+	require.ErrorContains(t, err, "operator unavailable")
+	err = controller.maintainPrePONRChannels(
+		t.Context(), service, now.Add(defaultArkChannelPrePONRTimeout),
+	)
+	require.NoError(t, err)
+	record, err := coordinator.Get(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, arkchannel.PhaseFailed, record.Snapshot.Phase)
+
+	err = controller.prepareAndBind(t.Context(), service, terms)
+	require.ErrorContains(t, err, "cannot start OOR preparation")
+	require.Equal(t, 1, prepares)
+	require.Zero(t, peer.binds)
+}

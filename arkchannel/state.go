@@ -381,12 +381,16 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 // applyOORPreparationStarted arms preparation once while immutable channel
 // terms are still the only externally visible protocol fact.
 func applyOORPreparationStarted(next *Snapshot) (bool, error) {
-	if next.OORPreparationStarted {
-		return false, nil
-	}
+	// Check the phase before treating a repeat as a replay. A row that
+	// failed or bound a source after an earlier start must refuse a new
+	// preparation, or the caller would lock fresh inputs for a channel
+	// that can no longer bind them.
 	if next.Phase != PhaseRequested || next.Source != nil {
 		return false, fmt.Errorf("cannot start OOR preparation from %s",
 			next.Phase)
+	}
+	if next.OORPreparationStarted {
+		return false, nil
 	}
 
 	next.OORPreparationStarted = true
