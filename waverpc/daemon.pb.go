@@ -11049,6 +11049,17 @@ type ArmVHTLCRecoveryRequest struct {
 	DestinationScript []byte `protobuf:"bytes,17,opt,name=destination_script,json=destinationScript,proto3" json:"destination_script,omitempty"`
 	// max_fee_rate_sat_per_kw caps the final exit spend fee rate.
 	MaxFeeRateSatPerKw int32 `protobuf:"varint,18,opt,name=max_fee_rate_sat_per_kw,json=maxFeeRateSatPerKw,proto3" json:"max_fee_rate_sat_per_kw,omitempty"`
+	// taproot_asset_root is the 32-byte Taproot Asset commitment root the
+	// vHTLC output commits to beside its policy tree. Set it, with
+	// taproot_asset_ref and taproot_asset_amount, for a vHTLC that carries
+	// asset units; leave all three unset for a Bitcoin vHTLC. When all three
+	// are unset and the VTXO is in this wallet with assets, they are read
+	// from the wallet's record of it.
+	TaprootAssetRoot []byte `protobuf:"bytes,19,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	// taproot_asset_ref identifies the asset the vHTLC carries.
+	TaprootAssetRef string `protobuf:"bytes,20,opt,name=taproot_asset_ref,json=taprootAssetRef,proto3" json:"taproot_asset_ref,omitempty"`
+	// taproot_asset_amount is the number of asset units the vHTLC carries.
+	TaprootAssetAmount uint64 `protobuf:"varint,21,opt,name=taproot_asset_amount,json=taprootAssetAmount,proto3" json:"taproot_asset_amount,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -11205,6 +11216,27 @@ func (x *ArmVHTLCRecoveryRequest) GetDestinationScript() []byte {
 func (x *ArmVHTLCRecoveryRequest) GetMaxFeeRateSatPerKw() int32 {
 	if x != nil {
 		return x.MaxFeeRateSatPerKw
+	}
+	return 0
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetRef() string {
+	if x != nil {
+		return x.TaprootAssetRef
+	}
+	return ""
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetAmount() uint64 {
+	if x != nil {
+		return x.TaprootAssetAmount
 	}
 	return 0
 }
@@ -13380,7 +13412,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0ecurrent_height\x18\n" +
 	" \x01(\x05R\rcurrentHeight\x12\"\n" +
 	"\rexit_cost_sat\x18\v \x01(\x03R\vexitCostSat\x12#\n" +
-	"\rsweep_address\x18\f \x01(\tR\fsweepAddress\"\xd4\x06\n" +
+	"\rsweep_address\x18\f \x01(\tR\fsweepAddress\"\xe0\a\n" +
 	"\x17ArmVHTLCRecoveryRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
@@ -13401,7 +13433,10 @@ const file_daemon_proto_rawDesc = "" +
 	"\x11signer_key_family\x18\x0f \x01(\x05R\x0fsignerKeyFamily\x12(\n" +
 	"\x10signer_key_index\x18\x10 \x01(\x05R\x0esignerKeyIndex\x12-\n" +
 	"\x12destination_script\x18\x11 \x01(\fR\x11destinationScript\x123\n" +
-	"\x17max_fee_rate_sat_per_kw\x18\x12 \x01(\x05R\x12maxFeeRateSatPerKw\"\x8b\x01\n" +
+	"\x17max_fee_rate_sat_per_kw\x18\x12 \x01(\x05R\x12maxFeeRateSatPerKw\x12,\n" +
+	"\x12taproot_asset_root\x18\x13 \x01(\fR\x10taprootAssetRoot\x12*\n" +
+	"\x11taproot_asset_ref\x18\x14 \x01(\tR\x0ftaprootAssetRef\x120\n" +
+	"\x14taproot_asset_amount\x18\x15 \x01(\x04R\x12taprootAssetAmount\"\x8b\x01\n" +
 	"\x18ArmVHTLCRecoveryResponse\x12\x1f\n" +
 	"\vrecovery_id\x18\x01 \x01(\tR\n" +
 	"recoveryId\x12\x18\n" +
