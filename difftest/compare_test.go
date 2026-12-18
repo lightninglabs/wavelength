@@ -197,7 +197,9 @@ func judge(op string, oldR, newR result, norms []normalizer,
 	}
 
 	// Normalizers apply only to successful responses on both sides.
+	// Waivers then see the normalized answers.
 	var reasons []string
+	normOld, normNew := oldR, newR
 	if oldR.Code == "" && newR.Code == "" {
 		o, n := clone(oldR.Resp), clone(newR.Resp)
 		for _, nz := range norms {
@@ -215,10 +217,11 @@ func judge(op string, oldR, newR result, norms []normalizer,
 		if jsonEqual(o, n) {
 			return kindNormalized, reasons
 		}
+		normOld.Resp, normNew.Resp = o, n
 	}
 
 	for _, w := range waivers {
-		if covers(w.ops, op) && w.match(oldR, newR) {
+		if covers(w.ops, op) && w.match(normOld, normNew) {
 			return kindWaived, append(
 				reasons, w.name+": "+w.reason,
 			)

@@ -201,9 +201,13 @@ func (p *pair) waitSynced() {
 			time.Sleep(250 * time.Millisecond)
 		}
 		require.NotNil(t, last, "%s never answered Accounts", d.side)
-		require.Equal(t, want, last.CurrentBlockHeight,
-			"%s did not reach tip %d\n%s", d.side, want,
-			d.logTail(30))
+		if last.CurrentBlockHeight != want {
+			dump := d.diagnoseStall(fmt.Sprintf("tip%d", want))
+			t.Fatalf("%s stuck at %d, did not reach tip %d; "+
+				"saved %s\n%s", d.side,
+				last.CurrentBlockHeight, want, dump,
+				d.logTail(30))
+		}
 	}
 }
 
@@ -228,6 +232,8 @@ func (p *pair) checkState() {
 			settle(p, op, balance(a.AccountNumber, confs))
 		}
 	}
+
+	p.checkStreams()
 }
 
 // mine mines blocks and waits for both wallets to see them.
@@ -362,4 +368,26 @@ func buildSpend(t *testing.T, f *btcwalletrpc.FundTransactionResponse,
 	require.NoError(t, tx.Serialize(&buf))
 
 	return buf.Bytes()
+}
+
+// spend funds, signs and publishes a payment from one account on both
+// daemons, building the transaction from old's coin selection. It returns
+// the signed transaction, or nil when the account cannot pay.
+func (p *pair) spend(account uint32, amount, fee int64,
+	dest []byte) *wire.MsgTx {
+
+	p.t.Helper()
+
+	f, _ := call(p, "FundTransaction", fund(account, amount, 1, true))
+	if f == nil || f.TotalAmount < amount+fee {
+		return nil
+	}
+	unsigned := buildSpend(p.t, f, dest, amount, fee)
+	signed, _ := call(p, "SignTransaction", sign(unsigned, walletPassword))
+	if signed == nil || len(signed.UnsignedInputIndexes) > 0 {
+		return nil
+	}
+	call(p, "PublishTransaction", publish(signed.Transaction))
+
+	return decodeTx(p.t, signed.Transaction)
 }

@@ -117,6 +117,7 @@ func (d *daemon) initWallet(mnemonic []string) {
 	requireWalletStarted(t, err, d, "InitWallet")
 
 	d.waitWalletRPC()
+	d.openStreams()
 }
 
 // unlock unlocks an existing wallet after a restart.
@@ -141,7 +142,12 @@ func (d *daemon) tryUnlock() error {
 			d.logTail(40))
 	}
 
-	return d.tryWaitWalletRPC()
+	if err := d.tryWaitWalletRPC(); err != nil {
+		return err
+	}
+	d.openStreams()
+
+	return nil
 }
 
 // walletServicesWait bounds InitWallet and UnlockWallet. Both start the

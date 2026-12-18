@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,14 +58,20 @@ type daemon struct {
 	cfg  daemonConfig
 	env  *chainEnv
 
-	rpcAddr string
-	cmd     *exec.Cmd
-	exited  chan error
-	logFile *os.File
+	rpcAddr   string
+	pprofAddr string
+	cmd       *exec.Cmd
+	exited    chan error
+	logFile   *os.File
 
 	conn   *grpc.ClientConn
 	wallet btcwalletrpc.WalletServiceClient
 	ctl    waverpc.DaemonServiceClient
+
+	// streams collects the notification streams opened once the wallet
+	// is ready; cancelStreams ends them.
+	streams       *streamLog
+	cancelStreams func()
 }
 
 // chainEnv is the shared regtest chain both daemons follow.
@@ -134,7 +142,15 @@ func (d *daemon) writeConfig() string {
 		"wallet.type=" + d.cfg.walletType,
 		"wallet.dbbackend=" + d.cfg.dbBackend,
 		"wallet.pollinterval=1s",
+		"pprof.listen=" + d.pprofAddr,
 	}
+
+	// WALLETDIFF_DEBUGLEVEL passes a debuglevel through to both daemons,
+	// for example "LWWL=debug,info" when diagnosing a stall.
+	if level := os.Getenv("WALLETDIFF_DEBUGLEVEL"); level != "" {
+		lines = append(lines, "debuglevel="+level)
+	}
+
 	switch d.cfg.walletType {
 	case "lwwallet":
 		lines = append(lines, "wallet.esploraurl="+d.env.h.EsploraURL)
@@ -169,6 +185,7 @@ func (d *daemon) tryStart() error {
 	t.Helper()
 
 	d.rpcAddr = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	d.pprofAddr = fmt.Sprintf("127.0.0.1:%d", freePort(t))
 
 	logPath := filepath.Join(d.dir, "stdout.log")
 	f, err := os.OpenFile(
@@ -237,6 +254,7 @@ func (d *daemon) stop() {
 	if d.cmd == nil {
 		return
 	}
+	d.closeStreams()
 	if d.conn != nil {
 		_ = d.conn.Close()
 		d.conn = nil
@@ -287,4 +305,39 @@ func (d *daemon) logTail(n int) string {
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// diagnoseStall saves what a stalled daemon is doing next to its log: two
+// goroutine dumps five seconds apart and a ten-second CPU profile between
+// them, which tell a deadlock from a spin from slow progress. It returns a
+// line naming the files.
+func (d *daemon) diagnoseStall(tag string) string {
+	first := d.savePprof("goroutine?debug=2", "goroutines-"+tag+"-a.txt")
+	cpu := d.savePprof("profile?seconds=10", "cpu-"+tag+".pprof")
+	second := d.savePprof("goroutine?debug=2", "goroutines-"+tag+"-b.txt")
+
+	return strings.Join([]string{first, cpu, second}, ", ")
+}
+
+// savePprof fetches one pprof endpoint into a file in the daemon's
+// directory and returns the file's path or the error.
+func (d *daemon) savePprof(endpoint, name string) string {
+	url := "http://" + d.pprofAddr + "/debug/pprof/" + endpoint
+	client := http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return name + ": " + err.Error()
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return name + ": " + err.Error()
+	}
+	path := filepath.Join(d.dir, name)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return name + ": " + err.Error()
+	}
+
+	return path
 }

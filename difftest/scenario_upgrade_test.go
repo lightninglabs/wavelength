@@ -238,6 +238,9 @@ func runUpgrade(t *testing.T, p *pair) {
 	}
 
 	// The downgraded daemon must agree with old on its own directory.
+	// Its streams start now, so old's start over too.
+	p.old.closeStreams()
+	p.old.openStreams()
 	p.new = down
 	p.checkState()
 }
