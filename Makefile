@@ -105,10 +105,11 @@ ifneq ($(timeout),)
 TEST_FLAGS += -timeout=$(timeout)
 endif
 
-# Test commands.
-# Share compilation across packages. Limit concurrent links and tests
-# on smaller runners, especially under the race detector.
-UNIT := $(GOTEST) -p 2 -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS)
+# Limit concurrent compiles, links and package tests on CI runners,
+# especially under the race detector. Local builds can use more cores
+# with, for example, make unit UNIT_PARALLEL=8.
+UNIT_PARALLEL ?= 2
+UNIT := $(GOTEST) -p $(UNIT_PARALLEL) -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS)
 UNIT_RACE := $(UNIT) -race
 UNIT_COVER := $(GOTEST) $(COVER_FLAGS) -tags="$(DEV_TAGS) $(LOG_TAGS)" $(TEST_FLAGS) $(COVER_PKG)
 
