@@ -162,7 +162,7 @@ func replayLeafVector(t *testing.T, vector leanvectors.Vector) string {
 	otherRoot := tapsdk.Hash{0x0D}
 
 	committed := &commitResult{}
-	for _, out := range v.Outputs {
+	for idx, out := range v.Outputs {
 		output := commitOutput{
 			anchorOutpoint: leafOutpoint,
 			assetRef:       ref,
@@ -181,8 +181,14 @@ func replayLeafVector(t *testing.T, vector leanvectors.Vector) string {
 		if !out.RefOK {
 			output.assetRef = otherRef
 		}
-		if !out.OpTrue {
+		// checkLeafOutputs refuses an output that is not an OP_TRUE
+		// script key or that has no OP_TRUE witness, so alternate
+		// between the two ways of failing that test.
+		if !out.OpTrue && idx%2 == 0 {
 			output.scriptMode = scriptExternal
+		}
+		if !out.OpTrue && idx%2 == 1 {
+			output.opTrueWitness = nil
 		}
 		if !out.RootOK {
 			output.taprootAssetRoot = otherRoot
