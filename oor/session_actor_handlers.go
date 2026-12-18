@@ -329,11 +329,11 @@ func (b *sessionBehavior) persistOutgoingPackage(ctx context.Context,
 
 	sessionHash := chainHashOf(b.sessionID)
 
-	err := b.cfg.PackageStore.UpsertPackage(
-		ctx, PackageDirectionOutgoing, sessionHash, state.ArkPSBT,
-		state.FinalCheckpointPSBTs,
-	)
-	if err != nil {
+	if err := upsertPackageWithOptionalAssets(
+		ctx, b.cfg.PackageStore, PackageDirectionOutgoing, sessionHash,
+		state.ArkPSBT, state.FinalCheckpointPSBTs,
+		state.TaprootAssetTransfer,
+	); err != nil {
 		return err
 	}
 
