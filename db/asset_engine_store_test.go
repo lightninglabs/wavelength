@@ -210,6 +210,64 @@ func TestAssetEngineTransfers(t *testing.T) {
 	require.ErrorIs(t, err, embedded.ErrNotFound)
 }
 
+// TestAssetEngineDeletePendingTransfer removes a pending transfer and leaves
+// confirmed ones and the spent flag of its input alone.
+func TestAssetEngineDeletePendingTransfer(t *testing.T) {
+	t.Parallel()
+
+	store := newTestAssetEngineStore(t)
+	ctx := t.Context()
+
+	input := testAssetProof(1, true)
+	require.NoError(t, store.InsertProof(ctx, input))
+
+	pending := embedded.Transfer{
+		AnchorTxid: chainhash.Hash{
+			7,
+		},
+		State:     embedded.TransferPending,
+		CreatedAt: time.Unix(1_700_000_000, 0),
+		Payload:   []byte("pending"),
+	}
+	err := store.InsertTransfer(
+		ctx, pending, []embedded.ProofLocator{input.ProofLocator},
+	)
+	require.NoError(t, err)
+
+	confirmed := embedded.Transfer{
+		AnchorTxid: chainhash.Hash{
+			8,
+		},
+		State: embedded.TransferConfirmed,
+		BlockHash: chainhash.Hash{
+			0xaa,
+		},
+		BlockHeight: 101,
+		CreatedAt:   time.Unix(1_700_000_001, 0),
+		Payload:     []byte("confirmed"),
+	}
+	require.NoError(t, store.InsertTransfer(ctx, confirmed, nil))
+
+	// A confirmed transfer is not removed.
+	err = store.DeletePendingTransfer(ctx, confirmed.AnchorTxid)
+	require.ErrorIs(t, err, ErrAssetTransferAdvanced)
+
+	// The pending transfer is, and the engine no longer lists it.
+	require.NoError(t, store.DeletePendingTransfer(ctx, pending.AnchorTxid))
+	transfers, err := store.ListTransfers(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, []embedded.Transfer{confirmed}, transfers)
+
+	// A transfer that is not recorded is a no-op.
+	require.NoError(t, store.DeletePendingTransfer(ctx, pending.AnchorTxid))
+
+	// The spent input stays spent.
+	owned, err := store.ListOwnedProofs(ctx, true)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	require.True(t, owned[0].Spent)
+}
+
 // TestAssetJournal stores and replaces a journal entry.
 func TestAssetJournal(t *testing.T) {
 	t.Parallel()
