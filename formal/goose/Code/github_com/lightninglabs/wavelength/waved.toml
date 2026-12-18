@@ -1,0 +1,2 @@
+translate = ["requiredAssetOORLeaseSat"]
+imports = ["fmt", "github.com/btcsuite/btcd/btcutil/v2", "github.com/lightninglabs/wavelength/lib/tx/oor"]

@@ -1,0 +1,2 @@
+translate = ["CarrierInput", "CarrierPlanRequest", "CarrierPlan", "RequiredCarrierLeaseSat", "PlanAssetCarriers"]
+imports = ["fmt", "github.com/btcsuite/btcd/btcutil/v2"]
