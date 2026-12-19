@@ -2,7 +2,6 @@ package lnruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -125,11 +124,8 @@ func (b *peerMessageIngressBehavior) Receive(ctx context.Context,
 			fmt.Errorf("decode durable lnd peer message: %w", err),
 		)
 	}
-	// A repeated open cannot replace the peer's existing reservation.
-	// Consume only that exact rejection; every other error parks the lane.
-	_, open := message.(*lnwire.OpenChannel)
 	err = b.handler(ctx, message)
-	if err != nil && !(open && errors.Is(err, errDuplicateFundingOpen)) {
+	if err != nil {
 		return fn.Err[struct{}](
 			fmt.Errorf("handle durable lnd peer message: %w", err),
 		)

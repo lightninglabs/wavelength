@@ -160,7 +160,9 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 
 				switch message.(type) {
 				case *lnwire.OpenChannel:
-					return errDuplicateFundingOpen
+					// A consumed duplicate open returns
+					// nil and does not block the lane.
+					return nil
 
 				case *lnwire.FundingSigned:
 					attempts++
