@@ -30,6 +30,8 @@ type SwapServiceMailboxServer interface {
 	CreateInSwap(ctx context.Context, req *CreateInSwapRequest) (*CreateInSwapResponse, error)
 	// QuoteInSwap handles QuoteInSwap.
 	QuoteInSwap(ctx context.Context, req *QuoteInSwapRequest) (*QuoteInSwapResponse, error)
+	// PublishInArkHtlc handles PublishInArkHtlc.
+	PublishInArkHtlc(ctx context.Context, req *PublishInArkHtlcRequest) (*PublishInArkHtlcResponse, error)
 	// CreateCredit handles CreateCredit.
 	CreateCredit(ctx context.Context, req *CreateCreditRequest) (*CreateCreditResponse, error)
 	// RedeemCredit handles RedeemCredit.
@@ -83,6 +85,16 @@ func RegisterSwapServiceMailboxServer(r rpc.Router, impl SwapServiceMailboxServe
 		}
 
 		return impl.QuoteInSwap(ctx, req)
+	})
+	r.Handle("swaprpc.SwapService", "PublishInArkHtlc", func() proto.Message {
+		return &PublishInArkHtlcRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*PublishInArkHtlcRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.PublishInArkHtlc(ctx, req)
 	})
 	r.Handle("swaprpc.SwapService", "CreateCredit", func() proto.Message {
 		return &CreateCreditRequest{}
@@ -248,6 +260,29 @@ func (c *SwapServiceMailboxClient) QuoteInSwap(ctx context.Context, req *QuoteIn
 	}
 
 	resp := new(QuoteInSwapResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// PublishInArkHtlc calls the PublishInArkHtlc RPC.
+func (c *SwapServiceMailboxClient) PublishInArkHtlc(ctx context.Context, req *PublishInArkHtlcRequest, opts ...rpc.RPCOptions) (*PublishInArkHtlcResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "swaprpc.SwapService",
+		Method:  "PublishInArkHtlc",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(PublishInArkHtlcResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}
