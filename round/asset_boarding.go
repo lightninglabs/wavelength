@@ -251,6 +251,8 @@ func (a *RoundClientActor) handleAssetBoarding(ctx context.Context,
 		vtxos = append(vtxos, *changeReq)
 	}
 
+	a.preemptWaitingAutoAssetAssemblies(ctx)
+
 	roundFSM, err := a.createNewRound(ctx)
 	if err != nil {
 		return fn.Err[actormsg.RoundActorResp](

@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/baselib/protofsm"
 	"github.com/lightninglabs/wavelength/chainsource"
@@ -172,6 +173,19 @@ type RefreshVTXORequest struct {
 	// refreshed VTXO receives a freshly derived signing key when the intent
 	// is sealed, including outputs that share the same owner and policy.
 	SigningKey keychain.KeyDescriptor
+
+	// AssetRef is the canonical Taproot Asset reference carried by this
+	// VTXO when refreshing an asset-bearing VTXO. Empty for plain Bitcoin.
+	AssetRef string
+
+	// AssetAmount is the positive number of asset units preserved on the
+	// replacement output. Zero for plain Bitcoin.
+	AssetAmount uint64
+
+	// AuthSpend is the composed unilateral exit spend path required for
+	// BIP-322 join-round authorization of an asset-bearing forfeit input.
+	// Nil for plain Bitcoin.
+	AuthSpend *arkscript.SpendPath
 }
 
 // RoundReceivable implements actormsg.RoundReceivable marker interface.
@@ -226,6 +240,43 @@ func (e *RegisterIntentRequest) MessageType() string {
 	return "RegisterIntentRequest"
 }
 
+// validateRefreshAssetFields ensures asset metadata and composed BIP-322
+// authorization on a RefreshVTXORequest are either all absent (plain Bitcoin)
+// or all present and valid (Taproot Asset).
+func validateRefreshAssetFields(req *RefreshVTXORequest) error {
+	if req == nil {
+		return fmt.Errorf("missing refresh request")
+	}
+
+	hasRef := req.AssetRef != ""
+	hasAmount := req.AssetAmount > 0
+	hasAuth := req.AuthSpend != nil
+	if !hasRef && !hasAmount && !hasAuth {
+		return nil
+	}
+	if !hasRef || !hasAmount {
+		return fmt.Errorf("asset refresh requires both asset_ref and " +
+			"positive asset_amount")
+	}
+	if !hasAuth {
+		return fmt.Errorf("asset refresh requires composed " +
+			"authorization spend path")
+	}
+
+	assetRef, err := tapsdk.ParseAssetRef(req.AssetRef)
+	if err != nil {
+		return fmt.Errorf("asset reference: %w", err)
+	}
+	if assetRef.String() != req.AssetRef {
+		return fmt.Errorf("asset reference must use canonical encoding")
+	}
+	if err := req.AuthSpend.Validate(); err != nil {
+		return fmt.Errorf("invalid asset auth spend path: %w", err)
+	}
+
+	return nil
+}
+
 // buildVTXORequestFromRefresh constructs a types.VTXORequest from a
 // RefreshVTXORequest. The refresh request contains all info needed to
 // create the new VTXO output in the round. Expiry-driven requests retain
@@ -248,7 +299,7 @@ func buildVTXORequestFromRefresh(req *RefreshVTXORequest) types.VTXORequest {
 	}
 	sourceOutpoint := req.VTXOOutpoint
 
-	return types.VTXORequest{
+	vtxoReq := types.VTXORequest{
 		PolicyTemplate:        req.PolicyTemplate,
 		Amount:                btcutil.Amount(req.Amount),
 		ClientKey:             req.OwnerKey.PubKey,
@@ -256,6 +307,13 @@ func buildVTXORequestFromRefresh(req *RefreshVTXORequest) types.VTXORequest {
 		Origin:                origin,
 		RefreshSourceOutpoint: &sourceOutpoint,
 	}
+	if req.AssetRef != "" {
+		vtxoReq.FixedAmount = true
+		vtxoReq.AssetRef = req.AssetRef
+		vtxoReq.AssetAmount = req.AssetAmount
+	}
+
+	return vtxoReq
 }
 
 // makeTimeoutID builds a composite timeout ID from a round map key and phase.
@@ -1383,11 +1441,13 @@ func roundInState[S ClientState](ctx context.Context) fn.Pred[*RoundFSM] {
 	}
 }
 
-// findAssemblingRound finds a round that is currently assembling intents.
-// It prioritizes PendingRoundAssembly (which already has boarding inputs)
-// over Idle rounds. This ensures VTXOs are attached to rounds that have
-// inputs, preventing registration failures from empty input sets.
+// findAssemblingRound finds a round that is currently assembling non-asset-only
+// intents. It preempts any waiting automatic asset-only refresh assembly first
+// so user intents take priority without creating a second concurrent assembly,
+// and skips AssetDeposit or manual asset-only refresh assemblies.
 func (a *RoundClientActor) findAssemblingRound(ctx context.Context) *RoundFSM {
+	a.preemptWaitingAutoAssetAssemblies(ctx)
+
 	rounds := fn.Filter(
 		slices.Collect(maps.Values(a.rounds)),
 		func(r *RoundFSM) bool {
@@ -1400,11 +1460,24 @@ func (a *RoundClientActor) findAssemblingRound(ctx context.Context) *RoundFSM {
 	scanCtx, cancel := fsmScanContext(ctx)
 	defer cancel()
 
-	// Prefer rounds that already have boarding intents.
-	if assembling := fn.Filter(
-		rounds, roundInState[*PendingRoundAssembly](scanCtx),
-	); len(assembling) > 0 {
-		return assembling[0]
+	// Prefer rounds that already have non-asset-only assembling intents.
+	for _, r := range rounds {
+		state, err := fsmState(scanCtx, r.FSM)
+		if err != nil {
+			continue
+		}
+		assembly, ok := state.(*PendingRoundAssembly)
+		if !ok {
+			continue
+		}
+		if _, _, isAssetOnly := assemblyAssetRefreshRef(
+			assembly,
+		); isAssetOnly {
+
+			continue
+		}
+
+		return r
 	}
 
 	// Fall back to idle rounds.
@@ -2158,6 +2231,19 @@ func (a *RoundClientActor) handleWalletBoardingConfirmed(ctx context.Context,
 		)
 	}
 
+	// If a manual asset-only refresh assembly is already open, do not open
+	// a second concurrent round for this boarding confirmation. The board
+	// trigger path reloads all confirmed deposits directly from the wallet,
+	// so skipping loses nothing.
+	if a.hasOpenManualAssetRefresh(ctx) {
+		a.log.DebugS(ctx, "Skipping boarding confirmation round "+
+			"creation while manual asset refresh is open",
+			slog.String("outpoint", intent.Outpoint.String()),
+		)
+
+		return fn.Ok[actormsg.RoundActorResp](nil)
+	}
+
 	// Find an existing assembling round (Idle or PendingRoundAssembly) or
 	// create a new one. This allows multiple boarding confirmations to
 	// accumulate in the same round.
@@ -2332,20 +2418,15 @@ func (a *RoundClientActor) handleVTXORequests(ctx context.Context,
 		slog.Int("count", len(requests)),
 	)
 
-	var err error
-
-	// Find an existing assembling round (Idle or PendingRoundAssembly) or
-	// create a new one. This allows VTXOs to join a round that already has
-	// boarding intents being assembled.
-	roundFSM := a.findAssemblingRound(ctx)
-	if roundFSM == nil {
-		roundFSM, err = a.createNewRound(ctx)
-		if err != nil {
-			return fn.Err[actormsg.RoundActorResp](
-				fmt.Errorf("create new round for VTXO "+
-					"requests: %w", err),
-			)
-		}
+	// Find a compatible assembling round (Idle or PendingRoundAssembly) or
+	// create one while enforcing at most one open assembly per wallet.
+	roundFSM, createdRound, err := a.resolveManualAssemblingRound(
+		ctx, "", nil,
+	)
+	if err != nil {
+		return fn.Err[actormsg.RoundActorResp](
+			fmt.Errorf("resolve round for VTXO requests: %w", err),
+		)
 	}
 
 	pkg := &IntentPackage{Intents: Intents{
@@ -2354,6 +2435,10 @@ func (a *RoundClientActor) handleVTXORequests(ctx context.Context,
 
 	err = a.askEventAndProcessOutbox(ctx, roundFSM, pkg)
 	if err != nil {
+		if createdRound {
+			a.removeRound(roundFSM)
+		}
+
 		return fn.Err[actormsg.RoundActorResp](
 			fmt.Errorf("FSM error processing VTXO requests: %w",
 				err),
@@ -2380,26 +2465,26 @@ func (a *RoundClientActor) handleVTXORequestsReceived(ctx context.Context,
 		slog.Int("count", len(req.Requests)),
 	)
 
-	// Find an existing assembling round (Idle or PendingRoundAssembly) or
-	// create a new one. This allows VTXOs to join a round that already has
-	// boarding intents being assembled.
-	roundFSM := a.findAssemblingRound(ctx)
-	if roundFSM == nil {
-		var err error
-		roundFSM, err = a.createNewRound(ctx)
-		if err != nil {
-			return fn.Err[actormsg.RoundActorResp](
-				fmt.Errorf("create new round for VTXO "+
-					"requests: %w", err),
-			)
-		}
+	// Find a compatible assembling round (Idle or PendingRoundAssembly) or
+	// create one while enforcing at most one open assembly per wallet.
+	roundFSM, createdRound, err := a.resolveManualAssemblingRound(
+		ctx, "", nil,
+	)
+	if err != nil {
+		return fn.Err[actormsg.RoundActorResp](
+			fmt.Errorf("resolve round for VTXO requests: %w", err),
+		)
 	}
 
 	pkg := &IntentPackage{Intents: Intents{
 		VTXOs: req.Requests,
 	}}
-	err := a.askEventAndProcessOutbox(ctx, roundFSM, pkg)
+	err = a.askEventAndProcessOutbox(ctx, roundFSM, pkg)
 	if err != nil {
+		if createdRound {
+			a.removeRound(roundFSM)
+		}
+
 		return fn.Err[actormsg.RoundActorResp](
 			fmt.Errorf("FSM error processing VTXO requests: %w",
 				err),
@@ -2762,6 +2847,19 @@ func (a *RoundClientActor) routeServerMessageByRoundID(ctx context.Context,
 // internal fault, and report it as a no-op instead of an error.
 var ErrNoPendingRound = errors.New("no pending round")
 
+// ErrRoundAssemblyConflict is returned when a manual intent cannot join an
+// already-queued incompatible round assembly (for example, a manual free
+// asset-only refresh while a plain Bitcoin or foreign-asset assembly is still
+// waiting to join, or vice versa). Callers should join the queued round before
+// queueing the conflicting intent.
+var ErrRoundAssemblyConflict = errors.New("another incompatible round " +
+	"assembly is already queued; join the queued round first")
+
+// ErrAssetDepositInFlight is returned when a manual intent arrives while an
+// asset deposit join is already waiting to complete.
+var ErrAssetDepositInFlight = errors.New("an asset deposit join is already " +
+	"in progress; wait for it to finish")
+
 // routeServerMessageToPending dispatches a non-RoundID-keyed server
 // message to a pending (temp-keyed) round. Returns (fsm, _, false)
 // when an FSM was found; otherwise returns (_, errResult, true) so
@@ -2769,7 +2867,7 @@ var ErrNoPendingRound = errors.New("no pending round")
 func (a *RoundClientActor) routeServerMessageToPending(ctx context.Context,
 	msg ClientEvent) (*RoundFSM, fn.Result[actormsg.RoundActorResp], bool) {
 
-	roundFSM := a.findPendingRound()
+	roundFSM := a.findPendingRoundForEvent(ctx, msg)
 
 	// Round failures can arrive after the round has been re-keyed by a
 	// server-assigned RoundID, so findPendingRound (which only matches
@@ -2837,6 +2935,54 @@ func (a *RoundClientActor) routeServerMessageToPending(ctx context.Context,
 	)
 
 	return roundFSM, fn.Result[actormsg.RoundActorResp]{}, false
+}
+
+// findPendingRoundForEvent selects the appropriate temp-keyed round for msg
+// before falling back to findPendingRound:
+//   - IntentRequested (join triggers) targets a PendingRoundAssembly rather
+//     than an already-sent IntentSentState or Idle round.
+//   - BoardingFailed without a RoundID (pre-assignment operator rejections such
+//     as ClientErrorResp) targets an IntentSentState rather than an unsubmitted
+//     PendingRoundAssembly.
+func (a *RoundClientActor) findPendingRoundForEvent(ctx context.Context,
+	msg ClientEvent) *RoundFSM {
+
+	scanCtx, cancel := fsmScanContext(ctx)
+	defer cancel()
+
+	switch evt := msg.(type) {
+	case *IntentRequested:
+		for _, r := range a.rounds {
+			if !r.Key.IsTemp() {
+				continue
+			}
+			state, err := fsmState(scanCtx, r.FSM)
+			if err != nil {
+				continue
+			}
+			if _, ok := state.(*PendingRoundAssembly); ok {
+				return r
+			}
+		}
+
+	case *BoardingFailed:
+		if evt.RoundID.IsNone() {
+			for _, r := range a.rounds {
+				if !r.Key.IsTemp() {
+					continue
+				}
+				state, err := fsmState(scanCtx, r.FSM)
+				if err != nil {
+					continue
+				}
+				if _, ok := state.(*IntentSentState); ok {
+					return r
+				}
+			}
+		}
+	}
+
+	return a.findPendingRound()
 }
 
 // findPendingRound returns a round with a temp key (not yet assigned a RoundID
@@ -3323,12 +3469,38 @@ func (a *RoundClientActor) handleTimeout(ctx context.Context,
 			)
 		}
 
-		if _, ok := state.(*PendingRoundAssembly); !ok {
+		assembly, ok := state.(*PendingRoundAssembly)
+		if !ok {
 			a.log.DebugS(ctx, "Ignoring stale refresh registration "+
 				"timeout",
 				slog.String("round_key", string(keyStr)),
 				slog.String("state", fmt.Sprintf("%T", state)),
 			)
+
+			return fn.Ok[actormsg.RoundActorResp](nil)
+		}
+
+		// The operator keeps at most one unsealed registration per
+		// client; a second join replaces the first and drops its
+		// inputs. If another round is already unsealed when an
+		// automatic refresh timer fires, release the cohort cleanly so
+		// the VTXO actor retries on a later block instead of colliding.
+		if assemblyIsAutoRefresh(assembly) &&
+			a.hasActiveUnsealedJoin(ctx, roundFSM) {
+
+			a.log.DebugS(ctx, "Deferring automatic refresh "+
+				"registration while another join is active",
+				slog.String("round_key", string(keyStr)),
+				slog.Int("forfeits", len(assembly.Forfeits)),
+			)
+			if err := a.preemptWaitingAutoRefresh(
+				ctx, roundFSM, assembly, nil,
+			); err != nil {
+				return fn.Err[actormsg.RoundActorResp](
+					fmt.Errorf("preempt deferred "+
+						"automatic refresh: %w", err),
+				)
+			}
 
 			return fn.Ok[actormsg.RoundActorResp](nil)
 		}
@@ -4049,6 +4221,7 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 	forfeits := make([]types.ForfeitRequest, 0, len(cohort.Requests))
 	vtxos := make([]types.VTXORequest, 0, len(cohort.Requests))
 	seen := make(map[wire.OutPoint]struct{}, len(cohort.Requests))
+	var cohortAssetRef string
 	for i, req := range cohort.Requests {
 		if req == nil {
 			return fn.Err[actormsg.RoundActorResp](
@@ -4063,6 +4236,22 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 			)
 		}
 		seen[req.VTXOOutpoint] = struct{}{}
+
+		if err := validateRefreshAssetFields(req); err != nil {
+			return fn.Err[actormsg.RoundActorResp](
+				fmt.Errorf("invalid refresh cohort request "+
+					"%s: %w", req.VTXOOutpoint, err),
+			)
+		}
+		if i == 0 {
+			cohortAssetRef = req.AssetRef
+		} else if !strings.EqualFold(cohortAssetRef, req.AssetRef) {
+			return fn.Err[actormsg.RoundActorResp](
+				fmt.Errorf("refresh cohort mixes asset "+
+					"references %q and %q", cohortAssetRef,
+					req.AssetRef),
+			)
+		}
 
 		vtxoReq := buildVTXORequestFromRefresh(req)
 		pkScript, err := vtxoReq.EffectivePkScript()
@@ -4090,6 +4279,9 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 		forfeits = append(forfeits, types.ForfeitRequest{
 			VTXOOutpoint: &outpoint,
 			Amount:       btcutil.Amount(req.Amount),
+			AuthSpend:    req.AuthSpend,
+			AssetRef:     req.AssetRef,
+			AssetAmount:  req.AssetAmount,
 		})
 		vtxos = append(vtxos, vtxoReq)
 	}
@@ -4098,7 +4290,7 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 	// A second live registration from this client can replace its first,
 	// so defer overflow through the existing release/cooldown path rather
 	// than emitting concurrent chunks. No claim is removed from storage.
-	roundFSM, err := a.findRefreshRound(ctx, len(forfeits))
+	roundFSM, err := a.findRefreshRound(ctx, len(forfeits), cohortAssetRef)
 	if errors.Is(err, errRefreshRoundBusy) {
 		a.log.DebugS(
 			ctx,
@@ -4163,17 +4355,436 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 var errRefreshRoundBusy = errors.New("automatic refresh round is full or " +
 	"active")
 
-// findRefreshRound admits a whole maintenance cohort to one bounded assembly.
-// Waiting until the commitment arrives avoids replacing an unsealed join.
-// Deferred claims use the VTXO actor's block-based retry and durable
-// startup reconciliation; no separate queue or retry identity is introduced.
-func (a *RoundClientActor) findRefreshRound(ctx context.Context,
-	proofInputs int) (*RoundFSM, error) {
+// assemblyHasAssetIntent reports whether a pending round assembly already
+// carries any Taproot Asset boarding, forfeit, or output intent.
+func assemblyHasAssetIntent(s *PendingRoundAssembly) bool {
+	for _, b := range s.Boarding {
+		if b.Request.AssetRef != "" {
+			return true
+		}
+	}
+	for _, f := range s.Forfeits {
+		if f.AssetRef != "" {
+			return true
+		}
+	}
+	for _, v := range s.VTXOs {
+		if v.AssetRef != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// assemblyIsAutoRefresh reports whether s holds exclusively automatic refresh
+// intents (plain Bitcoin or Taproot Asset) with no boarding inputs, leaves, or
+// manual outputs.
+func assemblyIsAutoRefresh(s *PendingRoundAssembly) bool {
+	if s == nil || len(s.Boarding) > 0 || len(s.Leaves) > 0 ||
+		len(s.VTXOs) == 0 || len(s.Forfeits) == 0 {
+		return false
+	}
+	for _, v := range s.VTXOs {
+		if v.Origin != types.VTXOOriginAutoRefresh {
+			return false
+		}
+	}
+
+	return true
+}
+
+// assemblyAssetRefreshRef derives asset-only refresh isolation directly from
+// the persisted PendingRoundAssembly contents so checkpoint recovery preserves
+// isolation without extra round metadata. It returns (canonicalRef, isAuto,
+// true) when s consists strictly of asset refresh outputs and matching forfeits
+// for a single asset reference (all automatic or all manual).
+func assemblyAssetRefreshRef(s *PendingRoundAssembly) (string, bool, bool) {
+	if s == nil || len(s.Boarding) > 0 || len(s.Leaves) > 0 ||
+		len(s.VTXOs) == 0 || len(s.Forfeits) == 0 {
+		return "", false, false
+	}
+
+	var (
+		ref    string
+		isAuto bool
+	)
+	for i, v := range s.VTXOs {
+		if v.AssetRef == "" {
+			return "", false, false
+		}
+		var vAuto bool
+		switch v.Origin {
+		case types.VTXOOriginAutoRefresh:
+			vAuto = true
+
+		case types.VTXOOriginRoundRefresh:
+			vAuto = false
+
+		default:
+			return "", false, false
+		}
+		if i == 0 {
+			ref = strings.ToLower(v.AssetRef)
+			isAuto = vAuto
+		} else if isAuto != vAuto ||
+			!strings.EqualFold(ref, v.AssetRef) {
+			return "", false, false
+		}
+	}
+	for _, f := range s.Forfeits {
+		if f.AssetRef == "" || !strings.EqualFold(ref, f.AssetRef) {
+			return "", false, false
+		}
+	}
+
+	return ref, isAuto, ref != ""
+}
+
+// hasActiveUnsealedJoin reports whether any tracked round other than exclude
+// has already submitted a JoinRoundRequest that has not yet sealed into a
+// commitment transaction.
+func (a *RoundClientActor) hasActiveUnsealedJoin(ctx context.Context,
+	exclude *RoundFSM) bool {
 
 	scanCtx, cancel := fsmScanContext(ctx)
 	defer cancel()
 
-	var candidate *RoundFSM
+	for _, r := range a.rounds {
+		if r == exclude {
+			continue
+		}
+		state, err := fsmState(scanCtx, r.FSM)
+		if err != nil {
+			continue
+		}
+		switch state.(type) {
+		case *IntentSentState, *QuoteReceivedState, *RoundJoinedState:
+			return true
+		}
+	}
+
+	return false
+}
+
+// assemblyIsBoardingOnly reports whether s holds only confirmed boarding
+// inputs with no VTXO outputs, forfeits, or leaves yet. Because registerBoard
+// reloads confirmed deposits directly from the wallet, a boarding-only
+// assembly is safely replaceable so an unboarded or below-minimum deposit
+// cannot block manual or automatic asset refreshes.
+func assemblyIsBoardingOnly(s *PendingRoundAssembly) bool {
+	return s != nil && len(s.Boarding) > 0 &&
+		len(s.VTXOs) == 0 && len(s.Forfeits) == 0 && len(s.Leaves) == 0
+}
+
+// hasOpenManualAssetRefresh reports whether a manual asset-only refresh
+// PendingRoundAssembly is currently open.
+func (a *RoundClientActor) hasOpenManualAssetRefresh(ctx context.Context) bool {
+	scanCtx, cancel := fsmScanContext(ctx)
+	defer cancel()
+
+	for _, r := range a.rounds {
+		if r.AssetDeposit {
+			continue
+		}
+		state, err := fsmState(scanCtx, r.FSM)
+		if err != nil {
+			continue
+		}
+		assembly, ok := state.(*PendingRoundAssembly)
+		if !ok {
+			continue
+		}
+		_, isAuto, isAssetOnly := assemblyAssetRefreshRef(assembly)
+		if isAssetOnly && !isAuto {
+			return true
+		}
+	}
+
+	return false
+}
+
+// preemptWaitingAutoRefresh cancels any pending registration timers for an
+// automatic refresh assembly, queues a ReleaseForfeitReservation through the
+// turn's outbox (excluding any outpoints claimed by the incoming intent so a
+// rolled-back durable turn never releases live or newly reserved VTXOs), and
+// removes the round.
+func (a *RoundClientActor) preemptWaitingAutoRefresh(ctx context.Context,
+	roundFSM *RoundFSM, assembly *PendingRoundAssembly,
+	excludeOutpoints fn.Set[wire.OutPoint]) error {
+
+	var outbox []ClientOutMsg
+	if a.cfg.TimeoutActor != nil {
+		roundKey := RoundKeyStr(roundFSM.Key.KeyString())
+		for _, phase := range []TimeoutPhase{
+			TimeoutPhaseRefreshRegistration,
+			TimeoutPhaseScheduledRegistration,
+		} {
+			outbox = append(outbox, &CancelTimeoutReq{
+				RoundKey: roundKey,
+				Phase:    phase,
+			})
+		}
+	}
+
+	var releaseOps []wire.OutPoint
+	for _, op := range forfeitOutpoints(assembly.Forfeits) {
+		if excludeOutpoints != nil && excludeOutpoints.Contains(op) {
+			continue
+		}
+		releaseOps = append(releaseOps, op)
+	}
+	if len(releaseOps) > 0 {
+		outbox = append(outbox, &ReleaseForfeitReservation{
+			Outpoints: releaseOps,
+		})
+	}
+
+	if len(outbox) > 0 {
+		if err := a.processOutbox(ctx, outbox); err != nil {
+			return fmt.Errorf("preempt waiting automatic refresh "+
+				"outbox: %w", err)
+		}
+	}
+
+	a.removeRound(roundFSM)
+
+	return nil
+}
+
+// preemptWaitingAutoAssetAssemblies preempts any waiting automatic asset-only
+// refresh assembly so a subsequent user intent (send, leave, board, or manual
+// refresh) never opens a second concurrent assembly against the same operator
+// slot.
+func (a *RoundClientActor) preemptWaitingAutoAssetAssemblies(
+	ctx context.Context) {
+
+	type target struct {
+		round    *RoundFSM
+		assembly *PendingRoundAssembly
+	}
+
+	scanCtx, cancel := fsmScanContext(ctx)
+	defer cancel()
+
+	var toPreempt []target
+	for _, r := range a.rounds {
+		if r.AssetDeposit {
+			continue
+		}
+		state, err := fsmState(scanCtx, r.FSM)
+		if err != nil {
+			continue
+		}
+		assembly, ok := state.(*PendingRoundAssembly)
+		if !ok {
+			continue
+		}
+		_, isAuto, isAssetOnly := assemblyAssetRefreshRef(assembly)
+		if isAssetOnly && isAuto {
+			toPreempt = append(toPreempt, target{
+				round:    r,
+				assembly: assembly,
+			})
+		}
+	}
+
+	for _, t := range toPreempt {
+		a.log.DebugS(ctx, "Preempting waiting automatic asset refresh "+
+			"for user intent",
+			slog.String("round_key", t.round.Key.KeyString()),
+			slog.Int("forfeits", len(t.assembly.Forfeits)),
+		)
+		if err := a.preemptWaitingAutoRefresh(
+			ctx, t.round, t.assembly, nil,
+		); err != nil {
+
+			a.log.WarnS(ctx, "Failed to preempt waiting automatic "+
+				"asset refresh", err,
+				slog.String(
+					"round_key", t.round.Key.KeyString(),
+				),
+			)
+		}
+	}
+}
+
+// resolveManualAssemblingRound enforces at most one open PendingRoundAssembly
+// per wallet while keeping free-window asset-only refreshes isolated from
+// plain Bitcoin refreshes, sends, leaves, and foreign assets:
+//   - Waiting automatic assemblies that conflict with wantAssetRef are
+//     preempted through the turn's outbox (excluding incomingForfeits) so
+//     user actions take priority without creating a second open round.
+//   - Boarding-only assemblies (confirmed deposits without outputs/forfeits/
+//     leaves) are replaced when an asset-only refresh arrives, because
+//     registerBoard reloads confirmed deposits directly from the wallet.
+//   - Same-asset manual asset-only refreshes coalesce into the open assembly.
+//   - Conflicting manual assemblies fail closed with ErrRoundAssemblyConflict
+//     (or ErrAssetDepositInFlight for an open asset deposit).
+func (a *RoundClientActor) resolveManualAssemblingRound(ctx context.Context,
+	wantAssetRef string, incomingForfeits fn.Set[wire.OutPoint]) (*RoundFSM,
+	bool, error) {
+
+	type autoPreempt struct {
+		round    *RoundFSM
+		assembly *PendingRoundAssembly
+	}
+
+	scanCtx, cancel := fsmScanContext(ctx)
+	defer cancel()
+
+	var (
+		compatible       *RoundFSM
+		idle             *RoundFSM
+		toPreempt        []autoPreempt
+		dropBoardingOnly []*RoundFSM
+	)
+	for _, r := range a.rounds {
+		state, err := fsmState(scanCtx, r.FSM)
+		if err != nil {
+			continue
+		}
+		switch s := state.(type) {
+		case *PendingRoundAssembly:
+			if r.AssetDeposit {
+				return nil, false, ErrAssetDepositInFlight
+			}
+			existingRef, isAutoAsset, isAssetOnly :=
+				assemblyAssetRefreshRef(s)
+			switch {
+			case isAssetOnly && isAutoAsset:
+				toPreempt = append(toPreempt, autoPreempt{
+					round:    r,
+					assembly: s,
+				})
+
+			case isAssetOnly:
+				if wantAssetRef != "" &&
+					strings.EqualFold(
+						existingRef, wantAssetRef,
+					) {
+
+					compatible = r
+				} else {
+					return nil, false,
+						ErrRoundAssemblyConflict
+				}
+
+			case wantAssetRef != "":
+				switch {
+				case assemblyIsAutoRefresh(s):
+					toPreempt = append(
+						toPreempt, autoPreempt{
+							round:    r,
+							assembly: s,
+						},
+					)
+
+				case assemblyIsBoardingOnly(s):
+					dropBoardingOnly = append(
+						dropBoardingOnly, r,
+					)
+
+				default:
+					return nil, false,
+						ErrRoundAssemblyConflict
+				}
+
+			default:
+				compatible = r
+			}
+
+		case *Idle:
+			if idle == nil && !r.AssetDeposit {
+				idle = r
+			}
+		}
+	}
+
+	for _, p := range toPreempt {
+		a.log.DebugS(ctx, "Preempting waiting automatic refresh "+
+			"assembly for manual intent",
+			slog.String("round_key", p.round.Key.KeyString()),
+			slog.Int("forfeits", len(p.assembly.Forfeits)),
+		)
+		if err := a.preemptWaitingAutoRefresh(
+			ctx, p.round, p.assembly, incomingForfeits,
+		); err != nil {
+			return nil, false, err
+		}
+	}
+	for _, r := range dropBoardingOnly {
+		a.log.DebugS(ctx, "Replacing unboarded deposit-only assembly "+
+			"for asset refresh",
+			slog.String("round_key", r.Key.KeyString()),
+		)
+		a.removeRound(r)
+	}
+
+	if compatible != nil {
+		return compatible, false, nil
+	}
+	if idle != nil {
+		return idle, false, nil
+	}
+
+	fresh, err := a.createNewRound(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return fresh, true, nil
+}
+
+// assetOnlyRefreshRef reports whether pkg is a pure manual asset-only refresh
+// for a single asset reference. Keeping such packages in their own round
+// assembly prevents concurrent plain-Bitcoin refreshes or leaves from turning
+// a free-window asset refresh into a paid batch or triggering operator
+// asset-gate co-failure.
+func assetOnlyRefreshRef(pkg *IntentPackage) (string, bool) {
+	if pkg == nil || len(pkg.Boarding) > 0 || len(pkg.Leaves) > 0 ||
+		len(pkg.VTXOs) == 0 || len(pkg.Forfeits) == 0 {
+		return "", false
+	}
+
+	var ref string
+	for _, v := range pkg.VTXOs {
+		if v.AssetRef == "" ||
+			v.Origin != types.VTXOOriginRoundRefresh {
+			return "", false
+		}
+		if ref == "" {
+			ref = strings.ToLower(v.AssetRef)
+		} else if !strings.EqualFold(ref, v.AssetRef) {
+			return "", false
+		}
+	}
+	for _, f := range pkg.Forfeits {
+		if f.AssetRef == "" || !strings.EqualFold(ref, f.AssetRef) {
+			return "", false
+		}
+	}
+
+	return ref, ref != ""
+}
+
+// findRefreshRound admits a whole maintenance cohort to one bounded assembly.
+// Waiting until the commitment arrives avoids replacing an unsealed join.
+// Asset refresh cohorts (non-empty assetRef) are isolated from plain Bitcoin
+// assemblies, leaves, manual refreshes, and other assets so an operator
+// asset-gate rejection cannot fail unrelated intents in lockstep.
+// Deferred claims use the VTXO actor's block-based retry and durable
+// startup reconciliation; no separate queue or retry identity is introduced.
+func (a *RoundClientActor) findRefreshRound(ctx context.Context,
+	proofInputs int, assetRef string) (*RoundFSM, error) {
+
+	scanCtx, cancel := fsmScanContext(ctx)
+	defer cancel()
+
+	var (
+		candidate        *RoundFSM
+		dropBoardingOnly []*RoundFSM
+	)
 	for _, r := range a.rounds {
 		state, err := fsmState(scanCtx, r.FSM)
 		if err != nil {
@@ -4181,8 +4792,26 @@ func (a *RoundClientActor) findRefreshRound(ctx context.Context,
 		}
 		switch s := state.(type) {
 		case *PendingRoundAssembly:
-			if r.AssetDeposit || len(s.Boarding)+len(s.Forfeits)+
+			if r.AssetDeposit {
+				return nil, errRefreshRoundBusy
+			}
+			if assetRef != "" && assemblyIsBoardingOnly(s) {
+				dropBoardingOnly = append(dropBoardingOnly, r)
+
+				continue
+			}
+			if len(s.Boarding)+len(s.Forfeits)+
 				proofInputs > bip322.DefaultMaxProofInputs {
+				return nil, errRefreshRoundBusy
+			}
+			existingRef, isAutoAsset, isAssetOnly :=
+				assemblyAssetRefreshRef(s)
+			if assetRef == "" {
+				if isAssetOnly || assemblyHasAssetIntent(s) {
+					return nil, errRefreshRoundBusy
+				}
+			} else if !isAssetOnly || !isAutoAsset ||
+				!strings.EqualFold(existingRef, assetRef) {
 				return nil, errRefreshRoundBusy
 			}
 			candidate = r
@@ -4198,6 +4827,13 @@ func (a *RoundClientActor) findRefreshRound(ctx context.Context,
 	}
 	if proofInputs > bip322.DefaultMaxProofInputs {
 		return nil, errRefreshRoundBusy
+	}
+	for _, r := range dropBoardingOnly {
+		a.log.DebugS(ctx, "Replacing unboarded deposit-only assembly "+
+			"for automatic asset refresh",
+			slog.String("round_key", r.Key.KeyString()),
+		)
+		a.removeRound(r)
 	}
 	if candidate != nil {
 		return candidate, nil
@@ -4248,20 +4884,27 @@ func (a *RoundClientActor) handleRegisterIntent(ctx context.Context,
 		)
 	}
 
-	// Find an assembling round (Idle or PendingRoundAssembly) or create
-	// one. We must not use findPendingRound here because it matches by
-	// temp-key status, which includes rounds in IntentSentState.
-	// Feeding an IntentPackage to IntentSentState would self-loop
-	// silently, discarding the intent.
-	roundFSM := a.findAssemblingRound(ctx)
-	if roundFSM == nil {
-		var err error
-		roundFSM, err = a.createNewRound(ctx)
-		if err != nil {
-			return fn.Err[actormsg.RoundActorResp](
-				fmt.Errorf("failed to create round for "+
-					"intent: %w", err),
-			)
+	// Find a compatible assembling round (Idle or PendingRoundAssembly) or
+	// create one while maintaining at most one open assembly per wallet:
+	// waiting automatic cohorts are preempted cleanly, same-asset manual
+	// asset-only refreshes coalesce, and conflicting manual assemblies
+	// fail closed with ErrRoundAssemblyConflict. We must not use
+	// findPendingRound here because it matches by temp-key status, which
+	// includes rounds in IntentSentState. Feeding an IntentPackage to
+	// IntentSentState would self-loop silently, discarding the intent.
+	assetRefreshRef, _ := assetOnlyRefreshRef(req.Package)
+	incomingForfeits := fn.NewSet(forfeitOutpoints(req.Package.Forfeits)...)
+	roundFSM, createdRound, err := a.resolveManualAssemblingRound(
+		ctx, assetRefreshRef, incomingForfeits,
+	)
+	if err != nil {
+		return fn.Err[actormsg.RoundActorResp](
+			fmt.Errorf("resolve round for intent: %w", err),
+		)
+	}
+	cleanupCreated := func() {
+		if createdRound {
+			a.removeRound(roundFSM)
 		}
 	}
 
@@ -4278,6 +4921,8 @@ func (a *RoundClientActor) handleRegisterIntent(ctx context.Context,
 
 			pkScript, err := vtxo.EffectivePkScript()
 			if err != nil {
+				cleanupCreated()
+
 				return fn.Err[actormsg.RoundActorResp](
 					fmt.Errorf("derive owned script "+
 						"pkScript: %w", err),
@@ -4288,6 +4933,8 @@ func (a *RoundClientActor) handleRegisterIntent(ctx context.Context,
 				ctx, pkScript, vtxo.OwnerKey,
 			)
 			if regErr != nil {
+				cleanupCreated()
+
 				return fn.Err[actormsg.RoundActorResp](
 					fmt.Errorf("register owned script: %w",
 						regErr),
@@ -4297,8 +4944,10 @@ func (a *RoundClientActor) handleRegisterIntent(ctx context.Context,
 	}
 
 	// Feed the pre-composed package to the FSM.
-	err := a.askEventAndProcessOutbox(ctx, roundFSM, req.Package)
+	err = a.askEventAndProcessOutbox(ctx, roundFSM, req.Package)
 	if err != nil {
+		cleanupCreated()
+
 		return fn.Err[actormsg.RoundActorResp](
 			fmt.Errorf("FSM error processing intent package: %w",
 				err),
@@ -4530,6 +5179,20 @@ func (a *RoundClientActor) handleBoardingIntentsReply(ctx context.Context,
 
 			return res
 		}
+		if errors.Is(err, ErrRoundAssemblyConflict) ||
+			errors.Is(err, ErrAssetDepositInFlight) {
+
+			a.log.InfoS(ctx, "Deferring board request due to "+
+				"conflicting open round assembly",
+				slog.String("reason", err.Error()),
+				slog.Int("vtxo_count", len(head.Amounts)),
+			)
+			a.releaseBoardingTriggerOutpoints(
+				ctx, head, confirmedBoarding,
+			)
+
+			return fn.Ok[actormsg.RoundActorResp](nil)
+		}
 		// The reply is a Tell, so the turn loop discards this result.
 		a.log.ErrorS(ctx, "Registering board request failed",
 			err,
@@ -4538,6 +5201,46 @@ func (a *RoundClientActor) handleBoardingIntentsReply(ctx context.Context,
 	}
 
 	return res
+}
+
+// releaseBoardingTriggerOutpoints releases the boarding outpoints associated
+// with a refused TriggerBoardMsg back to the wallet through the turn's outbox
+// so the wallet does not leave those UTXOs permanently marked in-flight.
+func (a *RoundClientActor) releaseBoardingTriggerOutpoints(ctx context.Context,
+	cmd *actormsg.TriggerBoardMsg, confirmedBoarding wallet.WalletResp) {
+
+	if a.cfg.WalletActor == nil {
+		return
+	}
+
+	var outpoints []wire.OutPoint
+	if len(cmd.Outpoints) > 0 {
+		outpoints = append(outpoints, cmd.Outpoints...)
+	} else {
+		resp, ok :=
+			confirmedBoarding.(*wallet.GetConfirmedBoardingIntentsResponse)
+		if ok {
+			outpoints = make([]wire.OutPoint, 0, len(resp.Intents))
+			for i := range resp.Intents {
+				outpoints = append(
+					outpoints, resp.Intents[i].Outpoint,
+				)
+			}
+		}
+	}
+	if len(outpoints) == 0 {
+		return
+	}
+
+	if err := a.processOutbox(ctx, []ClientOutMsg{
+		&releaseBoardingEffect{outpoints: outpoints},
+	}); err != nil {
+
+		a.log.WarnS(ctx, "Failed to release refused board outpoints",
+			err,
+			slog.Int("outpoints", len(outpoints)),
+		)
+	}
 }
 
 // registerBoard registers the VTXO outputs of a board trigger, together with
@@ -4611,6 +5314,9 @@ func (a *RoundClientActor) registerBoard(ctx context.Context,
 
 		return fn.Ok[actormsg.RoundActorResp](nil)
 	}
+	if roundFSM == nil && a.hasOpenManualAssetRefresh(ctx) {
+		return fn.Err[actormsg.RoundActorResp](ErrRoundAssemblyConflict)
+	}
 
 	// Build VTXO requests from the provided amounts.
 	requests := make([]types.VTXORequest, 0, len(cmd.Amounts))
@@ -4639,13 +5345,15 @@ func (a *RoundClientActor) registerBoard(ctx context.Context,
 		slog.Int("boarding_input_count", len(boardingIntents)),
 	)
 
-	// Find an existing assembling round or create a new one.
+	// Find an existing compatible assembling round or create a new one,
+	// rejecting conflicting manual asset-only assemblies or active asset
+	// deposits.
 	var err error
 	if roundFSM == nil {
-		roundFSM, err = a.createNewRound(ctx)
+		roundFSM, _, err = a.resolveManualAssemblingRound(ctx, "", nil)
 		if err != nil {
 			return fn.Err[actormsg.RoundActorResp](
-				fmt.Errorf("create round for board: %w", err),
+				fmt.Errorf("resolve round for board: %w", err),
 			)
 		}
 	}
