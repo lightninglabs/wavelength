@@ -3302,14 +3302,26 @@ type GetIndexedVTXOByPkScriptRequest struct {
 	// policy_template is required and pk_script must match the composed P2TR
 	// script; the daemon commits this root in the signed policy scope proof.
 	//
-	// Note: this lookup proves only that the composed script exists on the
-	// indexer; it does NOT verify an asset transfer package or prove asset
-	// funding. Returned VTXO asset_* fields are operator-reported and
-	// unverified — callers must NOT release a preimage before full incoming
-	// asset package verification succeeds.
+	// Note: without verify_asset_ref/verify_asset_amount, this lookup proves
+	// only that the composed script exists on the indexer; it does NOT verify
+	// an asset transfer package or prove asset funding. Returned VTXO asset_*
+	// fields are operator-reported and unverified — callers must set
+	// verify_asset_ref and verify_asset_amount (and check
+	// asset_package_verified) before releasing a preimage.
 	TaprootAssetRoot []byte `protobuf:"bytes,5,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// verify_asset_ref optionally requests full incoming Taproot Asset package
+	// verification for the matched VTXO against this canonical asset reference.
+	// Must be paired with verify_asset_amount > 0, policy_template, and
+	// taproot_asset_root. When set and a matching VTXO is found, the daemon
+	// verifies the creating OOR package's TaprootAssetTransfer before
+	// returning and populates taproot_asset_sealed_package and
+	// asset_package_verified.
+	VerifyAssetRef string `protobuf:"bytes,6,opt,name=verify_asset_ref,json=verifyAssetRef,proto3" json:"verify_asset_ref,omitempty"`
+	// verify_asset_amount is the positive number of Taproot Asset units to
+	// verify when verify_asset_ref is set.
+	VerifyAssetAmount uint64 `protobuf:"varint,7,opt,name=verify_asset_amount,json=verifyAssetAmount,proto3" json:"verify_asset_amount,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetIndexedVTXOByPkScriptRequest) Reset() {
@@ -3377,6 +3389,20 @@ func (x *GetIndexedVTXOByPkScriptRequest) GetTaprootAssetRoot() []byte {
 	return nil
 }
 
+func (x *GetIndexedVTXOByPkScriptRequest) GetVerifyAssetRef() string {
+	if x != nil {
+		return x.VerifyAssetRef
+	}
+	return ""
+}
+
+func (x *GetIndexedVTXOByPkScriptRequest) GetVerifyAssetAmount() uint64 {
+	if x != nil {
+		return x.VerifyAssetAmount
+	}
+	return 0
+}
+
 type GetIndexedVTXOByPkScriptResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// vtxo is the first matching VTXO, when found.
@@ -3389,8 +3415,17 @@ type GetIndexedVTXOByPkScriptResponse struct {
 	// Empty supported results have consumed the wait; false requires polling
 	// fallback, including when talking to an older daemon or operator.
 	WaitSupported bool `protobuf:"varint,3,opt,name=wait_supported,json=waitSupported,proto3" json:"wait_supported,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// taproot_asset_sealed_package is the cryptographically verified sealed
+	// Taproot Asset Ark package for vtxo. Populated only when verify_asset_ref
+	// and verify_asset_amount were supplied and full incoming asset package
+	// verification succeeded.
+	TaprootAssetSealedPackage []byte `protobuf:"bytes,4,opt,name=taproot_asset_sealed_package,json=taprootAssetSealedPackage,proto3" json:"taproot_asset_sealed_package,omitempty"`
+	// asset_package_verified confirms the daemon executed full incoming
+	// Taproot Asset package verification for the returned VTXO. Callers that
+	// requested verification must require this before releasing a preimage.
+	AssetPackageVerified bool `protobuf:"varint,5,opt,name=asset_package_verified,json=assetPackageVerified,proto3" json:"asset_package_verified,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetIndexedVTXOByPkScriptResponse) Reset() {
@@ -3440,6 +3475,20 @@ func (x *GetIndexedVTXOByPkScriptResponse) GetPolicyAuthorized() bool {
 func (x *GetIndexedVTXOByPkScriptResponse) GetWaitSupported() bool {
 	if x != nil {
 		return x.WaitSupported
+	}
+	return false
+}
+
+func (x *GetIndexedVTXOByPkScriptResponse) GetTaprootAssetSealedPackage() []byte {
+	if x != nil {
+		return x.TaprootAssetSealedPackage
+	}
+	return nil
+}
+
+func (x *GetIndexedVTXOByPkScriptResponse) GetAssetPackageVerified() bool {
+	if x != nil {
+		return x.AssetPackageVerified
 	}
 	return false
 }
@@ -3649,9 +3698,17 @@ type GetIndexedOORSessionByTxidRequest struct {
 	// pk_script is the spent script used to authorize the indexed lookup.
 	PkScript []byte `protobuf:"bytes,1,opt,name=pk_script,json=pkScript,proto3" json:"pk_script,omitempty"`
 	// session_txid is the deterministic Ark/OOR session txid to fetch.
-	SessionTxid   []byte `protobuf:"bytes,2,opt,name=session_txid,json=sessionTxid,proto3" json:"session_txid,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionTxid []byte `protobuf:"bytes,2,opt,name=session_txid,json=sessionTxid,proto3" json:"session_txid,omitempty"`
+	// policy_template optionally authorizes an exact custom policy (such as a
+	// vHTLC) without requiring a local receive-script registration.
+	PolicyTemplate []byte `protobuf:"bytes,3,opt,name=policy_template,json=policyTemplate,proto3" json:"policy_template,omitempty"`
+	// taproot_asset_root optionally supplies the 32-byte non-zero Taproot
+	// Asset commitment sibling root composed beside policy_template. When set,
+	// policy_template is required and pk_script must match the composed P2TR
+	// script.
+	TaprootAssetRoot []byte `protobuf:"bytes,4,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *GetIndexedOORSessionByTxidRequest) Reset() {
@@ -3694,6 +3751,20 @@ func (x *GetIndexedOORSessionByTxidRequest) GetPkScript() []byte {
 func (x *GetIndexedOORSessionByTxidRequest) GetSessionTxid() []byte {
 	if x != nil {
 		return x.SessionTxid
+	}
+	return nil
+}
+
+func (x *GetIndexedOORSessionByTxidRequest) GetPolicyTemplate() []byte {
+	if x != nil {
+		return x.PolicyTemplate
+	}
+	return nil
+}
+
+func (x *GetIndexedOORSessionByTxidRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
 	}
 	return nil
 }
@@ -4482,7 +4553,12 @@ type SendAssetOORRequest struct {
 	// reserving from the wallet. This enables non-standard asset spend paths
 	// such as composed vHTLC claims and timeout refunds. Outpoint-only managed
 	// selection is not supported.
-	CustomInputs  []*CustomOORInput `protobuf:"bytes,8,rep,name=custom_inputs,json=customInputs,proto3" json:"custom_inputs,omitempty"`
+	CustomInputs []*CustomOORInput `protobuf:"bytes,8,rep,name=custom_inputs,json=customInputs,proto3" json:"custom_inputs,omitempty"`
+	// existing_only replays an existing transfer identified by idempotency_key
+	// and returns NOT_FOUND when none exists, without leasing a carrier float
+	// or admitting a new transfer. Requires idempotency_key and cannot be
+	// combined with dry_run.
+	ExistingOnly  bool `protobuf:"varint,9,opt,name=existing_only,json=existingOnly,proto3" json:"existing_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4582,6 +4658,13 @@ func (x *SendAssetOORRequest) GetCustomInputs() []*CustomOORInput {
 		return x.CustomInputs
 	}
 	return nil
+}
+
+func (x *SendAssetOORRequest) GetExistingOnly() bool {
+	if x != nil {
+		return x.ExistingOnly
+	}
+	return false
 }
 
 type isSendAssetOORRequest_Destination interface {
@@ -12964,17 +13047,21 @@ const file_daemon_proto_rawDesc = "" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x16\n" +
 	"\x06pubkey\x18\x02 \x01(\fR\x06pubkey\">\n" +
 	"\x17ReceiveAuthECDHResponse\x12#\n" +
-	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xfa\x01\n" +
+	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xd4\x02\n" +
 	"\x1fGetIndexedVTXOByPkScriptRequest\x12\x1b\n" +
 	"\tpk_script\x18\x01 \x01(\fR\bpkScript\x128\n" +
 	"\rstatus_filter\x18\x02 \x03(\x0e2\x13.waverpc.VTXOStatusR\fstatusFilter\x12'\n" +
 	"\x0fpolicy_template\x18\x03 \x01(\fR\x0epolicyTemplate\x12)\n" +
 	"\x11wait_for_match_ms\x18\x04 \x01(\rR\x0ewaitForMatchMs\x12,\n" +
-	"\x12taproot_asset_root\x18\x05 \x01(\fR\x10taprootAssetRoot\"\x99\x01\n" +
+	"\x12taproot_asset_root\x18\x05 \x01(\fR\x10taprootAssetRoot\x12(\n" +
+	"\x10verify_asset_ref\x18\x06 \x01(\tR\x0everifyAssetRef\x12.\n" +
+	"\x13verify_asset_amount\x18\a \x01(\x04R\x11verifyAssetAmount\"\x90\x02\n" +
 	" GetIndexedVTXOByPkScriptResponse\x12!\n" +
 	"\x04vtxo\x18\x01 \x01(\v2\r.waverpc.VTXOR\x04vtxo\x12+\n" +
 	"\x11policy_authorized\x18\x02 \x01(\bR\x10policyAuthorized\x12%\n" +
-	"\x0ewait_supported\x18\x03 \x01(\bR\rwaitSupported\"\xeb\x01\n" +
+	"\x0ewait_supported\x18\x03 \x01(\bR\rwaitSupported\x12?\n" +
+	"\x1ctaproot_asset_sealed_package\x18\x04 \x01(\fR\x19taprootAssetSealedPackage\x124\n" +
+	"\x16asset_package_verified\x18\x05 \x01(\bR\x14assetPackageVerified\"\xeb\x01\n" +
 	"\x18GetVTXOExpiryInfoRequest\x12\x1c\n" +
 	"\boutpoint\x18\x01 \x01(\tH\x00R\boutpoint\x12\x1d\n" +
 	"\tpk_script\x18\x02 \x01(\fH\x00R\bpkScript\x128\n" +
@@ -12987,10 +13074,12 @@ const file_daemon_proto_rawDesc = "" +
 	"\vexpiry_info\x18\x02 \x01(\v2\x17.waverpc.VTXOExpiryInfoR\n" +
 	"expiryInfo\x12!\n" +
 	"\x04vtxo\x18\x03 \x01(\v2\r.waverpc.VTXOR\x04vtxo\x12+\n" +
-	"\x11policy_authorized\x18\x04 \x01(\bR\x10policyAuthorized\"c\n" +
+	"\x11policy_authorized\x18\x04 \x01(\bR\x10policyAuthorized\"\xba\x01\n" +
 	"!GetIndexedOORSessionByTxidRequest\x12\x1b\n" +
 	"\tpk_script\x18\x01 \x01(\fR\bpkScript\x12!\n" +
-	"\fsession_txid\x18\x02 \x01(\fR\vsessionTxid\"j\n" +
+	"\fsession_txid\x18\x02 \x01(\fR\vsessionTxid\x12'\n" +
+	"\x0fpolicy_template\x18\x03 \x01(\fR\x0epolicyTemplate\x12,\n" +
+	"\x12taproot_asset_root\x18\x04 \x01(\fR\x10taprootAssetRoot\"j\n" +
 	"\"GetIndexedOORSessionByTxidResponse\x12\x19\n" +
 	"\bark_psbt\x18\x01 \x01(\fR\aarkPsbt\x12)\n" +
 	"\x10checkpoint_psbts\x18\x02 \x03(\fR\x0fcheckpointPsbts\"\xc9\x01\n" +
@@ -13048,7 +13137,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12/\n" +
 	"\x13recipient_outpoints\x18\x03 \x03(\tR\x12recipientOutpoints\x12,\n" +
-	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\xe1\x02\n" +
+	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\x86\x03\n" +
 	"\x13SendAssetOORRequest\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x04R\x06amount\x12\x18\n" +
@@ -13057,7 +13146,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanos\x12<\n" +
-	"\rcustom_inputs\x18\b \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputsB\r\n" +
+	"\rcustom_inputs\x18\b \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\x12#\n" +
+	"\rexisting_only\x18\t \x01(\bR\fexistingOnlyB\r\n" +
 	"\vdestination\"\x9d\x03\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +

@@ -445,8 +445,16 @@ type RequestChannelIdRequest struct {
 	// invoice creator will require. Zero means unknown. Send only when
 	// the server advertises supports_min_final_cltv_delta.
 	MinFinalCltvDelta uint32 `protobuf:"varint,10,opt,name=min_final_cltv_delta,json=minFinalCltvDelta,proto3" json:"min_final_cltv_delta,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// asset_ref optionally identifies a canonical Taproot Asset reference for
+	// an in-Ark-only asset receive intent. Must be paired with
+	// asset_amount > 0. When set, the swap server registers an in-Ark-only
+	// intent without allocating a Lightning virtual channel route.
+	AssetRef string `protobuf:"bytes,11,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	// asset_amount is the positive number of Taproot Asset units requested
+	// when asset_ref is set.
+	AssetAmount   uint64 `protobuf:"varint,12,opt,name=asset_amount,json=assetAmount,proto3" json:"asset_amount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RequestChannelIdRequest) Reset() {
@@ -549,6 +557,20 @@ func (x *RequestChannelIdRequest) GetMinFinalCltvDelta() uint32 {
 	return 0
 }
 
+func (x *RequestChannelIdRequest) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+func (x *RequestChannelIdRequest) GetAssetAmount() uint64 {
+	if x != nil {
+		return x.AssetAmount
+	}
+	return 0
+}
+
 // RequestChannelIdResponse returns the route hint paths for one receive
 // negotiation.
 type RequestChannelIdResponse struct {
@@ -583,8 +605,13 @@ type RequestChannelIdResponse struct {
 	// invoice_routing_pubkey confirms the service registered the supplied
 	// key. The wallet must check it before exposing a probe-capable invoice.
 	InvoiceRoutingPubkey []byte `protobuf:"bytes,10,opt,name=invoice_routing_pubkey,json=invoiceRoutingPubkey,proto3" json:"invoice_routing_pubkey,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// asset_ref echoes the canonical Taproot Asset reference for an in-Ark
+	// asset receive intent.
+	AssetRef string `protobuf:"bytes,11,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	// asset_amount echoes the positive Taproot Asset units requested.
+	AssetAmount   uint64 `protobuf:"varint,12,opt,name=asset_amount,json=assetAmount,proto3" json:"asset_amount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RequestChannelIdResponse) Reset() {
@@ -678,6 +705,20 @@ func (x *RequestChannelIdResponse) GetInvoiceRoutingPubkey() []byte {
 		return x.InvoiceRoutingPubkey
 	}
 	return nil
+}
+
+func (x *RequestChannelIdResponse) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+func (x *RequestChannelIdResponse) GetAssetAmount() uint64 {
+	if x != nil {
+		return x.AssetAmount
+	}
+	return 0
 }
 
 // AcknowledgeOutSwapHtlcRequest confirms that the receiver has validated and
@@ -1089,8 +1130,19 @@ type InArkHtlcEvent struct {
 	// attached_credit_sat is the reserved credit amount added to the vHTLC
 	// on top of requested_amount_sat.
 	AttachedCreditSat uint64 `protobuf:"varint,8,opt,name=attached_credit_sat,json=attachedCreditSat,proto3" json:"attached_credit_sat,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// asset_ref is the canonical Taproot Asset reference for an in-Ark asset
+	// vHTLC payment. Empty for plain Bitcoin payments.
+	AssetRef string `protobuf:"bytes,9,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	// asset_amount is the positive number of Taproot Asset units locked in
+	// the vHTLC when asset_ref is set.
+	AssetAmount uint64 `protobuf:"varint,10,opt,name=asset_amount,json=assetAmount,proto3" json:"asset_amount,omitempty"`
+	// taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+	// composed beside the vHTLC policy tree. Required so the receiver can
+	// derive the composed P2TR script and verify the indexed asset transfer
+	// package before releasing the preimage.
+	TaprootAssetRoot []byte `protobuf:"bytes,11,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *InArkHtlcEvent) Reset() {
@@ -1179,6 +1231,160 @@ func (x *InArkHtlcEvent) GetAttachedCreditSat() uint64 {
 	return 0
 }
 
+func (x *InArkHtlcEvent) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+func (x *InArkHtlcEvent) GetAssetAmount() uint64 {
+	if x != nil {
+		return x.AssetAmount
+	}
+	return 0
+}
+
+func (x *InArkHtlcEvent) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+// PublishInArkHtlcRequest delivers post-funding composed asset vHTLC metadata
+// from the sender to the receiver's mailbox after CreateInSwap claimed the
+// receive intent and the sender funded the vHTLC via SendAssetOOR.
+type PublishInArkHtlcRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// payment_hash is the 32-byte invoice payment hash.
+	PaymentHash []byte `protobuf:"bytes,1,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
+	// client_vhtlc_pubkey is the compressed sender vHTLC public key that
+	// claimed the receive intent in CreateInSwap.
+	ClientVhtlcPubkey []byte `protobuf:"bytes,2,opt,name=client_vhtlc_pubkey,json=clientVhtlcPubkey,proto3" json:"client_vhtlc_pubkey,omitempty"`
+	// owner_proof authenticates control of client_vhtlc_pubkey and binds the
+	// published vHTLC outpoint and taproot_asset_root.
+	OwnerProof *SwapOwnerProof `protobuf:"bytes,3,opt,name=owner_proof,json=ownerProof,proto3" json:"owner_proof,omitempty"`
+	// vhtlc_outpoint is the funded vHTLC outpoint in "txid:vout" format.
+	VhtlcOutpoint string `protobuf:"bytes,4,opt,name=vhtlc_outpoint,json=vhtlcOutpoint,proto3" json:"vhtlc_outpoint,omitempty"`
+	// vhtlc_amount_sat is the carrier satoshi amount of the funded vHTLC.
+	VhtlcAmountSat uint64 `protobuf:"varint,5,opt,name=vhtlc_amount_sat,json=vhtlcAmountSat,proto3" json:"vhtlc_amount_sat,omitempty"`
+	// taproot_asset_root is the 32-byte non-zero Taproot Asset commitment
+	// sibling root composed into the funded vHTLC output.
+	TaprootAssetRoot []byte `protobuf:"bytes,6,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *PublishInArkHtlcRequest) Reset() {
+	*x = PublishInArkHtlcRequest{}
+	mi := &file_swap_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishInArkHtlcRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishInArkHtlcRequest) ProtoMessage() {}
+
+func (x *PublishInArkHtlcRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_swap_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishInArkHtlcRequest.ProtoReflect.Descriptor instead.
+func (*PublishInArkHtlcRequest) Descriptor() ([]byte, []int) {
+	return file_swap_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PublishInArkHtlcRequest) GetPaymentHash() []byte {
+	if x != nil {
+		return x.PaymentHash
+	}
+	return nil
+}
+
+func (x *PublishInArkHtlcRequest) GetClientVhtlcPubkey() []byte {
+	if x != nil {
+		return x.ClientVhtlcPubkey
+	}
+	return nil
+}
+
+func (x *PublishInArkHtlcRequest) GetOwnerProof() *SwapOwnerProof {
+	if x != nil {
+		return x.OwnerProof
+	}
+	return nil
+}
+
+func (x *PublishInArkHtlcRequest) GetVhtlcOutpoint() string {
+	if x != nil {
+		return x.VhtlcOutpoint
+	}
+	return ""
+}
+
+func (x *PublishInArkHtlcRequest) GetVhtlcAmountSat() uint64 {
+	if x != nil {
+		return x.VhtlcAmountSat
+	}
+	return 0
+}
+
+func (x *PublishInArkHtlcRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+// PublishInArkHtlcResponse is empty on success.
+type PublishInArkHtlcResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishInArkHtlcResponse) Reset() {
+	*x = PublishInArkHtlcResponse{}
+	mi := &file_swap_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishInArkHtlcResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishInArkHtlcResponse) ProtoMessage() {}
+
+func (x *PublishInArkHtlcResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_swap_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishInArkHtlcResponse.ProtoReflect.Descriptor instead.
+func (*PublishInArkHtlcResponse) Descriptor() ([]byte, []int) {
+	return file_swap_proto_rawDescGZIP(), []int{10}
+}
+
 // RouteHint describes one hop hint for a Lightning invoice route.
 type RouteHint struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1198,7 +1404,7 @@ type RouteHint struct {
 
 func (x *RouteHint) Reset() {
 	*x = RouteHint{}
-	mi := &file_swap_proto_msgTypes[9]
+	mi := &file_swap_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1210,7 +1416,7 @@ func (x *RouteHint) String() string {
 func (*RouteHint) ProtoMessage() {}
 
 func (x *RouteHint) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[9]
+	mi := &file_swap_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1223,7 +1429,7 @@ func (x *RouteHint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteHint.ProtoReflect.Descriptor instead.
 func (*RouteHint) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{9}
+	return file_swap_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RouteHint) GetNodeId() []byte {
@@ -1275,7 +1481,7 @@ type RouteHintPath struct {
 
 func (x *RouteHintPath) Reset() {
 	*x = RouteHintPath{}
-	mi := &file_swap_proto_msgTypes[10]
+	mi := &file_swap_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1287,7 +1493,7 @@ func (x *RouteHintPath) String() string {
 func (*RouteHintPath) ProtoMessage() {}
 
 func (x *RouteHintPath) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[10]
+	mi := &file_swap_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1300,7 +1506,7 @@ func (x *RouteHintPath) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteHintPath.ProtoReflect.Descriptor instead.
 func (*RouteHintPath) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{10}
+	return file_swap_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RouteHintPath) GetHops() []*RouteHint {
@@ -1334,7 +1540,7 @@ type VHTLCConfig struct {
 
 func (x *VHTLCConfig) Reset() {
 	*x = VHTLCConfig{}
-	mi := &file_swap_proto_msgTypes[11]
+	mi := &file_swap_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1346,7 +1552,7 @@ func (x *VHTLCConfig) String() string {
 func (*VHTLCConfig) ProtoMessage() {}
 
 func (x *VHTLCConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[11]
+	mi := &file_swap_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1359,7 +1565,7 @@ func (x *VHTLCConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VHTLCConfig.ProtoReflect.Descriptor instead.
 func (*VHTLCConfig) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{11}
+	return file_swap_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *VHTLCConfig) GetRefundLocktime() uint32 {
@@ -1429,7 +1635,7 @@ type CreateInSwapRequest struct {
 
 func (x *CreateInSwapRequest) Reset() {
 	*x = CreateInSwapRequest{}
-	mi := &file_swap_proto_msgTypes[12]
+	mi := &file_swap_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1441,7 +1647,7 @@ func (x *CreateInSwapRequest) String() string {
 func (*CreateInSwapRequest) ProtoMessage() {}
 
 func (x *CreateInSwapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[12]
+	mi := &file_swap_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1454,7 +1660,7 @@ func (x *CreateInSwapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInSwapRequest.ProtoReflect.Descriptor instead.
 func (*CreateInSwapRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{12}
+	return file_swap_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CreateInSwapRequest) GetInvoice() string {
@@ -1532,7 +1738,7 @@ type ListRecoverableSwapsRequest struct {
 
 func (x *ListRecoverableSwapsRequest) Reset() {
 	*x = ListRecoverableSwapsRequest{}
-	mi := &file_swap_proto_msgTypes[13]
+	mi := &file_swap_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1544,7 +1750,7 @@ func (x *ListRecoverableSwapsRequest) String() string {
 func (*ListRecoverableSwapsRequest) ProtoMessage() {}
 
 func (x *ListRecoverableSwapsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[13]
+	mi := &file_swap_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1557,7 +1763,7 @@ func (x *ListRecoverableSwapsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRecoverableSwapsRequest.ProtoReflect.Descriptor instead.
 func (*ListRecoverableSwapsRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{13}
+	return file_swap_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListRecoverableSwapsRequest) GetOwnerProof() *SwapOwnerProof {
@@ -1595,7 +1801,7 @@ type ListRecoverableSwapsResponse struct {
 
 func (x *ListRecoverableSwapsResponse) Reset() {
 	*x = ListRecoverableSwapsResponse{}
-	mi := &file_swap_proto_msgTypes[14]
+	mi := &file_swap_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1607,7 +1813,7 @@ func (x *ListRecoverableSwapsResponse) String() string {
 func (*ListRecoverableSwapsResponse) ProtoMessage() {}
 
 func (x *ListRecoverableSwapsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[14]
+	mi := &file_swap_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1620,7 +1826,7 @@ func (x *ListRecoverableSwapsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRecoverableSwapsResponse.ProtoReflect.Descriptor instead.
 func (*ListRecoverableSwapsResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{14}
+	return file_swap_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListRecoverableSwapsResponse) GetSwaps() []*RecoverableSwap {
@@ -1645,7 +1851,7 @@ type GetSwapRecoveryInfoRequest struct {
 
 func (x *GetSwapRecoveryInfoRequest) Reset() {
 	*x = GetSwapRecoveryInfoRequest{}
-	mi := &file_swap_proto_msgTypes[15]
+	mi := &file_swap_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1657,7 +1863,7 @@ func (x *GetSwapRecoveryInfoRequest) String() string {
 func (*GetSwapRecoveryInfoRequest) ProtoMessage() {}
 
 func (x *GetSwapRecoveryInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[15]
+	mi := &file_swap_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1670,7 +1876,7 @@ func (x *GetSwapRecoveryInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSwapRecoveryInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetSwapRecoveryInfoRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{15}
+	return file_swap_proto_rawDescGZIP(), []int{17}
 }
 
 type GetSwapRecoveryInfoResponse struct {
@@ -1695,7 +1901,7 @@ type GetSwapRecoveryInfoResponse struct {
 
 func (x *GetSwapRecoveryInfoResponse) Reset() {
 	*x = GetSwapRecoveryInfoResponse{}
-	mi := &file_swap_proto_msgTypes[16]
+	mi := &file_swap_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1707,7 +1913,7 @@ func (x *GetSwapRecoveryInfoResponse) String() string {
 func (*GetSwapRecoveryInfoResponse) ProtoMessage() {}
 
 func (x *GetSwapRecoveryInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[16]
+	mi := &file_swap_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1720,7 +1926,7 @@ func (x *GetSwapRecoveryInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSwapRecoveryInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetSwapRecoveryInfoResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{16}
+	return file_swap_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetSwapRecoveryInfoResponse) GetServerIdentityPubkey() []byte {
@@ -1787,7 +1993,7 @@ type RecoverableSwap struct {
 
 func (x *RecoverableSwap) Reset() {
 	*x = RecoverableSwap{}
-	mi := &file_swap_proto_msgTypes[17]
+	mi := &file_swap_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1799,7 +2005,7 @@ func (x *RecoverableSwap) String() string {
 func (*RecoverableSwap) ProtoMessage() {}
 
 func (x *RecoverableSwap) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[17]
+	mi := &file_swap_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1812,7 +2018,7 @@ func (x *RecoverableSwap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoverableSwap.ProtoReflect.Descriptor instead.
 func (*RecoverableSwap) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{17}
+	return file_swap_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RecoverableSwap) GetDirection() RecoverableSwapDirection {
@@ -1963,14 +2169,20 @@ type CreateInSwapResponse struct {
 	CreditQuote *CreditQuote `protobuf:"bytes,8,opt,name=credit_quote,json=creditQuote,proto3" json:"credit_quote,omitempty"`
 	// preimage is set for credit-only pays after the swap server has already
 	// paid the Lightning invoice from reserved credits.
-	Preimage      []byte `protobuf:"bytes,9,opt,name=preimage,proto3" json:"preimage,omitempty"`
+	Preimage []byte `protobuf:"bytes,9,opt,name=preimage,proto3" json:"preimage,omitempty"`
+	// asset_ref is the canonical Taproot Asset reference when settling an
+	// in-Ark asset receive intent. Empty for plain Bitcoin payments.
+	AssetRef string `protobuf:"bytes,10,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	// asset_amount is the positive number of Taproot Asset units to lock in
+	// the composed asset vHTLC when asset_ref is set.
+	AssetAmount   uint64 `protobuf:"varint,11,opt,name=asset_amount,json=assetAmount,proto3" json:"asset_amount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateInSwapResponse) Reset() {
 	*x = CreateInSwapResponse{}
-	mi := &file_swap_proto_msgTypes[18]
+	mi := &file_swap_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1982,7 +2194,7 @@ func (x *CreateInSwapResponse) String() string {
 func (*CreateInSwapResponse) ProtoMessage() {}
 
 func (x *CreateInSwapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[18]
+	mi := &file_swap_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1995,7 +2207,7 @@ func (x *CreateInSwapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInSwapResponse.ProtoReflect.Descriptor instead.
 func (*CreateInSwapResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{18}
+	return file_swap_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CreateInSwapResponse) GetPaymentHash() []byte {
@@ -2061,6 +2273,20 @@ func (x *CreateInSwapResponse) GetPreimage() []byte {
 	return nil
 }
 
+func (x *CreateInSwapResponse) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+func (x *CreateInSwapResponse) GetAssetAmount() uint64 {
+	if x != nil {
+		return x.AssetAmount
+	}
+	return 0
+}
+
 // QuoteInSwapRequest previews one Ark-to-Lightning invoice send.
 type QuoteInSwapRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2087,7 +2313,7 @@ type QuoteInSwapRequest struct {
 
 func (x *QuoteInSwapRequest) Reset() {
 	*x = QuoteInSwapRequest{}
-	mi := &file_swap_proto_msgTypes[19]
+	mi := &file_swap_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2099,7 +2325,7 @@ func (x *QuoteInSwapRequest) String() string {
 func (*QuoteInSwapRequest) ProtoMessage() {}
 
 func (x *QuoteInSwapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[19]
+	mi := &file_swap_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2112,7 +2338,7 @@ func (x *QuoteInSwapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuoteInSwapRequest.ProtoReflect.Descriptor instead.
 func (*QuoteInSwapRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{19}
+	return file_swap_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *QuoteInSwapRequest) GetInvoice() string {
@@ -2178,14 +2404,20 @@ type QuoteInSwapResponse struct {
 	// larger than that cap.
 	ExceedsMaxFee bool `protobuf:"varint,7,opt,name=exceeds_max_fee,json=exceedsMaxFee,proto3" json:"exceeds_max_fee,omitempty"`
 	// credit_quote describes how credits would be used for this invoice.
-	CreditQuote   *CreditQuote `protobuf:"bytes,8,opt,name=credit_quote,json=creditQuote,proto3" json:"credit_quote,omitempty"`
+	CreditQuote *CreditQuote `protobuf:"bytes,8,opt,name=credit_quote,json=creditQuote,proto3" json:"credit_quote,omitempty"`
+	// asset_ref is the canonical Taproot Asset reference when the invoice
+	// targets an in-Ark asset receive intent. Empty for plain Bitcoin.
+	AssetRef string `protobuf:"bytes,9,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	// asset_amount is the positive number of Taproot Asset units requested by
+	// the invoice's receive intent when asset_ref is set.
+	AssetAmount   uint64 `protobuf:"varint,10,opt,name=asset_amount,json=assetAmount,proto3" json:"asset_amount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QuoteInSwapResponse) Reset() {
 	*x = QuoteInSwapResponse{}
-	mi := &file_swap_proto_msgTypes[20]
+	mi := &file_swap_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2197,7 +2429,7 @@ func (x *QuoteInSwapResponse) String() string {
 func (*QuoteInSwapResponse) ProtoMessage() {}
 
 func (x *QuoteInSwapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[20]
+	mi := &file_swap_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2210,7 +2442,7 @@ func (x *QuoteInSwapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuoteInSwapResponse.ProtoReflect.Descriptor instead.
 func (*QuoteInSwapResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{20}
+	return file_swap_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *QuoteInSwapResponse) GetPaymentHash() []byte {
@@ -2269,6 +2501,20 @@ func (x *QuoteInSwapResponse) GetCreditQuote() *CreditQuote {
 	return nil
 }
 
+func (x *QuoteInSwapResponse) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+func (x *QuoteInSwapResponse) GetAssetAmount() uint64 {
+	if x != nil {
+		return x.AssetAmount
+	}
+	return 0
+}
+
 // CreditQuote describes the credit component of a pay quote.
 type CreditQuote struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2292,7 +2538,7 @@ type CreditQuote struct {
 
 func (x *CreditQuote) Reset() {
 	*x = CreditQuote{}
-	mi := &file_swap_proto_msgTypes[21]
+	mi := &file_swap_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2304,7 +2550,7 @@ func (x *CreditQuote) String() string {
 func (*CreditQuote) ProtoMessage() {}
 
 func (x *CreditQuote) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[21]
+	mi := &file_swap_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2317,7 +2563,7 @@ func (x *CreditQuote) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreditQuote.ProtoReflect.Descriptor instead.
 func (*CreditQuote) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{21}
+	return file_swap_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CreditQuote) GetMustUseCredit() bool {
@@ -2371,7 +2617,7 @@ type CreditAccountAuthorization struct {
 
 func (x *CreditAccountAuthorization) Reset() {
 	*x = CreditAccountAuthorization{}
-	mi := &file_swap_proto_msgTypes[22]
+	mi := &file_swap_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2383,7 +2629,7 @@ func (x *CreditAccountAuthorization) String() string {
 func (*CreditAccountAuthorization) ProtoMessage() {}
 
 func (x *CreditAccountAuthorization) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[22]
+	mi := &file_swap_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2396,7 +2642,7 @@ func (x *CreditAccountAuthorization) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreditAccountAuthorization.ProtoReflect.Descriptor instead.
 func (*CreditAccountAuthorization) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{22}
+	return file_swap_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CreditAccountAuthorization) GetExpiresAtUnix() int64 {
@@ -2441,7 +2687,7 @@ type CreateCreditRequest struct {
 
 func (x *CreateCreditRequest) Reset() {
 	*x = CreateCreditRequest{}
-	mi := &file_swap_proto_msgTypes[23]
+	mi := &file_swap_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2453,7 +2699,7 @@ func (x *CreateCreditRequest) String() string {
 func (*CreateCreditRequest) ProtoMessage() {}
 
 func (x *CreateCreditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[23]
+	mi := &file_swap_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2466,7 +2712,7 @@ func (x *CreateCreditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCreditRequest.ProtoReflect.Descriptor instead.
 func (*CreateCreditRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{23}
+	return file_swap_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CreateCreditRequest) GetAccountPubkey() []byte {
@@ -2531,7 +2777,7 @@ type CreateCreditResponse struct {
 
 func (x *CreateCreditResponse) Reset() {
 	*x = CreateCreditResponse{}
-	mi := &file_swap_proto_msgTypes[24]
+	mi := &file_swap_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2543,7 +2789,7 @@ func (x *CreateCreditResponse) String() string {
 func (*CreateCreditResponse) ProtoMessage() {}
 
 func (x *CreateCreditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[24]
+	mi := &file_swap_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2556,7 +2802,7 @@ func (x *CreateCreditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCreditResponse.ProtoReflect.Descriptor instead.
 func (*CreateCreditResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{24}
+	return file_swap_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CreateCreditResponse) GetOperationId() string {
@@ -2623,7 +2869,7 @@ type RedeemCreditRequest struct {
 
 func (x *RedeemCreditRequest) Reset() {
 	*x = RedeemCreditRequest{}
-	mi := &file_swap_proto_msgTypes[25]
+	mi := &file_swap_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2635,7 +2881,7 @@ func (x *RedeemCreditRequest) String() string {
 func (*RedeemCreditRequest) ProtoMessage() {}
 
 func (x *RedeemCreditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[25]
+	mi := &file_swap_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2648,7 +2894,7 @@ func (x *RedeemCreditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedeemCreditRequest.ProtoReflect.Descriptor instead.
 func (*RedeemCreditRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{25}
+	return file_swap_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RedeemCreditRequest) GetAccountPubkey() []byte {
@@ -2699,7 +2945,7 @@ type RedeemCreditResponse struct {
 
 func (x *RedeemCreditResponse) Reset() {
 	*x = RedeemCreditResponse{}
-	mi := &file_swap_proto_msgTypes[26]
+	mi := &file_swap_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2711,7 +2957,7 @@ func (x *RedeemCreditResponse) String() string {
 func (*RedeemCreditResponse) ProtoMessage() {}
 
 func (x *RedeemCreditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[26]
+	mi := &file_swap_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2724,7 +2970,7 @@ func (x *RedeemCreditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedeemCreditResponse.ProtoReflect.Descriptor instead.
 func (*RedeemCreditResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{26}
+	return file_swap_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RedeemCreditResponse) GetOperationId() string {
@@ -2775,7 +3021,7 @@ type ListCreditsRequest struct {
 
 func (x *ListCreditsRequest) Reset() {
 	*x = ListCreditsRequest{}
-	mi := &file_swap_proto_msgTypes[27]
+	mi := &file_swap_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2787,7 +3033,7 @@ func (x *ListCreditsRequest) String() string {
 func (*ListCreditsRequest) ProtoMessage() {}
 
 func (x *ListCreditsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[27]
+	mi := &file_swap_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2800,7 +3046,7 @@ func (x *ListCreditsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCreditsRequest.ProtoReflect.Descriptor instead.
 func (*ListCreditsRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{27}
+	return file_swap_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ListCreditsRequest) GetAccountPubkey() []byte {
@@ -2837,7 +3083,7 @@ type ListCreditsResponse struct {
 
 func (x *ListCreditsResponse) Reset() {
 	*x = ListCreditsResponse{}
-	mi := &file_swap_proto_msgTypes[28]
+	mi := &file_swap_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2849,7 +3095,7 @@ func (x *ListCreditsResponse) String() string {
 func (*ListCreditsResponse) ProtoMessage() {}
 
 func (x *ListCreditsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[28]
+	mi := &file_swap_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2862,7 +3108,7 @@ func (x *ListCreditsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCreditsResponse.ProtoReflect.Descriptor instead.
 func (*ListCreditsResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{28}
+	return file_swap_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ListCreditsResponse) GetFinalizedSat() uint64 {
@@ -2920,7 +3166,7 @@ type CreditOperation struct {
 
 func (x *CreditOperation) Reset() {
 	*x = CreditOperation{}
-	mi := &file_swap_proto_msgTypes[29]
+	mi := &file_swap_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2932,7 +3178,7 @@ func (x *CreditOperation) String() string {
 func (*CreditOperation) ProtoMessage() {}
 
 func (x *CreditOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[29]
+	mi := &file_swap_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2945,7 +3191,7 @@ func (x *CreditOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreditOperation.ProtoReflect.Descriptor instead.
 func (*CreditOperation) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{29}
+	return file_swap_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *CreditOperation) GetOperationId() string {
@@ -3045,7 +3291,7 @@ type CreditLedgerEntry struct {
 
 func (x *CreditLedgerEntry) Reset() {
 	*x = CreditLedgerEntry{}
-	mi := &file_swap_proto_msgTypes[30]
+	mi := &file_swap_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3057,7 +3303,7 @@ func (x *CreditLedgerEntry) String() string {
 func (*CreditLedgerEntry) ProtoMessage() {}
 
 func (x *CreditLedgerEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[30]
+	mi := &file_swap_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3070,7 +3316,7 @@ func (x *CreditLedgerEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreditLedgerEntry.ProtoReflect.Descriptor instead.
 func (*CreditLedgerEntry) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{30}
+	return file_swap_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *CreditLedgerEntry) GetEntryId() string {
@@ -3137,7 +3383,7 @@ type AuthorizeInSwapRefundRequest struct {
 
 func (x *AuthorizeInSwapRefundRequest) Reset() {
 	*x = AuthorizeInSwapRefundRequest{}
-	mi := &file_swap_proto_msgTypes[31]
+	mi := &file_swap_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3149,7 +3395,7 @@ func (x *AuthorizeInSwapRefundRequest) String() string {
 func (*AuthorizeInSwapRefundRequest) ProtoMessage() {}
 
 func (x *AuthorizeInSwapRefundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[31]
+	mi := &file_swap_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3162,7 +3408,7 @@ func (x *AuthorizeInSwapRefundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizeInSwapRefundRequest.ProtoReflect.Descriptor instead.
 func (*AuthorizeInSwapRefundRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{31}
+	return file_swap_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *AuthorizeInSwapRefundRequest) GetPaymentHash() []byte {
@@ -3244,7 +3490,7 @@ type AuthorizeInSwapRefundResponse struct {
 
 func (x *AuthorizeInSwapRefundResponse) Reset() {
 	*x = AuthorizeInSwapRefundResponse{}
-	mi := &file_swap_proto_msgTypes[32]
+	mi := &file_swap_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3256,7 +3502,7 @@ func (x *AuthorizeInSwapRefundResponse) String() string {
 func (*AuthorizeInSwapRefundResponse) ProtoMessage() {}
 
 func (x *AuthorizeInSwapRefundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[32]
+	mi := &file_swap_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3269,7 +3515,7 @@ func (x *AuthorizeInSwapRefundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizeInSwapRefundResponse.ProtoReflect.Descriptor instead.
 func (*AuthorizeInSwapRefundResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{32}
+	return file_swap_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *AuthorizeInSwapRefundResponse) GetSignature() *TaprootScriptSignature {
@@ -3327,7 +3573,7 @@ type ForfeitSignaturePayload struct {
 
 func (x *ForfeitSignaturePayload) Reset() {
 	*x = ForfeitSignaturePayload{}
-	mi := &file_swap_proto_msgTypes[33]
+	mi := &file_swap_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3339,7 +3585,7 @@ func (x *ForfeitSignaturePayload) String() string {
 func (*ForfeitSignaturePayload) ProtoMessage() {}
 
 func (x *ForfeitSignaturePayload) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[33]
+	mi := &file_swap_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3352,7 +3598,7 @@ func (x *ForfeitSignaturePayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForfeitSignaturePayload.ProtoReflect.Descriptor instead.
 func (*ForfeitSignaturePayload) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{33}
+	return file_swap_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ForfeitSignaturePayload) GetRequestId() []byte {
@@ -3453,7 +3699,7 @@ type ForfeitParticipantSignature struct {
 
 func (x *ForfeitParticipantSignature) Reset() {
 	*x = ForfeitParticipantSignature{}
-	mi := &file_swap_proto_msgTypes[34]
+	mi := &file_swap_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3465,7 +3711,7 @@ func (x *ForfeitParticipantSignature) String() string {
 func (*ForfeitParticipantSignature) ProtoMessage() {}
 
 func (x *ForfeitParticipantSignature) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[34]
+	mi := &file_swap_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3478,7 +3724,7 @@ func (x *ForfeitParticipantSignature) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForfeitParticipantSignature.ProtoReflect.Descriptor instead.
 func (*ForfeitParticipantSignature) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{34}
+	return file_swap_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ForfeitParticipantSignature) GetPubkey() []byte {
@@ -3505,7 +3751,7 @@ type SignInSwapForfeitRequest struct {
 
 func (x *SignInSwapForfeitRequest) Reset() {
 	*x = SignInSwapForfeitRequest{}
-	mi := &file_swap_proto_msgTypes[35]
+	mi := &file_swap_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3517,7 +3763,7 @@ func (x *SignInSwapForfeitRequest) String() string {
 func (*SignInSwapForfeitRequest) ProtoMessage() {}
 
 func (x *SignInSwapForfeitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[35]
+	mi := &file_swap_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3530,7 +3776,7 @@ func (x *SignInSwapForfeitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignInSwapForfeitRequest.ProtoReflect.Descriptor instead.
 func (*SignInSwapForfeitRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{35}
+	return file_swap_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SignInSwapForfeitRequest) GetPayload() *ForfeitSignaturePayload {
@@ -3550,7 +3796,7 @@ type SignInSwapForfeitResponse struct {
 
 func (x *SignInSwapForfeitResponse) Reset() {
 	*x = SignInSwapForfeitResponse{}
-	mi := &file_swap_proto_msgTypes[36]
+	mi := &file_swap_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3562,7 +3808,7 @@ func (x *SignInSwapForfeitResponse) String() string {
 func (*SignInSwapForfeitResponse) ProtoMessage() {}
 
 func (x *SignInSwapForfeitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[36]
+	mi := &file_swap_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3575,7 +3821,7 @@ func (x *SignInSwapForfeitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignInSwapForfeitResponse.ProtoReflect.Descriptor instead.
 func (*SignInSwapForfeitResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{36}
+	return file_swap_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SignInSwapForfeitResponse) GetSignature() *ForfeitParticipantSignature {
@@ -3595,7 +3841,7 @@ type OutSwapForfeitSignatureRequest struct {
 
 func (x *OutSwapForfeitSignatureRequest) Reset() {
 	*x = OutSwapForfeitSignatureRequest{}
-	mi := &file_swap_proto_msgTypes[37]
+	mi := &file_swap_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3607,7 +3853,7 @@ func (x *OutSwapForfeitSignatureRequest) String() string {
 func (*OutSwapForfeitSignatureRequest) ProtoMessage() {}
 
 func (x *OutSwapForfeitSignatureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[37]
+	mi := &file_swap_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3620,7 +3866,7 @@ func (x *OutSwapForfeitSignatureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutSwapForfeitSignatureRequest.ProtoReflect.Descriptor instead.
 func (*OutSwapForfeitSignatureRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{37}
+	return file_swap_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *OutSwapForfeitSignatureRequest) GetPayload() *ForfeitSignaturePayload {
@@ -3643,7 +3889,7 @@ type SubmitOutSwapForfeitSignatureRequest struct {
 
 func (x *SubmitOutSwapForfeitSignatureRequest) Reset() {
 	*x = SubmitOutSwapForfeitSignatureRequest{}
-	mi := &file_swap_proto_msgTypes[38]
+	mi := &file_swap_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3655,7 +3901,7 @@ func (x *SubmitOutSwapForfeitSignatureRequest) String() string {
 func (*SubmitOutSwapForfeitSignatureRequest) ProtoMessage() {}
 
 func (x *SubmitOutSwapForfeitSignatureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[38]
+	mi := &file_swap_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3668,7 +3914,7 @@ func (x *SubmitOutSwapForfeitSignatureRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use SubmitOutSwapForfeitSignatureRequest.ProtoReflect.Descriptor instead.
 func (*SubmitOutSwapForfeitSignatureRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{38}
+	return file_swap_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *SubmitOutSwapForfeitSignatureRequest) GetPayload() *ForfeitSignaturePayload {
@@ -3693,7 +3939,7 @@ type SubmitOutSwapForfeitSignatureResponse struct {
 
 func (x *SubmitOutSwapForfeitSignatureResponse) Reset() {
 	*x = SubmitOutSwapForfeitSignatureResponse{}
-	mi := &file_swap_proto_msgTypes[39]
+	mi := &file_swap_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3705,7 +3951,7 @@ func (x *SubmitOutSwapForfeitSignatureResponse) String() string {
 func (*SubmitOutSwapForfeitSignatureResponse) ProtoMessage() {}
 
 func (x *SubmitOutSwapForfeitSignatureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[39]
+	mi := &file_swap_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3718,7 +3964,7 @@ func (x *SubmitOutSwapForfeitSignatureResponse) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use SubmitOutSwapForfeitSignatureResponse.ProtoReflect.Descriptor instead.
 func (*SubmitOutSwapForfeitSignatureResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{39}
+	return file_swap_proto_rawDescGZIP(), []int{41}
 }
 
 // TaprootScriptSignature carries one externally produced tapscript signature.
@@ -3740,7 +3986,7 @@ type TaprootScriptSignature struct {
 
 func (x *TaprootScriptSignature) Reset() {
 	*x = TaprootScriptSignature{}
-	mi := &file_swap_proto_msgTypes[40]
+	mi := &file_swap_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3752,7 +3998,7 @@ func (x *TaprootScriptSignature) String() string {
 func (*TaprootScriptSignature) ProtoMessage() {}
 
 func (x *TaprootScriptSignature) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[40]
+	mi := &file_swap_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3765,7 +4011,7 @@ func (x *TaprootScriptSignature) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaprootScriptSignature.ProtoReflect.Descriptor instead.
 func (*TaprootScriptSignature) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{40}
+	return file_swap_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *TaprootScriptSignature) GetPubkey() []byte {
@@ -3804,7 +4050,7 @@ type GetInfoRequest struct {
 
 func (x *GetInfoRequest) Reset() {
 	*x = GetInfoRequest{}
-	mi := &file_swap_proto_msgTypes[41]
+	mi := &file_swap_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3816,7 +4062,7 @@ func (x *GetInfoRequest) String() string {
 func (*GetInfoRequest) ProtoMessage() {}
 
 func (x *GetInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[41]
+	mi := &file_swap_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3829,7 +4075,7 @@ func (x *GetInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetInfoRequest) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{41}
+	return file_swap_proto_rawDescGZIP(), []int{43}
 }
 
 type GetInfoResponse struct {
@@ -3845,7 +4091,7 @@ type GetInfoResponse struct {
 
 func (x *GetInfoResponse) Reset() {
 	*x = GetInfoResponse{}
-	mi := &file_swap_proto_msgTypes[42]
+	mi := &file_swap_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3857,7 +4103,7 @@ func (x *GetInfoResponse) String() string {
 func (*GetInfoResponse) ProtoMessage() {}
 
 func (x *GetInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_swap_proto_msgTypes[42]
+	mi := &file_swap_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3870,7 +4116,7 @@ func (x *GetInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetInfoResponse) Descriptor() ([]byte, []int) {
-	return file_swap_proto_rawDescGZIP(), []int{42}
+	return file_swap_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetInfoResponse) GetArkChannelsEnabled() bool {
@@ -3897,7 +4143,7 @@ const file_swap_proto_rawDesc = "" +
 	"\x16client_identity_pubkey\x18\x01 \x01(\fR\x14clientIdentityPubkey\x12%\n" +
 	"\x0etimestamp_unix\x18\x02 \x01(\x03R\rtimestampUnix\x12\x14\n" +
 	"\x05nonce\x18\x03 \x01(\fR\x05nonce\x12\x1c\n" +
-	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xaf\x04\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xef\x04\n" +
 	"\x17RequestChannelIdRequest\x12%\n" +
 	"\x0eexpiry_seconds\x18\x01 \x01(\rR\rexpirySeconds\x12.\n" +
 	"\x13client_vhtlc_pubkey\x18\x02 \x01(\fR\x11clientVhtlcPubkey\x12!\n" +
@@ -3911,7 +4157,9 @@ const file_swap_proto_rawDesc = "" +
 	"\x18preimage_recovery_params\x18\b \x01(\fR\x16preimageRecoveryParams\x12.\n" +
 	"\x13invoice_routing_key\x18\t \x01(\fR\x11invoiceRoutingKey\x12/\n" +
 	"\x14min_final_cltv_delta\x18\n" +
-	" \x01(\rR\x11minFinalCltvDeltaR\x17channel_backing_fee_sat\"\x8e\x04\n" +
+	" \x01(\rR\x11minFinalCltvDelta\x12\x1b\n" +
+	"\tasset_ref\x18\v \x01(\tR\bassetRef\x12!\n" +
+	"\fasset_amount\x18\f \x01(\x04R\vassetAmountR\x17channel_backing_fee_sat\"\xce\x04\n" +
 	"\x18RequestChannelIdResponse\x12$\n" +
 	"\x0epayer_fee_msat\x18\x02 \x01(\x04R\fpayerFeeMsat\x120\n" +
 	"\x14requested_amount_sat\x18\x03 \x01(\x04R\x12requestedAmountSat\x120\n" +
@@ -3922,7 +4170,9 @@ const file_swap_proto_rawDesc = "" +
 	"\x0fsettlement_type\x18\b \x01(\x0e2\x17.swaprpc.SettlementTypeR\x0esettlementType\x12@\n" +
 	"\x10route_hint_paths\x18\t \x03(\v2\x16.swaprpc.RouteHintPathR\x0erouteHintPaths\x124\n" +
 	"\x16invoice_routing_pubkey\x18\n" +
-	" \x01(\fR\x14invoiceRoutingPubkeyJ\x04\b\x01\x10\x02R\x0froute_hint_pathR\x17channel_backing_fee_sat\"\xaf\x01\n" +
+	" \x01(\fR\x14invoiceRoutingPubkey\x12\x1b\n" +
+	"\tasset_ref\x18\v \x01(\tR\bassetRef\x12!\n" +
+	"\fasset_amount\x18\f \x01(\x04R\vassetAmountJ\x04\b\x01\x10\x02R\x0froute_hint_pathR\x17channel_backing_fee_sat\"\xaf\x01\n" +
 	"\x1dAcknowledgeOutSwapHtlcRequest\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12.\n" +
 	"\x13client_vhtlc_pubkey\x18\x02 \x01(\fR\x11clientVhtlcPubkey\x12;\n" +
@@ -3947,7 +4197,7 @@ const file_swap_proto_rawDesc = "" +
 	"\rout_swap_htlc\x18\x01 \x01(\v2\x19.swaprpc.OutSwapHtlcEventH\x00R\voutSwapHtlc\x129\n" +
 	"\vin_ark_htlc\x18\x02 \x01(\v2\x17.swaprpc.InArkHtlcEventH\x00R\tinArkHtlc\x12u\n" +
 	"\"out_swap_forfeit_signature_request\x18\x03 \x01(\v2'.swaprpc.OutSwapForfeitSignatureRequestH\x00R\x1eoutSwapForfeitSignatureRequestB\a\n" +
-	"\x05event\"\xe3\x02\n" +
+	"\x05event\"\xd1\x03\n" +
 	"\x0eInArkHtlcEvent\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1d\n" +
 	"\n" +
@@ -3957,7 +4207,20 @@ const file_swap_proto_rawDesc = "" +
 	"\x0evhtlc_outpoint\x18\x05 \x01(\tR\rvhtlcOutpoint\x12(\n" +
 	"\x10vhtlc_amount_sat\x18\x06 \x01(\x04R\x0evhtlcAmountSat\x120\n" +
 	"\x14requested_amount_sat\x18\a \x01(\x04R\x12requestedAmountSat\x12.\n" +
-	"\x13attached_credit_sat\x18\b \x01(\x04R\x11attachedCreditSat\"\xc5\x01\n" +
+	"\x13attached_credit_sat\x18\b \x01(\x04R\x11attachedCreditSat\x12\x1b\n" +
+	"\tasset_ref\x18\t \x01(\tR\bassetRef\x12!\n" +
+	"\fasset_amount\x18\n" +
+	" \x01(\x04R\vassetAmount\x12,\n" +
+	"\x12taproot_asset_root\x18\v \x01(\fR\x10taprootAssetRoot\"\xa5\x02\n" +
+	"\x17PublishInArkHtlcRequest\x12!\n" +
+	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12.\n" +
+	"\x13client_vhtlc_pubkey\x18\x02 \x01(\fR\x11clientVhtlcPubkey\x128\n" +
+	"\vowner_proof\x18\x03 \x01(\v2\x17.swaprpc.SwapOwnerProofR\n" +
+	"ownerProof\x12%\n" +
+	"\x0evhtlc_outpoint\x18\x04 \x01(\tR\rvhtlcOutpoint\x12(\n" +
+	"\x10vhtlc_amount_sat\x18\x05 \x01(\x04R\x0evhtlcAmountSat\x12,\n" +
+	"\x12taproot_asset_root\x18\x06 \x01(\fR\x10taprootAssetRoot\"\x1a\n" +
+	"\x18PublishInArkHtlcResponse\"\xc5\x01\n" +
 	"\tRouteHint\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\fR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -4022,7 +4285,7 @@ const file_swap_proto_rawDesc = "" +
 	"\x1erefund_authorization_available\x18\x10 \x01(\bR\x1crefundAuthorizationAvailable\x129\n" +
 	"\n" +
 	"expires_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x128\n" +
-	"\x18preimage_recovery_params\x18\x13 \x01(\fR\x16preimageRecoveryParamsJ\x04\b\x11\x10\x12R\x17encrypted_recovery_blob\"\x9a\x03\n" +
+	"\x18preimage_recovery_params\x18\x13 \x01(\fR\x16preimageRecoveryParamsJ\x04\b\x11\x10\x12R\x17encrypted_recovery_blob\"\xda\x03\n" +
 	"\x14CreateInSwapResponse\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1d\n" +
 	"\n" +
@@ -4033,7 +4296,10 @@ const file_swap_proto_rawDesc = "" +
 	"\x06expiry\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x06expiry\x12@\n" +
 	"\x0fsettlement_type\x18\a \x01(\x0e2\x17.swaprpc.SettlementTypeR\x0esettlementType\x127\n" +
 	"\fcredit_quote\x18\b \x01(\v2\x14.swaprpc.CreditQuoteR\vcreditQuote\x12\x1a\n" +
-	"\bpreimage\x18\t \x01(\fR\bpreimage\"\x94\x02\n" +
+	"\bpreimage\x18\t \x01(\fR\bpreimage\x12\x1b\n" +
+	"\tasset_ref\x18\n" +
+	" \x01(\tR\bassetRef\x12!\n" +
+	"\fasset_amount\x18\v \x01(\x04R\vassetAmount\"\x94\x02\n" +
 	"\x12QuoteInSwapRequest\x12\x18\n" +
 	"\ainvoice\x18\x01 \x01(\tR\ainvoice\x12\x1e\n" +
 	"\vmax_fee_sat\x18\x02 \x01(\x04R\tmaxFeeSat\x12%\n" +
@@ -4041,7 +4307,7 @@ const file_swap_proto_rawDesc = "" +
 	"\x0emax_credit_sat\x18\x04 \x01(\x04R\fmaxCreditSat\x12X\n" +
 	"\x15account_authorization\x18\x05 \x01(\v2#.swaprpc.CreditAccountAuthorizationR\x14accountAuthorization\x12\x1d\n" +
 	"\n" +
-	"amount_sat\x18\x06 \x01(\x04R\tamountSat\"\xf5\x02\n" +
+	"amount_sat\x18\x06 \x01(\x04R\tamountSat\"\xb5\x03\n" +
 	"\x13QuoteInSwapResponse\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12,\n" +
 	"\x12invoice_amount_sat\x18\x02 \x01(\x04R\x10invoiceAmountSat\x12\x1d\n" +
@@ -4051,7 +4317,10 @@ const file_swap_proto_rawDesc = "" +
 	"\x0fsettlement_type\x18\x05 \x01(\x0e2\x17.swaprpc.SettlementTypeR\x0esettlementType\x122\n" +
 	"\x06expiry\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x06expiry\x12&\n" +
 	"\x0fexceeds_max_fee\x18\a \x01(\bR\rexceedsMaxFee\x127\n" +
-	"\fcredit_quote\x18\b \x01(\v2\x14.swaprpc.CreditQuoteR\vcreditQuote\"\xe7\x01\n" +
+	"\fcredit_quote\x18\b \x01(\v2\x14.swaprpc.CreditQuoteR\vcreditQuote\x12\x1b\n" +
+	"\tasset_ref\x18\t \x01(\tR\bassetRef\x12!\n" +
+	"\fasset_amount\x18\n" +
+	" \x01(\x04R\vassetAmount\"\xe7\x01\n" +
 	"\vCreditQuote\x12&\n" +
 	"\x0fmust_use_credit\x18\x01 \x01(\bR\rmustUseCredit\x12,\n" +
 	"\x12credit_applied_sat\x18\x02 \x01(\x04R\x10creditAppliedSat\x120\n" +
@@ -4219,11 +4488,12 @@ const file_swap_proto_rawDesc = "" +
 	"\x18RecoverableSwapDirection\x12*\n" +
 	"&RECOVERABLE_SWAP_DIRECTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dRECOVERABLE_SWAP_DIRECTION_IN\x10\x01\x12\"\n" +
-	"\x1eRECOVERABLE_SWAP_DIRECTION_OUT\x10\x022\x95\t\n" +
+	"\x1eRECOVERABLE_SWAP_DIRECTION_OUT\x10\x022\xee\t\n" +
 	"\vSwapService\x12W\n" +
 	"\x10RequestChannelId\x12 .swaprpc.RequestChannelIdRequest\x1a!.swaprpc.RequestChannelIdResponse\x12K\n" +
 	"\fCreateInSwap\x12\x1c.swaprpc.CreateInSwapRequest\x1a\x1d.swaprpc.CreateInSwapResponse\x12H\n" +
-	"\vQuoteInSwap\x12\x1b.swaprpc.QuoteInSwapRequest\x1a\x1c.swaprpc.QuoteInSwapResponse\x12K\n" +
+	"\vQuoteInSwap\x12\x1b.swaprpc.QuoteInSwapRequest\x1a\x1c.swaprpc.QuoteInSwapResponse\x12W\n" +
+	"\x10PublishInArkHtlc\x12 .swaprpc.PublishInArkHtlcRequest\x1a!.swaprpc.PublishInArkHtlcResponse\x12K\n" +
 	"\fCreateCredit\x12\x1c.swaprpc.CreateCreditRequest\x1a\x1d.swaprpc.CreateCreditResponse\x12K\n" +
 	"\fRedeemCredit\x12\x1c.swaprpc.RedeemCreditRequest\x1a\x1d.swaprpc.RedeemCreditResponse\x12H\n" +
 	"\vListCredits\x12\x1b.swaprpc.ListCreditsRequest\x1a\x1c.swaprpc.ListCreditsResponse\x12f\n" +
@@ -4248,7 +4518,7 @@ func file_swap_proto_rawDescGZIP() []byte {
 }
 
 var file_swap_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_swap_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
+var file_swap_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_swap_proto_goTypes = []any{
 	(SettlementType)(0),                           // 0: swaprpc.SettlementType
 	(CreditFundingSource)(0),                      // 1: swaprpc.CreditFundingSource
@@ -4264,122 +4534,127 @@ var file_swap_proto_goTypes = []any{
 	(*OutSwapHtlcPart)(nil),                       // 11: swaprpc.OutSwapHtlcPart
 	(*SwapMailboxEvent)(nil),                      // 12: swaprpc.SwapMailboxEvent
 	(*InArkHtlcEvent)(nil),                        // 13: swaprpc.InArkHtlcEvent
-	(*RouteHint)(nil),                             // 14: swaprpc.RouteHint
-	(*RouteHintPath)(nil),                         // 15: swaprpc.RouteHintPath
-	(*VHTLCConfig)(nil),                           // 16: swaprpc.VHTLCConfig
-	(*CreateInSwapRequest)(nil),                   // 17: swaprpc.CreateInSwapRequest
-	(*ListRecoverableSwapsRequest)(nil),           // 18: swaprpc.ListRecoverableSwapsRequest
-	(*ListRecoverableSwapsResponse)(nil),          // 19: swaprpc.ListRecoverableSwapsResponse
-	(*GetSwapRecoveryInfoRequest)(nil),            // 20: swaprpc.GetSwapRecoveryInfoRequest
-	(*GetSwapRecoveryInfoResponse)(nil),           // 21: swaprpc.GetSwapRecoveryInfoResponse
-	(*RecoverableSwap)(nil),                       // 22: swaprpc.RecoverableSwap
-	(*CreateInSwapResponse)(nil),                  // 23: swaprpc.CreateInSwapResponse
-	(*QuoteInSwapRequest)(nil),                    // 24: swaprpc.QuoteInSwapRequest
-	(*QuoteInSwapResponse)(nil),                   // 25: swaprpc.QuoteInSwapResponse
-	(*CreditQuote)(nil),                           // 26: swaprpc.CreditQuote
-	(*CreditAccountAuthorization)(nil),            // 27: swaprpc.CreditAccountAuthorization
-	(*CreateCreditRequest)(nil),                   // 28: swaprpc.CreateCreditRequest
-	(*CreateCreditResponse)(nil),                  // 29: swaprpc.CreateCreditResponse
-	(*RedeemCreditRequest)(nil),                   // 30: swaprpc.RedeemCreditRequest
-	(*RedeemCreditResponse)(nil),                  // 31: swaprpc.RedeemCreditResponse
-	(*ListCreditsRequest)(nil),                    // 32: swaprpc.ListCreditsRequest
-	(*ListCreditsResponse)(nil),                   // 33: swaprpc.ListCreditsResponse
-	(*CreditOperation)(nil),                       // 34: swaprpc.CreditOperation
-	(*CreditLedgerEntry)(nil),                     // 35: swaprpc.CreditLedgerEntry
-	(*AuthorizeInSwapRefundRequest)(nil),          // 36: swaprpc.AuthorizeInSwapRefundRequest
-	(*AuthorizeInSwapRefundResponse)(nil),         // 37: swaprpc.AuthorizeInSwapRefundResponse
-	(*ForfeitSignaturePayload)(nil),               // 38: swaprpc.ForfeitSignaturePayload
-	(*ForfeitParticipantSignature)(nil),           // 39: swaprpc.ForfeitParticipantSignature
-	(*SignInSwapForfeitRequest)(nil),              // 40: swaprpc.SignInSwapForfeitRequest
-	(*SignInSwapForfeitResponse)(nil),             // 41: swaprpc.SignInSwapForfeitResponse
-	(*OutSwapForfeitSignatureRequest)(nil),        // 42: swaprpc.OutSwapForfeitSignatureRequest
-	(*SubmitOutSwapForfeitSignatureRequest)(nil),  // 43: swaprpc.SubmitOutSwapForfeitSignatureRequest
-	(*SubmitOutSwapForfeitSignatureResponse)(nil), // 44: swaprpc.SubmitOutSwapForfeitSignatureResponse
-	(*TaprootScriptSignature)(nil),                // 45: swaprpc.TaprootScriptSignature
-	(*GetInfoRequest)(nil),                        // 46: swaprpc.GetInfoRequest
-	(*GetInfoResponse)(nil),                       // 47: swaprpc.GetInfoResponse
-	(*timestamppb.Timestamp)(nil),                 // 48: google.protobuf.Timestamp
+	(*PublishInArkHtlcRequest)(nil),               // 14: swaprpc.PublishInArkHtlcRequest
+	(*PublishInArkHtlcResponse)(nil),              // 15: swaprpc.PublishInArkHtlcResponse
+	(*RouteHint)(nil),                             // 16: swaprpc.RouteHint
+	(*RouteHintPath)(nil),                         // 17: swaprpc.RouteHintPath
+	(*VHTLCConfig)(nil),                           // 18: swaprpc.VHTLCConfig
+	(*CreateInSwapRequest)(nil),                   // 19: swaprpc.CreateInSwapRequest
+	(*ListRecoverableSwapsRequest)(nil),           // 20: swaprpc.ListRecoverableSwapsRequest
+	(*ListRecoverableSwapsResponse)(nil),          // 21: swaprpc.ListRecoverableSwapsResponse
+	(*GetSwapRecoveryInfoRequest)(nil),            // 22: swaprpc.GetSwapRecoveryInfoRequest
+	(*GetSwapRecoveryInfoResponse)(nil),           // 23: swaprpc.GetSwapRecoveryInfoResponse
+	(*RecoverableSwap)(nil),                       // 24: swaprpc.RecoverableSwap
+	(*CreateInSwapResponse)(nil),                  // 25: swaprpc.CreateInSwapResponse
+	(*QuoteInSwapRequest)(nil),                    // 26: swaprpc.QuoteInSwapRequest
+	(*QuoteInSwapResponse)(nil),                   // 27: swaprpc.QuoteInSwapResponse
+	(*CreditQuote)(nil),                           // 28: swaprpc.CreditQuote
+	(*CreditAccountAuthorization)(nil),            // 29: swaprpc.CreditAccountAuthorization
+	(*CreateCreditRequest)(nil),                   // 30: swaprpc.CreateCreditRequest
+	(*CreateCreditResponse)(nil),                  // 31: swaprpc.CreateCreditResponse
+	(*RedeemCreditRequest)(nil),                   // 32: swaprpc.RedeemCreditRequest
+	(*RedeemCreditResponse)(nil),                  // 33: swaprpc.RedeemCreditResponse
+	(*ListCreditsRequest)(nil),                    // 34: swaprpc.ListCreditsRequest
+	(*ListCreditsResponse)(nil),                   // 35: swaprpc.ListCreditsResponse
+	(*CreditOperation)(nil),                       // 36: swaprpc.CreditOperation
+	(*CreditLedgerEntry)(nil),                     // 37: swaprpc.CreditLedgerEntry
+	(*AuthorizeInSwapRefundRequest)(nil),          // 38: swaprpc.AuthorizeInSwapRefundRequest
+	(*AuthorizeInSwapRefundResponse)(nil),         // 39: swaprpc.AuthorizeInSwapRefundResponse
+	(*ForfeitSignaturePayload)(nil),               // 40: swaprpc.ForfeitSignaturePayload
+	(*ForfeitParticipantSignature)(nil),           // 41: swaprpc.ForfeitParticipantSignature
+	(*SignInSwapForfeitRequest)(nil),              // 42: swaprpc.SignInSwapForfeitRequest
+	(*SignInSwapForfeitResponse)(nil),             // 43: swaprpc.SignInSwapForfeitResponse
+	(*OutSwapForfeitSignatureRequest)(nil),        // 44: swaprpc.OutSwapForfeitSignatureRequest
+	(*SubmitOutSwapForfeitSignatureRequest)(nil),  // 45: swaprpc.SubmitOutSwapForfeitSignatureRequest
+	(*SubmitOutSwapForfeitSignatureResponse)(nil), // 46: swaprpc.SubmitOutSwapForfeitSignatureResponse
+	(*TaprootScriptSignature)(nil),                // 47: swaprpc.TaprootScriptSignature
+	(*GetInfoRequest)(nil),                        // 48: swaprpc.GetInfoRequest
+	(*GetInfoResponse)(nil),                       // 49: swaprpc.GetInfoResponse
+	(*timestamppb.Timestamp)(nil),                 // 50: google.protobuf.Timestamp
 }
 var file_swap_proto_depIdxs = []int32{
-	27, // 0: swaprpc.RequestChannelIdRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	29, // 0: swaprpc.RequestChannelIdRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
 	5,  // 1: swaprpc.RequestChannelIdRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
 	0,  // 2: swaprpc.RequestChannelIdResponse.settlement_type:type_name -> swaprpc.SettlementType
-	15, // 3: swaprpc.RequestChannelIdResponse.route_hint_paths:type_name -> swaprpc.RouteHintPath
-	16, // 4: swaprpc.OutSwapHtlcEvent.vhtlc_config:type_name -> swaprpc.VHTLCConfig
+	17, // 3: swaprpc.RequestChannelIdResponse.route_hint_paths:type_name -> swaprpc.RouteHintPath
+	18, // 4: swaprpc.OutSwapHtlcEvent.vhtlc_config:type_name -> swaprpc.VHTLCConfig
 	11, // 5: swaprpc.OutSwapHtlcEvent.parts:type_name -> swaprpc.OutSwapHtlcPart
 	10, // 6: swaprpc.SwapMailboxEvent.out_swap_htlc:type_name -> swaprpc.OutSwapHtlcEvent
 	13, // 7: swaprpc.SwapMailboxEvent.in_ark_htlc:type_name -> swaprpc.InArkHtlcEvent
-	42, // 8: swaprpc.SwapMailboxEvent.out_swap_forfeit_signature_request:type_name -> swaprpc.OutSwapForfeitSignatureRequest
-	16, // 9: swaprpc.InArkHtlcEvent.vhtlc_config:type_name -> swaprpc.VHTLCConfig
-	14, // 10: swaprpc.RouteHintPath.hops:type_name -> swaprpc.RouteHint
-	27, // 11: swaprpc.CreateInSwapRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
-	5,  // 12: swaprpc.CreateInSwapRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
-	5,  // 13: swaprpc.ListRecoverableSwapsRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
-	22, // 14: swaprpc.ListRecoverableSwapsResponse.swaps:type_name -> swaprpc.RecoverableSwap
-	4,  // 15: swaprpc.RecoverableSwap.direction:type_name -> swaprpc.RecoverableSwapDirection
-	48, // 16: swaprpc.RecoverableSwap.expires_at:type_name -> google.protobuf.Timestamp
-	16, // 17: swaprpc.CreateInSwapResponse.vhtlc_config:type_name -> swaprpc.VHTLCConfig
-	48, // 18: swaprpc.CreateInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
-	0,  // 19: swaprpc.CreateInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
-	26, // 20: swaprpc.CreateInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
-	27, // 21: swaprpc.QuoteInSwapRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
-	0,  // 22: swaprpc.QuoteInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
-	48, // 23: swaprpc.QuoteInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
-	26, // 24: swaprpc.QuoteInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
-	1,  // 25: swaprpc.CreateCreditRequest.source:type_name -> swaprpc.CreditFundingSource
-	27, // 26: swaprpc.CreateCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
-	3,  // 27: swaprpc.CreateCreditResponse.state:type_name -> swaprpc.CreditOperationState
-	48, // 28: swaprpc.CreateCreditResponse.expires_at:type_name -> google.protobuf.Timestamp
-	27, // 29: swaprpc.RedeemCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
-	3,  // 30: swaprpc.RedeemCreditResponse.state:type_name -> swaprpc.CreditOperationState
-	27, // 31: swaprpc.ListCreditsRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
-	34, // 32: swaprpc.ListCreditsResponse.operations:type_name -> swaprpc.CreditOperation
-	35, // 33: swaprpc.ListCreditsResponse.ledger_entries:type_name -> swaprpc.CreditLedgerEntry
-	2,  // 34: swaprpc.CreditOperation.type:type_name -> swaprpc.CreditOperationType
-	3,  // 35: swaprpc.CreditOperation.state:type_name -> swaprpc.CreditOperationState
-	48, // 36: swaprpc.CreditOperation.created_at:type_name -> google.protobuf.Timestamp
-	48, // 37: swaprpc.CreditOperation.updated_at:type_name -> google.protobuf.Timestamp
-	48, // 38: swaprpc.CreditOperation.completed_at:type_name -> google.protobuf.Timestamp
-	48, // 39: swaprpc.CreditLedgerEntry.created_at:type_name -> google.protobuf.Timestamp
-	5,  // 40: swaprpc.AuthorizeInSwapRefundRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
-	45, // 41: swaprpc.AuthorizeInSwapRefundResponse.signature:type_name -> swaprpc.TaprootScriptSignature
-	45, // 42: swaprpc.AuthorizeInSwapRefundResponse.payout_signature:type_name -> swaprpc.TaprootScriptSignature
-	38, // 43: swaprpc.SignInSwapForfeitRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
-	39, // 44: swaprpc.SignInSwapForfeitResponse.signature:type_name -> swaprpc.ForfeitParticipantSignature
-	38, // 45: swaprpc.OutSwapForfeitSignatureRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
-	38, // 46: swaprpc.SubmitOutSwapForfeitSignatureRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
-	39, // 47: swaprpc.SubmitOutSwapForfeitSignatureRequest.signature:type_name -> swaprpc.ForfeitParticipantSignature
-	6,  // 48: swaprpc.SwapService.RequestChannelId:input_type -> swaprpc.RequestChannelIdRequest
-	17, // 49: swaprpc.SwapService.CreateInSwap:input_type -> swaprpc.CreateInSwapRequest
-	24, // 50: swaprpc.SwapService.QuoteInSwap:input_type -> swaprpc.QuoteInSwapRequest
-	28, // 51: swaprpc.SwapService.CreateCredit:input_type -> swaprpc.CreateCreditRequest
-	30, // 52: swaprpc.SwapService.RedeemCredit:input_type -> swaprpc.RedeemCreditRequest
-	32, // 53: swaprpc.SwapService.ListCredits:input_type -> swaprpc.ListCreditsRequest
-	36, // 54: swaprpc.SwapService.AuthorizeInSwapRefund:input_type -> swaprpc.AuthorizeInSwapRefundRequest
-	8,  // 55: swaprpc.SwapService.AcknowledgeOutSwapHtlc:input_type -> swaprpc.AcknowledgeOutSwapHtlcRequest
-	40, // 56: swaprpc.SwapService.SignInSwapForfeit:input_type -> swaprpc.SignInSwapForfeitRequest
-	43, // 57: swaprpc.SwapService.SubmitOutSwapForfeitSignature:input_type -> swaprpc.SubmitOutSwapForfeitSignatureRequest
-	18, // 58: swaprpc.SwapService.ListRecoverableSwaps:input_type -> swaprpc.ListRecoverableSwapsRequest
-	20, // 59: swaprpc.SwapService.GetSwapRecoveryInfo:input_type -> swaprpc.GetSwapRecoveryInfoRequest
-	46, // 60: swaprpc.SwapService.GetInfo:input_type -> swaprpc.GetInfoRequest
-	7,  // 61: swaprpc.SwapService.RequestChannelId:output_type -> swaprpc.RequestChannelIdResponse
-	23, // 62: swaprpc.SwapService.CreateInSwap:output_type -> swaprpc.CreateInSwapResponse
-	25, // 63: swaprpc.SwapService.QuoteInSwap:output_type -> swaprpc.QuoteInSwapResponse
-	29, // 64: swaprpc.SwapService.CreateCredit:output_type -> swaprpc.CreateCreditResponse
-	31, // 65: swaprpc.SwapService.RedeemCredit:output_type -> swaprpc.RedeemCreditResponse
-	33, // 66: swaprpc.SwapService.ListCredits:output_type -> swaprpc.ListCreditsResponse
-	37, // 67: swaprpc.SwapService.AuthorizeInSwapRefund:output_type -> swaprpc.AuthorizeInSwapRefundResponse
-	9,  // 68: swaprpc.SwapService.AcknowledgeOutSwapHtlc:output_type -> swaprpc.AcknowledgeOutSwapHtlcResponse
-	41, // 69: swaprpc.SwapService.SignInSwapForfeit:output_type -> swaprpc.SignInSwapForfeitResponse
-	44, // 70: swaprpc.SwapService.SubmitOutSwapForfeitSignature:output_type -> swaprpc.SubmitOutSwapForfeitSignatureResponse
-	19, // 71: swaprpc.SwapService.ListRecoverableSwaps:output_type -> swaprpc.ListRecoverableSwapsResponse
-	21, // 72: swaprpc.SwapService.GetSwapRecoveryInfo:output_type -> swaprpc.GetSwapRecoveryInfoResponse
-	47, // 73: swaprpc.SwapService.GetInfo:output_type -> swaprpc.GetInfoResponse
-	61, // [61:74] is the sub-list for method output_type
-	48, // [48:61] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	44, // 8: swaprpc.SwapMailboxEvent.out_swap_forfeit_signature_request:type_name -> swaprpc.OutSwapForfeitSignatureRequest
+	18, // 9: swaprpc.InArkHtlcEvent.vhtlc_config:type_name -> swaprpc.VHTLCConfig
+	5,  // 10: swaprpc.PublishInArkHtlcRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
+	16, // 11: swaprpc.RouteHintPath.hops:type_name -> swaprpc.RouteHint
+	29, // 12: swaprpc.CreateInSwapRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	5,  // 13: swaprpc.CreateInSwapRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
+	5,  // 14: swaprpc.ListRecoverableSwapsRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
+	24, // 15: swaprpc.ListRecoverableSwapsResponse.swaps:type_name -> swaprpc.RecoverableSwap
+	4,  // 16: swaprpc.RecoverableSwap.direction:type_name -> swaprpc.RecoverableSwapDirection
+	50, // 17: swaprpc.RecoverableSwap.expires_at:type_name -> google.protobuf.Timestamp
+	18, // 18: swaprpc.CreateInSwapResponse.vhtlc_config:type_name -> swaprpc.VHTLCConfig
+	50, // 19: swaprpc.CreateInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
+	0,  // 20: swaprpc.CreateInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
+	28, // 21: swaprpc.CreateInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
+	29, // 22: swaprpc.QuoteInSwapRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	0,  // 23: swaprpc.QuoteInSwapResponse.settlement_type:type_name -> swaprpc.SettlementType
+	50, // 24: swaprpc.QuoteInSwapResponse.expiry:type_name -> google.protobuf.Timestamp
+	28, // 25: swaprpc.QuoteInSwapResponse.credit_quote:type_name -> swaprpc.CreditQuote
+	1,  // 26: swaprpc.CreateCreditRequest.source:type_name -> swaprpc.CreditFundingSource
+	29, // 27: swaprpc.CreateCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	3,  // 28: swaprpc.CreateCreditResponse.state:type_name -> swaprpc.CreditOperationState
+	50, // 29: swaprpc.CreateCreditResponse.expires_at:type_name -> google.protobuf.Timestamp
+	29, // 30: swaprpc.RedeemCreditRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	3,  // 31: swaprpc.RedeemCreditResponse.state:type_name -> swaprpc.CreditOperationState
+	29, // 32: swaprpc.ListCreditsRequest.account_authorization:type_name -> swaprpc.CreditAccountAuthorization
+	36, // 33: swaprpc.ListCreditsResponse.operations:type_name -> swaprpc.CreditOperation
+	37, // 34: swaprpc.ListCreditsResponse.ledger_entries:type_name -> swaprpc.CreditLedgerEntry
+	2,  // 35: swaprpc.CreditOperation.type:type_name -> swaprpc.CreditOperationType
+	3,  // 36: swaprpc.CreditOperation.state:type_name -> swaprpc.CreditOperationState
+	50, // 37: swaprpc.CreditOperation.created_at:type_name -> google.protobuf.Timestamp
+	50, // 38: swaprpc.CreditOperation.updated_at:type_name -> google.protobuf.Timestamp
+	50, // 39: swaprpc.CreditOperation.completed_at:type_name -> google.protobuf.Timestamp
+	50, // 40: swaprpc.CreditLedgerEntry.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 41: swaprpc.AuthorizeInSwapRefundRequest.owner_proof:type_name -> swaprpc.SwapOwnerProof
+	47, // 42: swaprpc.AuthorizeInSwapRefundResponse.signature:type_name -> swaprpc.TaprootScriptSignature
+	47, // 43: swaprpc.AuthorizeInSwapRefundResponse.payout_signature:type_name -> swaprpc.TaprootScriptSignature
+	40, // 44: swaprpc.SignInSwapForfeitRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
+	41, // 45: swaprpc.SignInSwapForfeitResponse.signature:type_name -> swaprpc.ForfeitParticipantSignature
+	40, // 46: swaprpc.OutSwapForfeitSignatureRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
+	40, // 47: swaprpc.SubmitOutSwapForfeitSignatureRequest.payload:type_name -> swaprpc.ForfeitSignaturePayload
+	41, // 48: swaprpc.SubmitOutSwapForfeitSignatureRequest.signature:type_name -> swaprpc.ForfeitParticipantSignature
+	6,  // 49: swaprpc.SwapService.RequestChannelId:input_type -> swaprpc.RequestChannelIdRequest
+	19, // 50: swaprpc.SwapService.CreateInSwap:input_type -> swaprpc.CreateInSwapRequest
+	26, // 51: swaprpc.SwapService.QuoteInSwap:input_type -> swaprpc.QuoteInSwapRequest
+	14, // 52: swaprpc.SwapService.PublishInArkHtlc:input_type -> swaprpc.PublishInArkHtlcRequest
+	30, // 53: swaprpc.SwapService.CreateCredit:input_type -> swaprpc.CreateCreditRequest
+	32, // 54: swaprpc.SwapService.RedeemCredit:input_type -> swaprpc.RedeemCreditRequest
+	34, // 55: swaprpc.SwapService.ListCredits:input_type -> swaprpc.ListCreditsRequest
+	38, // 56: swaprpc.SwapService.AuthorizeInSwapRefund:input_type -> swaprpc.AuthorizeInSwapRefundRequest
+	8,  // 57: swaprpc.SwapService.AcknowledgeOutSwapHtlc:input_type -> swaprpc.AcknowledgeOutSwapHtlcRequest
+	42, // 58: swaprpc.SwapService.SignInSwapForfeit:input_type -> swaprpc.SignInSwapForfeitRequest
+	45, // 59: swaprpc.SwapService.SubmitOutSwapForfeitSignature:input_type -> swaprpc.SubmitOutSwapForfeitSignatureRequest
+	20, // 60: swaprpc.SwapService.ListRecoverableSwaps:input_type -> swaprpc.ListRecoverableSwapsRequest
+	22, // 61: swaprpc.SwapService.GetSwapRecoveryInfo:input_type -> swaprpc.GetSwapRecoveryInfoRequest
+	48, // 62: swaprpc.SwapService.GetInfo:input_type -> swaprpc.GetInfoRequest
+	7,  // 63: swaprpc.SwapService.RequestChannelId:output_type -> swaprpc.RequestChannelIdResponse
+	25, // 64: swaprpc.SwapService.CreateInSwap:output_type -> swaprpc.CreateInSwapResponse
+	27, // 65: swaprpc.SwapService.QuoteInSwap:output_type -> swaprpc.QuoteInSwapResponse
+	15, // 66: swaprpc.SwapService.PublishInArkHtlc:output_type -> swaprpc.PublishInArkHtlcResponse
+	31, // 67: swaprpc.SwapService.CreateCredit:output_type -> swaprpc.CreateCreditResponse
+	33, // 68: swaprpc.SwapService.RedeemCredit:output_type -> swaprpc.RedeemCreditResponse
+	35, // 69: swaprpc.SwapService.ListCredits:output_type -> swaprpc.ListCreditsResponse
+	39, // 70: swaprpc.SwapService.AuthorizeInSwapRefund:output_type -> swaprpc.AuthorizeInSwapRefundResponse
+	9,  // 71: swaprpc.SwapService.AcknowledgeOutSwapHtlc:output_type -> swaprpc.AcknowledgeOutSwapHtlcResponse
+	43, // 72: swaprpc.SwapService.SignInSwapForfeit:output_type -> swaprpc.SignInSwapForfeitResponse
+	46, // 73: swaprpc.SwapService.SubmitOutSwapForfeitSignature:output_type -> swaprpc.SubmitOutSwapForfeitSignatureResponse
+	21, // 74: swaprpc.SwapService.ListRecoverableSwaps:output_type -> swaprpc.ListRecoverableSwapsResponse
+	23, // 75: swaprpc.SwapService.GetSwapRecoveryInfo:output_type -> swaprpc.GetSwapRecoveryInfoResponse
+	49, // 76: swaprpc.SwapService.GetInfo:output_type -> swaprpc.GetInfoResponse
+	63, // [63:77] is the sub-list for method output_type
+	49, // [49:63] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_swap_proto_init() }
@@ -4398,7 +4673,7 @@ func file_swap_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_swap_proto_rawDesc), len(file_swap_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   43,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

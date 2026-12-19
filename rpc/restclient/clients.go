@@ -214,6 +214,18 @@ func (c *SwapServiceClient) QuoteInSwap(ctx context.Context,
 	return out, err
 }
 
+// PublishInArkHtlc delivers post-funding composed asset vHTLC metadata to the
+// receiver mailbox through the swap server.
+func (c *SwapServiceClient) PublishInArkHtlc(ctx context.Context,
+	in *swaprpc.PublishInArkHtlcRequest, _ ...grpc.CallOption) (
+	*swaprpc.PublishInArkHtlcResponse, error) {
+
+	out := new(swaprpc.PublishInArkHtlcResponse)
+	err := c.client.Post(ctx, "/v1/swap/publish-in-ark-htlc", in, out)
+
+	return out, err
+}
+
 // CreateCredit creates a server-owned credit funding operation.
 func (c *SwapServiceClient) CreateCredit(ctx context.Context,
 	in *swaprpc.CreateCreditRequest, _ ...grpc.CallOption) (

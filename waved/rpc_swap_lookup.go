@@ -7,10 +7,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/psbt/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
+	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
+	"github.com/lightninglabs/wavelength/lib/tx/psbtutil"
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
@@ -65,45 +71,34 @@ func (r *RPCServer) getIndexedVTXOByPkScript(ctx context.Context,
 		)
 	}
 
-	queryClient := r.server.indexer
 	policyAuthorized := len(req.PolicyTemplate) != 0
-	policy, assetRoot, err := parseIndexedPolicyAndAssetRoot(req)
+	policy, assetRoot, err := parsePolicyAndAssetRoot(
+		req.PkScript, req.PolicyTemplate, req.TaprootAssetRoot,
+	)
 	if err != nil {
 		return nil, err
 	}
-	var exitDelay uint32
-	var signerScript []byte
-	if policyAuthorized {
-		// Standard outputs use the persisted receive-script signer. Its
-		// owner may differ from the daemon identity. Custom queries use
-		// the identity participant, as in the existing policy API.
-		exitDelay = indexedPolicyExitDelay(policy)
-		if exitDelay == 0 {
-			factory, err := r.server.indexerProofSignerFactory()
-			if err != nil {
-				return nil, status.Error(
-					codes.Unavailable, err.Error(),
-				)
-			}
-			key := r.server.loadClientKeyDesc()
-			if key.PubKey == nil {
-				return nil, status.Error(
-					codes.Unavailable,
-					"identity key not initialized",
-				)
-			}
-			queryClient = queryClient.WithSigner(factory(key))
-		} else if assetRoot != nil {
-			// Owned receive scripts are keyed by the uncomposed
-			// policy script, while the query and proof commit to
-			// the composed asset output script.
-			signerScript, err = policy.PkScript()
-			if err != nil {
-				return nil, status.Errorf(codes.Internal,
-					"derive uncomposed policy script: %v",
-					err)
-			}
+	verifyParams, err := parseIndexedAssetVerifyParams(
+		req, policy, assetRoot,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var assetVerifier oor.IncomingAssetVerifier
+	if verifyParams.enabled {
+		assetVerifier = r.server.incomingAssetVerifier()
+		if assetVerifier == nil {
+			return nil, status.Error(
+				codes.FailedPrecondition,
+				"asset package verifier not configured",
+			)
 		}
+	}
+
+	queryClient, signerScript, exitDelay, err :=
+		r.configureIndexedPolicyQuery(policy, assetRoot)
+	if err != nil {
+		return nil, err
 	}
 
 	var statusFilter []arkrpc.VTXOStatus
@@ -206,10 +201,33 @@ func (r *RPCServer) getIndexedVTXOByPkScript(ctx context.Context,
 			"vtxo: %v", err)
 	}
 
+	var (
+		sealedPackage        []byte
+		assetPackageVerified bool
+	)
+	if verifyParams.enabled {
+		sealedPackage, err = verifyIndexedVTXOAssetPackage(
+			ctx, assetVerifier, vtxos[0], verified, req.PkScript,
+			*assetRoot, verifyParams.ref, verifyParams.amount,
+		)
+		if err != nil {
+			if errors.Is(err, context.Canceled) ||
+				errors.Is(err, context.DeadlineExceeded) {
+				return nil, status.FromContextError(err).Err()
+			}
+
+			return nil, status.Errorf(codes.DataLoss, "verify "+
+				"indexed asset package: %v", err)
+		}
+		assetPackageVerified = true
+	}
+
 	return &waverpc.GetIndexedVTXOByPkScriptResponse{
-		Vtxo:             vtxo,
-		PolicyAuthorized: policyAuthorized,
-		WaitSupported:    waitSupported,
+		Vtxo:                      vtxo,
+		PolicyAuthorized:          policyAuthorized,
+		WaitSupported:             waitSupported,
+		TaprootAssetSealedPackage: sealedPackage,
+		AssetPackageVerified:      assetPackageVerified,
 	}, nil
 }
 
@@ -246,12 +264,43 @@ func (r *RPCServer) GetIndexedOORSessionByTxid(ctx context.Context,
 		)
 	}
 
-	resp, err := r.server.indexer.GetOORSessionByTxidTaproot(
-		ctx, req.PkScript, req.SessionTxid,
-	)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "indexer query "+
-			"failed: %v", err)
+	var resp *arkrpc.GetOORSessionByTxidResponse
+	if len(req.PolicyTemplate) > 0 || len(req.TaprootAssetRoot) > 0 {
+		policy, assetRoot, err := parsePolicyAndAssetRoot(
+			req.PkScript, req.PolicyTemplate, req.TaprootAssetRoot,
+		)
+		if err != nil {
+			return nil, err
+		}
+		queryClient, signerScript, _, err :=
+			r.configureIndexedPolicyQuery(policy, assetRoot)
+		if err != nil {
+			return nil, err
+		}
+		scope := indexer.TaprootScriptScope{
+			PkScript:     append([]byte(nil), req.PkScript...),
+			SignerScript: signerScript,
+			PolicyTemplate: append(
+				[]byte(nil), req.PolicyTemplate...,
+			),
+			TaprootAssetRoot: assetRoot,
+		}
+		resp, err = queryClient.GetOORSessionByTxidTaprootScope(
+			ctx, scope, req.SessionTxid,
+		)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "indexer "+
+				"query failed: %v", err)
+		}
+	} else {
+		var err error
+		resp, err = r.server.indexer.GetOORSessionByTxidTaproot(
+			ctx, req.PkScript, req.SessionTxid,
+		)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "indexer "+
+				"query failed: %v", err)
+		}
 	}
 
 	return &waverpc.GetIndexedOORSessionByTxidResponse{
@@ -313,15 +362,251 @@ type authenticatedIndexedExpiry struct {
 	exitDelay   uint32
 }
 
-// parseIndexedPolicyAndAssetRoot validates the optional policy_template and
-// taproot_asset_root fields on GetIndexedVTXOByPkScriptRequest and checks that
-// the decoded policy matches req.PkScript (composed with assetRoot when set).
-func parseIndexedPolicyAndAssetRoot(
-	req *waverpc.GetIndexedVTXOByPkScriptRequest) (
-	*arkscript.PolicyTemplate, *chainhash.Hash, error) {
+// indexedAssetVerifyParams captures validated incoming asset verification
+// parameters requested on GetIndexedVTXOByPkScriptRequest.
+type indexedAssetVerifyParams struct {
+	enabled bool
+	ref     string
+	amount  uint64
+}
 
-	if len(req.PolicyTemplate) == 0 {
-		if len(req.TaprootAssetRoot) > 0 {
+// parseIndexedAssetVerifyParams validates optional incoming asset package
+// verification fields on GetIndexedVTXOByPkScriptRequest.
+func parseIndexedAssetVerifyParams(req *waverpc.GetIndexedVTXOByPkScriptRequest,
+	policy *arkscript.PolicyTemplate,
+	assetRoot *chainhash.Hash) (indexedAssetVerifyParams, error) {
+
+	hasRef := req.GetVerifyAssetRef() != ""
+	hasAmount := req.GetVerifyAssetAmount() > 0
+	if !hasRef && !hasAmount {
+		return indexedAssetVerifyParams{}, nil
+	}
+	if !hasRef || !hasAmount {
+		return indexedAssetVerifyParams{}, status.Error(
+			codes.InvalidArgument, "verify_asset_ref and "+
+				"verify_asset_amount must both be set",
+		)
+	}
+	if policy == nil || assetRoot == nil {
+		return indexedAssetVerifyParams{}, status.Error(
+			codes.InvalidArgument, "asset package verification "+
+				"requires policy_template and "+
+				"taproot_asset_root",
+		)
+	}
+	parsedRef, err := tapsdk.ParseAssetRef(req.GetVerifyAssetRef())
+	if err != nil {
+		return indexedAssetVerifyParams{}, status.Errorf(
+			codes.InvalidArgument, "invalid verify_asset_ref: %v",
+			err)
+	}
+
+	return indexedAssetVerifyParams{
+		enabled: true,
+		ref:     parsedRef.String(),
+		amount:  req.GetVerifyAssetAmount(),
+	}, nil
+}
+
+// configureIndexedPolicyQuery selects the indexer signer and optional
+// SignerScript for a validated policy template and asset root.
+func (r *RPCServer) configureIndexedPolicyQuery(
+	policy *arkscript.PolicyTemplate, assetRoot *chainhash.Hash) (
+	*indexer.Client, []byte, uint32, error) {
+
+	queryClient := r.server.indexer
+	if policy == nil {
+		return queryClient, nil, 0, nil
+	}
+
+	// Standard outputs use the persisted receive-script signer. Its owner
+	// may differ from the daemon identity. Custom queries use the identity
+	// participant, as in the existing policy API.
+	exitDelay := indexedPolicyExitDelay(policy)
+	if exitDelay == 0 {
+		factory, err := r.server.indexerProofSignerFactory()
+		if err != nil {
+			return nil, nil, 0, status.Error(
+				codes.Unavailable, err.Error(),
+			)
+		}
+		key := r.server.loadClientKeyDesc()
+		if key.PubKey == nil {
+			return nil, nil, 0, status.Error(
+				codes.Unavailable,
+				"identity key not initialized",
+			)
+		}
+
+		return queryClient.WithSigner(factory(key)), nil, 0, nil
+	}
+
+	var signerScript []byte
+	if assetRoot != nil {
+		// Owned receive scripts are keyed by the uncomposed policy
+		// script, while the query and proof commit to the composed
+		// asset output script.
+		var err error
+		signerScript, err = policy.PkScript()
+		if err != nil {
+			return nil, nil, 0, status.Errorf(codes.Internal,
+				"derive uncomposed policy script: %v", err)
+		}
+	}
+
+	return queryClient, signerScript, exitDelay, nil
+}
+
+// verifyIndexedVTXOAssetPackage extracts the creating OOR package's
+// TaprootAssetTransfer from indexed.AncestryPackages, runs the daemon's
+// incoming asset verifier against the authenticated Bitcoin lineage and
+// expected asset commitment, and returns the verified sealed Ark package.
+func verifyIndexedVTXOAssetPackage(ctx context.Context,
+	verifier oor.IncomingAssetVerifier, indexed *arkrpc.VTXO,
+	verified authenticatedIndexedExpiry, pkScript []byte,
+	assetRoot chainhash.Hash, assetRef string,
+	assetAmount uint64) ([]byte, error) {
+
+	if verifier == nil {
+		return nil, fmt.Errorf("asset package verifier not configured")
+	}
+	if indexed == nil || indexed.GetOutpoint() == nil {
+		return nil, fmt.Errorf("indexed vtxo missing outpoint")
+	}
+
+	txid, err := chainhash.NewHash(indexed.GetOutpoint().GetTxid())
+	if err != nil {
+		return nil, fmt.Errorf("parse indexed outpoint txid: %w", err)
+	}
+	op := wire.OutPoint{
+		Hash:  *txid,
+		Index: indexed.GetOutpoint().GetVout(),
+	}
+
+	ancestry, chainDepth, err :=
+		vtxo.IndexedAncestryAndChainDepthFromRPC(indexed)
+	if err != nil {
+		return nil, fmt.Errorf("parse indexed ancestry: %w", err)
+	}
+
+	var commitmentTxID chainhash.Hash
+	if len(indexed.GetCommitmentTxid()) > 0 {
+		h, err := chainhash.NewHash(indexed.GetCommitmentTxid())
+		if err != nil {
+			return nil, fmt.Errorf("parse indexed commitment "+
+				"txid: %w", err)
+		}
+		commitmentTxID = *h
+	}
+
+	var (
+		foundTarget       bool
+		targetArk         *psbt.Packet
+		targetCheckpoints []*psbt.Packet
+		targetRawTransfer []byte
+		ancestorPackages  []oor.PackageArtifact
+	)
+	for _, pkg := range indexed.GetAncestryPackages() {
+		ark, err := psbtutil.Parse(pkg.GetArkPsbt())
+		if err != nil {
+			return nil, fmt.Errorf("decode indexed ark psbt: %w",
+				err)
+		}
+		checkpoints := make(
+			[]*psbt.Packet, 0,
+			len(
+				pkg.GetCheckpointPsbts(),
+			),
+		)
+		for _, raw := range pkg.GetCheckpointPsbts() {
+			checkpoint, err := psbtutil.Parse(raw)
+			if err != nil {
+				return nil, fmt.Errorf("decode indexed "+
+					"checkpoint psbt: %w", err)
+			}
+			checkpoints = append(checkpoints, checkpoint)
+		}
+
+		id := ark.UnsignedTx.TxHash()
+		if id == op.Hash {
+			foundTarget = true
+			targetArk = ark
+			targetCheckpoints = checkpoints
+			targetRawTransfer = pkg.GetTaprootAssetTransfer()
+		} else {
+			ancestorPackages = append(
+				ancestorPackages, oor.PackageArtifact{
+					SessionID:            oor.SessionID(id),
+					ArkPSBT:              ark,
+					FinalCheckpointPSBTs: checkpoints,
+				},
+			)
+		}
+	}
+	if !foundTarget {
+		return nil, fmt.Errorf("indexed creating OOR package for "+
+			"%s missing", op)
+	}
+	if len(targetRawTransfer) == 0 {
+		return nil, fmt.Errorf("indexed asset VTXO %s missing taproot "+
+			"asset transfer container", op)
+	}
+	if len(targetRawTransfer) > oortx.MaxTaprootAssetTransferBytes {
+		return nil, fmt.Errorf("indexed asset transfer container "+
+			"exceeds %d bytes", oortx.MaxTaprootAssetTransferBytes)
+	}
+
+	var xfer oortx.TaprootAssetTransfer
+	if err := xfer.UnmarshalBinary(targetRawTransfer); err != nil {
+		return nil, fmt.Errorf("decode indexed asset transfer "+
+			"container: %w", err)
+	}
+	if err := xfer.Validate(len(targetCheckpoints)); err != nil {
+		return nil, fmt.Errorf("validate indexed asset transfer "+
+			"container: %w", err)
+	}
+
+	verifyReq := oor.IncomingAssetVerification{
+		SessionID: oor.SessionID(targetArk.UnsignedTx.TxHash()),
+		Recipient: oor.ArkRecipientOutput{
+			OutputIndex: op.Index,
+			PkScript:    bytes.Clone(pkScript),
+			Value:       btcutil.Amount(indexed.GetValueSat()),
+			Asset: &oortx.RecipientAsset{
+				Ref:    assetRef,
+				Amount: assetAmount,
+				Root:   assetRoot,
+			},
+		},
+		ArkPSBT:              targetArk,
+		FinalCheckpointPSBTs: targetCheckpoints,
+		AncestorPackages:     ancestorPackages,
+		Metadata: oor.IncomingVTXOMetadata{
+			Ancestry:       ancestry,
+			RoundID:        indexed.GetRoundId(),
+			CommitmentTxID: commitmentTxID,
+			BatchExpiry:    verified.batchExpiry,
+			ChainDepth:     int(chainDepth),
+			CreatedHeight:  indexed.GetCreatedHeight(),
+		},
+		TaprootAssetTransfer: &xfer,
+	}
+	if err := verifier(ctx, verifyReq); err != nil {
+		return nil, err
+	}
+
+	return bytes.Clone(xfer.ArkPackage), nil
+}
+
+// parsePolicyAndAssetRoot validates optional policy_template and
+// taproot_asset_root fields and checks that the decoded policy matches
+// pkScript (composed with assetRoot when set).
+func parsePolicyAndAssetRoot(pkScript, policyTemplate,
+	taprootAssetRoot []byte) (*arkscript.PolicyTemplate, *chainhash.Hash,
+	error) {
+
+	if len(policyTemplate) == 0 {
+		if len(taprootAssetRoot) > 0 {
 			return nil, nil, status.Error(
 				codes.InvalidArgument,
 				"taproot_asset_root requires policy_template",
@@ -331,12 +616,12 @@ func parseIndexedPolicyAndAssetRoot(
 		return nil, nil, nil
 	}
 
-	assetRoot, err := parseOptionalTaprootAssetRoot(req.TaprootAssetRoot)
+	assetRoot, err := parseOptionalTaprootAssetRoot(taprootAssetRoot)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	policy, err := arkscript.DecodePolicyTemplate(req.PolicyTemplate)
+	policy, err := arkscript.DecodePolicyTemplate(policyTemplate)
 	if err != nil {
 		return nil, nil, status.Error(
 			codes.InvalidArgument,
@@ -344,10 +629,10 @@ func parseIndexedPolicyAndAssetRoot(
 		)
 	}
 
-	matched := policy.MatchesPkScript(req.PkScript)
+	matched := policy.MatchesPkScript(pkScript)
 	if assetRoot != nil {
 		matched = policy.MatchesComposedPkScript(
-			req.PkScript, *assetRoot,
+			pkScript, *assetRoot,
 		)
 	}
 	if !matched {

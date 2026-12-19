@@ -1075,12 +1075,26 @@ message GetIndexedVTXOByPkScriptRequest {
     // policy_template is required and pk_script must match the composed P2TR
     // script; the daemon commits this root in the signed policy scope proof.
     //
-    // Note: this lookup proves only that the composed script exists on the
-    // indexer; it does NOT verify an asset transfer package or prove asset
-    // funding. Returned VTXO asset_* fields are operator-reported and
-    // unverified — callers must NOT release a preimage before full incoming
-    // asset package verification succeeds.
+    // Note: without verify_asset_ref/verify_asset_amount, this lookup proves
+    // only that the composed script exists on the indexer; it does NOT verify
+    // an asset transfer package or prove asset funding. Returned VTXO asset_*
+    // fields are operator-reported and unverified — callers must set
+    // verify_asset_ref and verify_asset_amount (and check
+    // asset_package_verified) before releasing a preimage.
     bytes taproot_asset_root = 5;
+
+    // verify_asset_ref optionally requests full incoming Taproot Asset package
+    // verification for the matched VTXO against this canonical asset reference.
+    // Must be paired with verify_asset_amount > 0, policy_template, and
+    // taproot_asset_root. When set and a matching VTXO is found, the daemon
+    // verifies the creating OOR package's TaprootAssetTransfer before
+    // returning and populates taproot_asset_sealed_package and
+    // asset_package_verified.
+    string verify_asset_ref = 6;
+
+    // verify_asset_amount is the positive number of Taproot Asset units to
+    // verify when verify_asset_ref is set.
+    uint64 verify_asset_amount = 7;
 }
 
 message GetIndexedVTXOByPkScriptResponse {
@@ -1096,6 +1110,17 @@ message GetIndexedVTXOByPkScriptResponse {
     // Empty supported results have consumed the wait; false requires polling
     // fallback, including when talking to an older daemon or operator.
     bool wait_supported = 3;
+
+    // taproot_asset_sealed_package is the cryptographically verified sealed
+    // Taproot Asset Ark package for vtxo. Populated only when verify_asset_ref
+    // and verify_asset_amount were supplied and full incoming asset package
+    // verification succeeded.
+    bytes taproot_asset_sealed_package = 4;
+
+    // asset_package_verified confirms the daemon executed full incoming
+    // Taproot Asset package verification for the returned VTXO. Callers that
+    // requested verification must require this before releasing a preimage.
+    bool asset_package_verified = 5;
 }
 
 // GetVTXOExpiryInfoRequest identifies one VTXO whose expiry posture should be
@@ -1153,6 +1178,16 @@ message GetIndexedOORSessionByTxidRequest {
 
     // session_txid is the deterministic Ark/OOR session txid to fetch.
     bytes session_txid = 2;
+
+    // policy_template optionally authorizes an exact custom policy (such as a
+    // vHTLC) without requiring a local receive-script registration.
+    bytes policy_template = 3;
+
+    // taproot_asset_root optionally supplies the 32-byte non-zero Taproot
+    // Asset commitment sibling root composed beside policy_template. When set,
+    // policy_template is required and pk_script must match the composed P2TR
+    // script.
+    bytes taproot_asset_root = 4;
 }
 
 message GetIndexedOORSessionByTxidResponse {
@@ -1401,6 +1436,12 @@ message SendAssetOORRequest {
     // such as composed vHTLC claims and timeout refunds. Outpoint-only managed
     // selection is not supported.
     repeated CustomOORInput custom_inputs = 8;
+
+    // existing_only replays an existing transfer identified by idempotency_key
+    // and returns NOT_FOUND when none exists, without leasing a carrier float
+    // or admitting a new transfer. Requires idempotency_key and cannot be
+    // combined with dry_run.
+    bool existing_only = 9;
 }
 
 message SendAssetOORResponse {

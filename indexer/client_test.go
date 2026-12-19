@@ -875,3 +875,77 @@ func TestPolicyScopeSignerScript(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "signer script does not match policy")
 }
+
+// TestBuildGetOORSessionByTxidTaprootScopeRequest verifies that a scoped OOR
+// session lookup commits to purposeGetOORSessionByTxid, the composed P2TR
+// script, the policy template, and TLV 14 TaprootAssetRoot.
+func TestBuildGetOORSessionByTxidTaprootScopeRequest(t *testing.T) {
+	t.Parallel()
+
+	owner, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	template, err := arkscript.StandardVTXOTemplate(
+		owner.PubKey(), operator.PubKey(), 144,
+	)
+	require.NoError(t, err)
+	compiled, err := template.Compile()
+	require.NoError(t, err)
+	policyBytes, err := template.Encode()
+	require.NoError(t, err)
+	uncomposedScript, err := template.PkScript()
+	require.NoError(t, err)
+
+	assetRoot := chainhash.HashH([]byte("session-scope-asset-root"))
+	composed, err := arkscript.ComposeWithSiblingRoot(compiled, assetRoot)
+	require.NoError(t, err)
+	composedScript, err := composed.PkScript()
+	require.NoError(t, err)
+
+	signer := &scriptAwareSigner{
+		expectedScript: uncomposedScript,
+		key:            owner,
+	}
+	client := New(
+		&recordingRPCClient{}, signer, "test-server", "client:test",
+		fn.None[btclog.Logger](),
+	)
+
+	sessionTxid := chainhash.HashH([]byte("spent-vhtlc-session"))
+	req, err := client.BuildGetOORSessionByTxidTaprootScopeRequest(
+		t.Context(), TaprootScriptScope{
+			PkScript:         composedScript,
+			SignerScript:     uncomposedScript,
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: &assetRoot,
+		}, sessionTxid[:],
+	)
+	require.NoError(t, err)
+	require.Equal(t, sessionTxid[:], req.GetSessionTxid())
+	require.Equal(t, composedScript, req.GetScript().GetPkScript())
+
+	proof := req.GetScript().GetTaprootSchnorr()
+	require.NotNil(t, proof)
+
+	var (
+		decodedPurpose []byte
+		decodedPolicy  []byte
+		decodedRoot    [32]byte
+	)
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(proofTLVTypePurpose, &decodedPurpose),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypePolicyTemplate, &decodedPolicy,
+		),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypeTaprootAssetRoot, &decodedRoot,
+		),
+	)
+	require.NoError(t, err)
+	require.NoError(t, stream.DecodeP2P(bytes.NewReader(proof.Message)))
+	require.Equal(t, purposeGetOORSessionByTxid, string(decodedPurpose))
+	require.Equal(t, policyBytes, decodedPolicy)
+	require.Equal(t, [32]byte(assetRoot), decodedRoot)
+}
