@@ -1068,6 +1068,19 @@ message GetIndexedVTXOByPkScriptRequest {
     // for one explicit LIVE or SPENT status. Zero preserves immediate reads.
     // Returned rows still undergo the same proof and expiry authentication.
     uint32 wait_for_match_ms = 4;
+
+    // taproot_asset_root optionally supplies the 32-byte (not all zero) Taproot
+    // Asset commitment sibling root (TapCommitment.TapscriptRoot(nil) in
+    // internal byte order) composed beside policy_template. When set,
+    // policy_template is required and pk_script must match the composed P2TR
+    // script; the daemon commits this root in the signed policy scope proof.
+    //
+    // Note: this lookup proves only that the composed script exists on the
+    // indexer; it does NOT verify an asset transfer package or prove asset
+    // funding. Returned VTXO asset_* fields are operator-reported and
+    // unverified — callers must NOT release a preimage before full incoming
+    // asset package verification succeeds.
+    bytes taproot_asset_root = 5;
 }
 
 message GetIndexedVTXOByPkScriptResponse {
@@ -1387,6 +1400,19 @@ message SendAssetOORResponse {
     // failed_before_ponr is set only on a replay with status "failed" when
     // the session provably failed before the point of no return.
     bool failed_before_ponr = 7;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+    // (TapCommitment.TapscriptRoot(nil) in internal byte order) composed into
+    // the recipient asset output. Empty on dry_run, on a failed replay, on a
+    // replay whose session predates a stored replay row, on a legacy v2 replay,
+    // or against an older daemon that does not populate this field.
+    bytes taproot_asset_root = 8;
+
+    // recipient_pk_script is the composed P2TR output script created for the
+    // recipient asset output. Empty on dry_run, on a failed replay, on a replay
+    // whose session predates a stored replay row, on a legacy v2 replay, or
+    // against an older daemon that does not populate this field.
+    bytes recipient_pk_script = 9;
 }
 
 message PrepareOORRequest {
@@ -3223,6 +3249,25 @@ message ArmVHTLCRecoveryRequest {
 
     // max_fee_rate_sat_per_kw caps the final exit spend fee rate.
     int32 max_fee_rate_sat_per_kw = 18;
+
+    // taproot_asset_root is the optional 32-byte (not all zero) Taproot Asset
+    // commitment sibling root (TapCommitment.TapscriptRoot(nil) in internal
+    // byte order) composed beside the vHTLC policy tree. Must be set together
+    // with taproot_asset_ref and taproot_asset_amount, or all three must be
+    // omitted for plain Bitcoin vHTLCs. Callers targeting mixed-version daemons
+    // must check that the returned status echoes these fields, since older
+    // daemons silently ignore unknown fields and would arm a plain Bitcoin job.
+    bytes taproot_asset_root = 19;
+
+    // taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+    // or group key) carried by the vHTLC. Must be set together with
+    // taproot_asset_root and taproot_asset_amount.
+    string taproot_asset_ref = 20;
+
+    // taproot_asset_amount is the optional positive number of Taproot Asset
+    // units carried by the vHTLC. Must be set together with taproot_asset_root
+    // and taproot_asset_ref.
+    uint64 taproot_asset_amount = 21;
 }
 
 message ArmVHTLCRecoveryResponse {
@@ -3380,6 +3425,19 @@ message VHTLCRecoveryStatus {
     // unilateral_refund_without_receiver_delay is the Ark CSV delay for the
     // unilateral refund leaf recorded on the recovery row.
     int32 unilateral_refund_without_receiver_delay = 25;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+    // (TapCommitment.TapscriptRoot(nil) in internal byte order) composed beside
+    // the vHTLC policy tree, or empty for plain Bitcoin vHTLCs.
+    bytes taproot_asset_root = 26;
+
+    // taproot_asset_ref is the canonical SDK asset reference carried by the
+    // vHTLC, or empty for plain Bitcoin vHTLCs.
+    string taproot_asset_ref = 27;
+
+    // taproot_asset_amount is the number of Taproot Asset units carried by the
+    // vHTLC, or zero for plain Bitcoin vHTLCs.
+    uint64 taproot_asset_amount = 28;
 }
 
 message SignOutSwapHtlcAckRequest {

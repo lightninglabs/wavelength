@@ -503,6 +503,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 
 	var dispatchRequestData []byte
 	if req.GetIdempotencyKey() != "" {
+		recipientAssetRoot := matchedRecipient.Asset.Root
 		dispatchRequestData, err = oor.NewOutgoingAssetReplayData(
 			oor.OutgoingAssetReplay{
 				OutputIndex: recipientOP.Index,
@@ -513,6 +514,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 				AssetAmount:       req.GetAmount(),
 				AssetChangeAmount: assetChange,
 				RecipientPolicy:   recipientPolicy,
+				TaprootAssetRoot:  &recipientAssetRoot,
 			},
 		)
 		if err != nil {
@@ -628,13 +630,37 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		Duration:  time.Since(startTime),
 	})
 
-	return &waverpc.SendAssetOORResponse{
+	return buildSendAssetOORSubmittedResponse(
+		resp.SessionID, recipientOP,
+		uint32(
+			len(builtInputs.assetInputs),
+		),
+		assetChange,
+		matchedRecipient,
+	), nil
+}
+
+// buildSendAssetOORSubmittedResponse constructs the SendAssetOORResponse for a
+// newly submitted transfer, including the recipient's Taproot Asset commitment
+// root and composed P2TR output script.
+func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
+	recipientOP wire.OutPoint, selectedInputCount uint32,
+	assetChange uint64,
+	recipient oortx.RecipientOutput) *waverpc.SendAssetOORResponse {
+
+	resp := &waverpc.SendAssetOORResponse{
 		Status:             "submitted",
-		SessionId:          resp.SessionID.String(),
+		SessionId:          sessionID.String(),
 		RecipientOutpoint:  recipientOP.String(),
-		SelectedInputCount: uint32(len(builtInputs.assetInputs)),
+		SelectedInputCount: selectedInputCount,
 		AssetChangeAmount:  assetChange,
-	}, nil
+		RecipientPkScript:  bytes.Clone(recipient.PkScript),
+	}
+	if recipient.Asset != nil {
+		resp.TaprootAssetRoot = bytes.Clone(recipient.Asset.Root[:])
+	}
+
+	return resp
 }
 
 // assetOORInputs bundles the per-input representations built from selected
@@ -1041,9 +1067,45 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 		resp.SelectedInputCount = replay.SelectedInputCount
 		resp.AssetChangeAmount = replay.AssetChangeAmount
 		resp.SenderBtcChangeSat = replay.SenderBtcChangeSat
+		if replay.TaprootAssetRoot != nil {
+			resp.TaprootAssetRoot = bytes.Clone(
+				replay.TaprootAssetRoot[:],
+			)
+			pkScript, err := composedPolicyPkScript(
+				replay.RecipientPolicy,
+				*replay.TaprootAssetRoot,
+			)
+			if err != nil {
+				return nil, true, status.Errorf(codes.DataLoss,
+					"derive asset OOR recipient script: %v",
+					err)
+			}
+			resp.RecipientPkScript = pkScript
+		}
 	}
 
 	return resp, true, nil
+}
+
+// composedPolicyPkScript compiles a serialized uncomposed arkscript policy
+// template, composes it with assetRoot, and returns the resulting P2TR script.
+func composedPolicyPkScript(policyTemplate []byte,
+	assetRoot chainhash.Hash) ([]byte, error) {
+
+	template, err := arkscript.DecodePolicyTemplate(policyTemplate)
+	if err != nil {
+		return nil, err
+	}
+	compiled, err := template.Compile()
+	if err != nil {
+		return nil, err
+	}
+	composed, err := arkscript.ComposeWithSiblingRoot(compiled, assetRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	return composed.PkScript()
 }
 
 // resolveAssetOORRecipientPolicy converts the SendAssetOOR destination oneof

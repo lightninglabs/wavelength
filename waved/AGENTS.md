@@ -280,8 +280,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   lookups (surfaced in `GetUnrollStatus` / `ExitStatus` `phase_detail`), and
   complete once the user attaches a V2 destination via `Unroll` or `Exit`.
   Racing vHTLC recoveries cannot park: `ArmVHTLCRecovery` refuses an asset
-  VTXO without a resolvable destination and `assetVTXOClaimer` fails
-  non-standard policies permanently (`ErrAssetClaimPermanent`) if no
+  VTXO (stored or unmaterialized) without a resolvable destination, rejects
+  asset metadata contradicting a stored descriptor upfront, and
+  `assetVTXOClaimer` fails non-standard policies permanently (`ErrAssetClaimPermanent`) if no
   destination is available. The unroll registry hands a matured asset VTXO to
   `assetVTXOClaimer`, which resolves that destination address first, takes the
   proof path and witness of each issuance from the VTXO's sealed package, reads
@@ -811,7 +812,7 @@ user CLI command, though reachable via the generated devrpc registry
 `wavecli dev daemon send-asset-oor`) sends Taproot Assets out-of-round. It
 validates the request, operator terms (asset admission + `OORCarrierPubKey`),
 and destination policy (`arkscript.ValidatePolicy`), checks idempotency against
-canonical v2 `oor.OutgoingAssetReplay` identity, reserves up to
+canonical v2/v3 `oor.OutgoingAssetReplay` identity, reserves up to
 `tapassets.MaxOORAssetInputs` live asset VTXOs via
 `SelectAndLockAssetVTXOsRequest` (with a single deferred detached-context
 unlock on failure), leases an operator carrier float via authenticated

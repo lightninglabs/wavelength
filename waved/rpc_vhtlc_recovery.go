@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
@@ -68,23 +69,64 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 		return nil, err
 	}
 
-	// Refuse to arm vHTLC recovery for an asset VTXO unless a usable
-	// external V2 destination already exists (either per-VTXO or via
-	// assets.defaultexitaddress): unlike a standard exit leaf, a vHTLC
-	// claim races the counterparty's refund locktime and cannot park
-	// waiting for a destination.
-	if r.server.vtxoStore != nil && r.server.assetClient != nil {
+	// When a local VTXO descriptor already exists, reject any contradiction
+	// between the request's asset metadata and the stored descriptor
+	// upfront (presence, root, ref, or amount) so a mistake is caught
+	// before arming instead of failing inside an escalation race.
+	var storedDesc *vtxo.Descriptor
+	if r.server.vtxoStore != nil {
 		desc, err := r.server.vtxoStore.GetVTXO(ctx, job.VTXOOutpoint)
 		if err != nil && !errors.Is(err, vtxo.ErrVTXONotFound) {
 			return nil, status.Errorf(codes.Internal, "load "+
 				"VTXO: %v", err)
 		}
-		if desc != nil && desc.TaprootAssetRef != "" {
-			if err := r.requireAssetVHTLCExitDestination(
-				ctx, desc,
-			); err != nil {
-				return nil, err
-			}
+		storedDesc = desc
+	}
+	if storedDesc != nil {
+		if job.IsAsset() && storedDesc.TaprootAssetRoot == nil &&
+			storedDesc.TaprootAssetRef == "" {
+			return nil, status.Error(
+				codes.InvalidArgument, "cannot arm asset "+
+					"recovery for plain Bitcoin VTXO",
+			)
+		}
+		descCopy := *storedDesc
+		if err := applyRecoveryAssetMetadata(
+			job, &descCopy,
+		); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "%v",
+				err)
+		}
+	}
+
+	if job.IsAsset() && r.server.assetClient == nil {
+		return nil, status.Error(
+			codes.FailedPrecondition,
+			"Taproot Assets are not enabled",
+		)
+	}
+
+	// Refuse to arm vHTLC recovery for an asset VTXO unless a usable
+	// external V2 destination already exists (either per-VTXO or via
+	// assets.defaultexitaddress): unlike a standard exit leaf, a vHTLC
+	// claim races the counterparty's refund locktime and cannot park
+	// waiting for a destination. Also check job.IsAsset() when the VTXO is
+	// not yet materialized locally (for example, a freshly armed remote
+	// receive vHTLC).
+	var assetDesc *vtxo.Descriptor
+	if storedDesc != nil && storedDesc.TaprootAssetRef != "" {
+		assetDesc = storedDesc
+	} else if job.IsAsset() {
+		assetDesc = &vtxo.Descriptor{
+			Outpoint:        job.VTXOOutpoint,
+			TaprootAssetRef: job.TaprootAssetRef,
+		}
+	}
+	if assetDesc != nil {
+		if err := r.requireAssetVHTLCExitDestination(
+			ctx, assetDesc,
+		); err != nil {
+			return nil, err
 		}
 	}
 
@@ -341,13 +383,21 @@ func recoveryJobFromProto(req *waverpc.ArmVHTLCRecoveryRequest) (
 			"vtxo_outpoint: %w", err)
 	}
 
-	return vhtlcrecovery.RecoveryJob{
-		RequestID:     req.RequestId,
-		SwapID:        cloneRPCBytes(req.SwapId),
-		Direction:     direction,
-		Action:        action,
-		VTXOOutpoint:  outpoint,
-		VTXOAmountSat: req.VtxoAmountSat,
+	assetRoot, err := parseOptionalTaprootAssetRoot(req.TaprootAssetRoot)
+	if err != nil {
+		return vhtlcrecovery.RecoveryJob{}, err
+	}
+
+	job := vhtlcrecovery.RecoveryJob{
+		RequestID:          req.RequestId,
+		SwapID:             cloneRPCBytes(req.SwapId),
+		Direction:          direction,
+		Action:             action,
+		VTXOOutpoint:       outpoint,
+		VTXOAmountSat:      req.VtxoAmountSat,
+		TaprootAssetRoot:   assetRoot,
+		TaprootAssetRef:    req.TaprootAssetRef,
+		TaprootAssetAmount: req.TaprootAssetAmount,
 		SenderPubkey: cloneRPCBytes(
 			req.SenderPubkey,
 		),
@@ -370,7 +420,22 @@ func recoveryJobFromProto(req *waverpc.ArmVHTLCRecoveryRequest) (
 			req.DestinationScript,
 		),
 		MaxFeeRateSatPerKWeight: req.MaxFeeRateSatPerKw,
-	}, nil
+	}
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return vhtlcrecovery.RecoveryJob{}, status.Errorf(
+			codes.InvalidArgument, "%v", err)
+	}
+	if job.TaprootAssetRef != "" {
+		parsedRef, err := tapsdk.ParseAssetRef(job.TaprootAssetRef)
+		if err != nil {
+			return vhtlcrecovery.RecoveryJob{}, status.Errorf(
+				codes.InvalidArgument, "invalid "+
+					"taproot_asset_ref: %v", err)
+		}
+		job.TaprootAssetRef = parsedRef.String()
+	}
+
+	return job, nil
 }
 
 // recoveryDirectionFromProto maps the public direction enum to the durable SQL
@@ -515,6 +580,11 @@ func recoveryStatusToProto(
 		lastError = status.UnrollFailure
 	}
 
+	var taprootAssetRoot []byte
+	if job.TaprootAssetRoot != nil {
+		taprootAssetRoot = cloneRPCBytes(job.TaprootAssetRoot[:])
+	}
+
 	return &waverpc.VHTLCRecoveryStatus{
 		RecoveryId:            job.ID,
 		RequestId:             job.RequestID,
@@ -530,18 +600,21 @@ func recoveryStatusToProto(
 		UnilateralRefundDelay: job.UnilateralRefundDelay,
 		UnilateralRefundWithoutReceiverDelay: job.
 			UnilateralRefundWithoutReceiverDelay,
-		UnrollFound:     status.UnrollFound,
-		UnrollStatus:    unrollPhaseToProto(status.UnrollPhase),
-		SweepTxid:       hashString(status.UnrollSweep),
-		ExitTxid:        txidStringFromBytes(job.ExitTxid),
-		CooperativeTxid: txidStringFromBytes(job.CooperativeTxid),
-		LastError:       lastError,
-		CancelReason:    job.CancelReason,
-		CreatedAtUnix:   job.CreatedAt.Unix(),
-		UpdatedAtUnix:   job.UpdatedAt.Unix(),
-		ArmedAtUnix:     unixPtr(job.ArmedAt),
-		EscalatedAtUnix: unixPtr(job.EscalatedAt),
-		TerminalAtUnix:  unixPtr(job.TerminalAt),
+		TaprootAssetRoot:   taprootAssetRoot,
+		TaprootAssetRef:    job.TaprootAssetRef,
+		TaprootAssetAmount: job.TaprootAssetAmount,
+		UnrollFound:        status.UnrollFound,
+		UnrollStatus:       unrollPhaseToProto(status.UnrollPhase),
+		SweepTxid:          hashString(status.UnrollSweep),
+		ExitTxid:           txidStringFromBytes(job.ExitTxid),
+		CooperativeTxid:    txidStringFromBytes(job.CooperativeTxid),
+		LastError:          lastError,
+		CancelReason:       job.CancelReason,
+		CreatedAtUnix:      job.CreatedAt.Unix(),
+		UpdatedAtUnix:      job.UpdatedAt.Unix(),
+		ArmedAtUnix:        unixPtr(job.ArmedAt),
+		EscalatedAtUnix:    unixPtr(job.EscalatedAt),
+		TerminalAtUnix:     unixPtr(job.TerminalAt),
 	}
 }
 
@@ -560,6 +633,30 @@ func recoveryErrorToStatus(err error) error {
 	default:
 		return status.Errorf(codes.Internal, "%v", err)
 	}
+}
+
+// parseOptionalTaprootAssetRoot parses an optional 32-byte non-zero Taproot
+// Asset commitment sibling root from an RPC request field.
+func parseOptionalTaprootAssetRoot(raw []byte) (*chainhash.Hash, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) != chainhash.HashSize {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"taproot_asset_root must be %d bytes",
+			chainhash.HashSize)
+	}
+
+	var root chainhash.Hash
+	copy(root[:], raw)
+	if root == (chainhash.Hash{}) {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"taproot_asset_root must be non-zero",
+		)
+	}
+
+	return &root, nil
 }
 
 // txidBytesFromString parses a canonical txid string into the byte layout used

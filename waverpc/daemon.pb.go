@@ -3296,8 +3296,20 @@ type GetIndexedVTXOByPkScriptRequest struct {
 	// for one explicit LIVE or SPENT status. Zero preserves immediate reads.
 	// Returned rows still undergo the same proof and expiry authentication.
 	WaitForMatchMs uint32 `protobuf:"varint,4,opt,name=wait_for_match_ms,json=waitForMatchMs,proto3" json:"wait_for_match_ms,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// taproot_asset_root optionally supplies the 32-byte (not all zero) Taproot
+	// Asset commitment sibling root (TapCommitment.TapscriptRoot(nil) in
+	// internal byte order) composed beside policy_template. When set,
+	// policy_template is required and pk_script must match the composed P2TR
+	// script; the daemon commits this root in the signed policy scope proof.
+	//
+	// Note: this lookup proves only that the composed script exists on the
+	// indexer; it does NOT verify an asset transfer package or prove asset
+	// funding. Returned VTXO asset_* fields are operator-reported and
+	// unverified — callers must NOT release a preimage before full incoming
+	// asset package verification succeeds.
+	TaprootAssetRoot []byte `protobuf:"bytes,5,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *GetIndexedVTXOByPkScriptRequest) Reset() {
@@ -3356,6 +3368,13 @@ func (x *GetIndexedVTXOByPkScriptRequest) GetWaitForMatchMs() uint32 {
 		return x.WaitForMatchMs
 	}
 	return 0
+}
+
+func (x *GetIndexedVTXOByPkScriptRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
 }
 
 type GetIndexedVTXOByPkScriptResponse struct {
@@ -4548,8 +4567,19 @@ type SendAssetOORResponse struct {
 	// failed_before_ponr is set only on a replay with status "failed" when
 	// the session provably failed before the point of no return.
 	FailedBeforePonr bool `protobuf:"varint,7,opt,name=failed_before_ponr,json=failedBeforePonr,proto3" json:"failed_before_ponr,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+	// (TapCommitment.TapscriptRoot(nil) in internal byte order) composed into
+	// the recipient asset output. Empty on dry_run, on a failed replay, on a
+	// replay whose session predates a stored replay row, on a legacy v2 replay,
+	// or against an older daemon that does not populate this field.
+	TaprootAssetRoot []byte `protobuf:"bytes,8,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	// recipient_pk_script is the composed P2TR output script created for the
+	// recipient asset output. Empty on dry_run, on a failed replay, on a replay
+	// whose session predates a stored replay row, on a legacy v2 replay, or
+	// against an older daemon that does not populate this field.
+	RecipientPkScript []byte `protobuf:"bytes,9,opt,name=recipient_pk_script,json=recipientPkScript,proto3" json:"recipient_pk_script,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SendAssetOORResponse) Reset() {
@@ -4629,6 +4659,20 @@ func (x *SendAssetOORResponse) GetFailedBeforePonr() bool {
 		return x.FailedBeforePonr
 	}
 	return false
+}
+
+func (x *SendAssetOORResponse) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+func (x *SendAssetOORResponse) GetRecipientPkScript() []byte {
+	if x != nil {
+		return x.RecipientPkScript
+	}
+	return nil
 }
 
 type PrepareOORRequest struct {
@@ -11034,6 +11078,22 @@ type ArmVHTLCRecoveryRequest struct {
 	DestinationScript []byte `protobuf:"bytes,17,opt,name=destination_script,json=destinationScript,proto3" json:"destination_script,omitempty"`
 	// max_fee_rate_sat_per_kw caps the final exit spend fee rate.
 	MaxFeeRateSatPerKw int32 `protobuf:"varint,18,opt,name=max_fee_rate_sat_per_kw,json=maxFeeRateSatPerKw,proto3" json:"max_fee_rate_sat_per_kw,omitempty"`
+	// taproot_asset_root is the optional 32-byte (not all zero) Taproot Asset
+	// commitment sibling root (TapCommitment.TapscriptRoot(nil) in internal
+	// byte order) composed beside the vHTLC policy tree. Must be set together
+	// with taproot_asset_ref and taproot_asset_amount, or all three must be
+	// omitted for plain Bitcoin vHTLCs. Callers targeting mixed-version daemons
+	// must check that the returned status echoes these fields, since older
+	// daemons silently ignore unknown fields and would arm a plain Bitcoin job.
+	TaprootAssetRoot []byte `protobuf:"bytes,19,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	// taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+	// or group key) carried by the vHTLC. Must be set together with
+	// taproot_asset_root and taproot_asset_amount.
+	TaprootAssetRef string `protobuf:"bytes,20,opt,name=taproot_asset_ref,json=taprootAssetRef,proto3" json:"taproot_asset_ref,omitempty"`
+	// taproot_asset_amount is the optional positive number of Taproot Asset
+	// units carried by the vHTLC. Must be set together with taproot_asset_root
+	// and taproot_asset_ref.
+	TaprootAssetAmount uint64 `protobuf:"varint,21,opt,name=taproot_asset_amount,json=taprootAssetAmount,proto3" json:"taproot_asset_amount,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -11190,6 +11250,27 @@ func (x *ArmVHTLCRecoveryRequest) GetDestinationScript() []byte {
 func (x *ArmVHTLCRecoveryRequest) GetMaxFeeRateSatPerKw() int32 {
 	if x != nil {
 		return x.MaxFeeRateSatPerKw
+	}
+	return 0
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetRef() string {
+	if x != nil {
+		return x.TaprootAssetRef
+	}
+	return ""
+}
+
+func (x *ArmVHTLCRecoveryRequest) GetTaprootAssetAmount() uint64 {
+	if x != nil {
+		return x.TaprootAssetAmount
 	}
 	return 0
 }
@@ -11734,8 +11815,18 @@ type VHTLCRecoveryStatus struct {
 	// unilateral_refund_without_receiver_delay is the Ark CSV delay for the
 	// unilateral refund leaf recorded on the recovery row.
 	UnilateralRefundWithoutReceiverDelay int32 `protobuf:"varint,25,opt,name=unilateral_refund_without_receiver_delay,json=unilateralRefundWithoutReceiverDelay,proto3" json:"unilateral_refund_without_receiver_delay,omitempty"`
-	unknownFields                        protoimpl.UnknownFields
-	sizeCache                            protoimpl.SizeCache
+	// taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+	// (TapCommitment.TapscriptRoot(nil) in internal byte order) composed beside
+	// the vHTLC policy tree, or empty for plain Bitcoin vHTLCs.
+	TaprootAssetRoot []byte `protobuf:"bytes,26,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	// taproot_asset_ref is the canonical SDK asset reference carried by the
+	// vHTLC, or empty for plain Bitcoin vHTLCs.
+	TaprootAssetRef string `protobuf:"bytes,27,opt,name=taproot_asset_ref,json=taprootAssetRef,proto3" json:"taproot_asset_ref,omitempty"`
+	// taproot_asset_amount is the number of Taproot Asset units carried by the
+	// vHTLC, or zero for plain Bitcoin vHTLCs.
+	TaprootAssetAmount uint64 `protobuf:"varint,28,opt,name=taproot_asset_amount,json=taprootAssetAmount,proto3" json:"taproot_asset_amount,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *VHTLCRecoveryStatus) Reset() {
@@ -11939,6 +12030,27 @@ func (x *VHTLCRecoveryStatus) GetUnilateralRefundDelay() int32 {
 func (x *VHTLCRecoveryStatus) GetUnilateralRefundWithoutReceiverDelay() int32 {
 	if x != nil {
 		return x.UnilateralRefundWithoutReceiverDelay
+	}
+	return 0
+}
+
+func (x *VHTLCRecoveryStatus) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+func (x *VHTLCRecoveryStatus) GetTaprootAssetRef() string {
+	if x != nil {
+		return x.TaprootAssetRef
+	}
+	return ""
+}
+
+func (x *VHTLCRecoveryStatus) GetTaprootAssetAmount() uint64 {
+	if x != nil {
+		return x.TaprootAssetAmount
 	}
 	return 0
 }
@@ -12791,12 +12903,13 @@ const file_daemon_proto_rawDesc = "" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x16\n" +
 	"\x06pubkey\x18\x02 \x01(\fR\x06pubkey\">\n" +
 	"\x17ReceiveAuthECDHResponse\x12#\n" +
-	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xcc\x01\n" +
+	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xfa\x01\n" +
 	"\x1fGetIndexedVTXOByPkScriptRequest\x12\x1b\n" +
 	"\tpk_script\x18\x01 \x01(\fR\bpkScript\x128\n" +
 	"\rstatus_filter\x18\x02 \x03(\x0e2\x13.waverpc.VTXOStatusR\fstatusFilter\x12'\n" +
 	"\x0fpolicy_template\x18\x03 \x01(\fR\x0epolicyTemplate\x12)\n" +
-	"\x11wait_for_match_ms\x18\x04 \x01(\rR\x0ewaitForMatchMs\"\x99\x01\n" +
+	"\x11wait_for_match_ms\x18\x04 \x01(\rR\x0ewaitForMatchMs\x12,\n" +
+	"\x12taproot_asset_root\x18\x05 \x01(\fR\x10taprootAssetRoot\"\x99\x01\n" +
 	" GetIndexedVTXOByPkScriptResponse\x12!\n" +
 	"\x04vtxo\x18\x01 \x01(\v2\r.waverpc.VTXOR\x04vtxo\x12+\n" +
 	"\x11policy_authorized\x18\x02 \x01(\bR\x10policyAuthorized\x12%\n" +
@@ -12878,7 +12991,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanosB\r\n" +
-	"\vdestination\"\xbf\x02\n" +
+	"\vdestination\"\x9d\x03\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +
 	"\n" +
@@ -12887,7 +13000,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x14selected_input_count\x18\x04 \x01(\rR\x12selectedInputCount\x12.\n" +
 	"\x13asset_change_amount\x18\x05 \x01(\x04R\x11assetChangeAmount\x121\n" +
 	"\x15sender_btc_change_sat\x18\x06 \x01(\x03R\x12senderBtcChangeSat\x12,\n" +
-	"\x12failed_before_ponr\x18\a \x01(\bR\x10failedBeforePonr\"\x80\x01\n" +
+	"\x12failed_before_ponr\x18\a \x01(\bR\x10failedBeforePonr\x12,\n" +
+	"\x12taproot_asset_root\x18\b \x01(\fR\x10taprootAssetRoot\x12.\n" +
+	"\x13recipient_pk_script\x18\t \x01(\fR\x11recipientPkScript\"\x80\x01\n" +
 	"\x11PrepareOORRequest\x12-\n" +
 	"\trecipient\x18\x01 \x01(\v2\x0f.waverpc.OutputR\trecipient\x12<\n" +
 	"\rcustom_inputs\x18\x02 \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\"\xad\x01\n" +
@@ -13364,7 +13479,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0ecurrent_height\x18\n" +
 	" \x01(\x05R\rcurrentHeight\x12\"\n" +
 	"\rexit_cost_sat\x18\v \x01(\x03R\vexitCostSat\x12#\n" +
-	"\rsweep_address\x18\f \x01(\tR\fsweepAddress\"\xd4\x06\n" +
+	"\rsweep_address\x18\f \x01(\tR\fsweepAddress\"\xe0\a\n" +
 	"\x17ArmVHTLCRecoveryRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
@@ -13385,7 +13500,10 @@ const file_daemon_proto_rawDesc = "" +
 	"\x11signer_key_family\x18\x0f \x01(\x05R\x0fsignerKeyFamily\x12(\n" +
 	"\x10signer_key_index\x18\x10 \x01(\x05R\x0esignerKeyIndex\x12-\n" +
 	"\x12destination_script\x18\x11 \x01(\fR\x11destinationScript\x123\n" +
-	"\x17max_fee_rate_sat_per_kw\x18\x12 \x01(\x05R\x12maxFeeRateSatPerKw\"\x8b\x01\n" +
+	"\x17max_fee_rate_sat_per_kw\x18\x12 \x01(\x05R\x12maxFeeRateSatPerKw\x12,\n" +
+	"\x12taproot_asset_root\x18\x13 \x01(\fR\x10taprootAssetRoot\x12*\n" +
+	"\x11taproot_asset_ref\x18\x14 \x01(\tR\x0ftaprootAssetRef\x120\n" +
+	"\x14taproot_asset_amount\x18\x15 \x01(\x04R\x12taprootAssetAmount\"\x8b\x01\n" +
 	"\x18ArmVHTLCRecoveryResponse\x12\x1f\n" +
 	"\vrecovery_id\x18\x01 \x01(\tR\n" +
 	"recoveryId\x12\x18\n" +
@@ -13416,7 +13534,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x1aListVHTLCRecoveriesRequest\x12)\n" +
 	"\x10include_terminal\x18\x01 \x01(\bR\x0fincludeTerminal\"W\n" +
 	"\x1bListVHTLCRecoveriesResponse\x128\n" +
-	"\bstatuses\x18\x01 \x03(\v2\x1c.waverpc.VHTLCRecoveryStatusR\bstatuses\"\xd3\b\n" +
+	"\bstatuses\x18\x01 \x03(\v2\x1c.waverpc.VHTLCRecoveryStatusR\bstatuses\"\xdf\t\n" +
 	"\x13VHTLCRecoveryStatus\x12\x1f\n" +
 	"\vrecovery_id\x18\x01 \x01(\tR\n" +
 	"recoveryId\x12\x1d\n" +
@@ -13447,7 +13565,10 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0frefund_locktime\x18\x16 \x01(\x05R\x0erefundLocktime\x124\n" +
 	"\x16unilateral_claim_delay\x18\x17 \x01(\x05R\x14unilateralClaimDelay\x126\n" +
 	"\x17unilateral_refund_delay\x18\x18 \x01(\x05R\x15unilateralRefundDelay\x12V\n" +
-	"(unilateral_refund_without_receiver_delay\x18\x19 \x01(\x05R$unilateralRefundWithoutReceiverDelay\"\x85\x01\n" +
+	"(unilateral_refund_without_receiver_delay\x18\x19 \x01(\x05R$unilateralRefundWithoutReceiverDelay\x12,\n" +
+	"\x12taproot_asset_root\x18\x1a \x01(\fR\x10taprootAssetRoot\x12*\n" +
+	"\x11taproot_asset_ref\x18\x1b \x01(\tR\x0ftaprootAssetRef\x120\n" +
+	"\x14taproot_asset_amount\x18\x1c \x01(\x04R\x12taprootAssetAmount\"\x85\x01\n" +
 	"\x19SignOutSwapHtlcAckRequest\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1d\n" +
 	"\n" +
