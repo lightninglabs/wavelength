@@ -1032,7 +1032,7 @@ wave ark send inround --to bcrt1p... --amount 5000
 ```
 
 For per-client manual testing under the `arktest` harness, see
-`MANUAL_TESTING.md` at the server (lumos) repo root.
+the manual testing guide that ships with the Ark operator server.
 
 ## Password Handling
 
