@@ -210,9 +210,10 @@ func TestRuntimeRejectsCrossPeerMessages(t *testing.T) {
 	require.Error(
 		t,
 		hub.runtime.HandleChannelReestablish(
-			&lnwire.ChannelReestablish{
+			t.Context(), &lnwire.ChannelReestablish{
 				ChanID: channelID,
 			},
+			false,
 			attacker,
 			func(*chanstate.OpenChannel) (LinkConfig, error) {
 				t.Fatal(

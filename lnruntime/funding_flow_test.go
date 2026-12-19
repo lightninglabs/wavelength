@@ -420,7 +420,10 @@ func (t *fundingFlowTransport) dispatch(messages ...lnwire.Message) error {
 			}
 
 		case *lnwire.ChannelReestablish:
-			go t.deliverReestablish(message)
+			go t.deliverReestablish(message, false)
+
+		case *ReestablishReply:
+			go t.deliverReestablish(message.ChannelReestablish, true)
 
 		case *lnwire.NodeAnnouncement1, *lnwire.ChannelAnnouncement1,
 			*lnwire.ChannelUpdate1:
@@ -438,7 +441,7 @@ func (t *fundingFlowTransport) dispatch(messages ...lnwire.Message) error {
 // deliverReestablish models durable mailbox retry while the remote runtime is
 // still rebuilding its link during a simultaneous restart.
 func (t *fundingFlowTransport) deliverReestablish(
-	message *lnwire.ChannelReestablish) {
+	message *lnwire.ChannelReestablish, reply bool) {
 
 	deadline := time.After(5 * time.Second)
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -446,7 +449,7 @@ func (t *fundingFlowTransport) deliverReestablish(
 
 	for {
 		err := t.remote.runtime.HandleChannelReestablish(
-			message, t.remote.peer,
+			context.Background(), message, reply, t.remote.peer,
 			func(*chanstate.OpenChannel) (LinkConfig, error) {
 				cfg := testLinkConfig(
 					t.remote.peer, t.remote.failures,

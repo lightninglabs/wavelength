@@ -52,13 +52,18 @@ type PeerEvent struct {
 
 	// Payload is one BOLT message, including its message type.
 	Payload []byte
+
+	// ReestablishReply marks a channel_reestablish that a replacement
+	// link sent in answer to the peer's own.
+	ReestablishReply bool
 }
 
 // Envelope returns the protobuf body that carries this event over the peer
 // mailbox.
 func (e PeerEvent) Envelope() *arkchannelrpc.PeerMessageEnvelope {
 	return &arkchannelrpc.PeerMessageEnvelope{
-		BoltMessage: append([]byte(nil), e.Payload...),
+		BoltMessage:      append([]byte(nil), e.Payload...),
+		ReestablishReply: e.ReestablishReply,
 	}
 }
 
@@ -134,10 +139,14 @@ func (t *DurablePeerTransport) SendMessages(_ bool,
 			return fmt.Errorf("lnd peer message identity is empty")
 		}
 
+		// The reply mark has no place in lnd's encoding, so it
+		// travels in the envelope beside the BOLT bytes.
+		_, reply := message.(*ReestablishReply)
 		event := PeerEvent{
-			Identity:       identity,
-			CorrelationKey: t.cfg.CorrelationKey,
-			Payload:        payload,
+			Identity:         identity,
+			CorrelationKey:   t.cfg.CorrelationKey,
+			Payload:          payload,
+			ReestablishReply: reply,
 		}
 		if err := t.cfg.Sender.SendPeerEvent(
 			context.Background(), event,
@@ -196,7 +205,8 @@ func DecodePeerMessageBody(body *anypb.Any) (lnwire.Message, error) {
 }
 
 // UnmarshalPeerEnvelope decodes one serialized peer message envelope and the
-// lnd wire message inside it.
+// lnd wire message inside it. A channel_reestablish marked as a reply is
+// returned as a ReestablishReply.
 func UnmarshalPeerEnvelope(payload []byte) (lnwire.Message, error) {
 	envelope := &arkchannelrpc.PeerMessageEnvelope{}
 	if err := proto.Unmarshal(payload, envelope); err != nil {
@@ -206,8 +216,16 @@ func UnmarshalPeerEnvelope(payload []byte) (lnwire.Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode lnd peer message: %w", err)
 	}
+	if !envelope.GetReestablishReply() {
+		return message, nil
+	}
 
-	return message, nil
+	reestablish, ok := message.(*lnwire.ChannelReestablish)
+	if !ok {
+		return nil, fmt.Errorf("lnd peer reply mark on %T", message)
+	}
+
+	return &ReestablishReply{ChannelReestablish: reestablish}, nil
 }
 
 // PeerMessageRoute returns the mailbox service and method used for native lnd
