@@ -643,16 +643,27 @@ func (n *ChannelNegotiator) finishFunding(ctx context.Context,
 			"safety barrier")
 	}
 
-	return n.FinishActivation(ctx, id, terms, source, backing)
+	return n.finishActivation(ctx, id, terms, source, backing, true)
 }
 
-// FinishActivation tells the hub that the funding OOR finalized and waits for
-// both lnd links to activate. It is the funder's ActivateChannel action, so a
-// restart or an expired caller replays it; the hub only learns OORFinalized
-// here, and both remote calls are idempotent.
+// FinishActivation is the funder's ActivateChannel action. It tells the hub
+// that the funding OOR finalized and checks both lnd links once, returning
+// errChannelNotYetActive while either is down. A restart or an expired caller
+// replays it; the hub only learns OORFinalized here, and both remote calls are
+// idempotent. It does not wait, because the resume worker that runs it also
+// serves any newer action on the row, such as the source-expiry handoff.
 func (n *ChannelNegotiator) FinishActivation(ctx context.Context,
 	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
 	backing arkchannel.Backing) error {
+
+	return n.finishActivation(ctx, id, terms, source, backing, false)
+}
+
+// finishActivation sends OORFinalized to the hub, then either waits for both
+// links, as the funding call does, or checks them once.
+func (n *ChannelNegotiator) finishActivation(ctx context.Context,
+	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
+	backing arkchannel.Backing, wait bool) error {
 
 	if err := validateFundingRequest(ctx, id, terms, source); err != nil {
 		return err
@@ -664,8 +675,19 @@ func (n *ChannelNegotiator) FinishActivation(ctx context.Context,
 	); err != nil {
 		return err
 	}
+	if wait {
+		return n.waitForChannelActive(ctx, terms, backing)
+	}
 
-	return n.waitForChannelActive(ctx, terms, backing)
+	ready, err := n.channelActiveOnce(ctx, terms, backing)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errChannelNotYetActive
+	}
+
+	return nil
 }
 
 // PrepareChannelRecovery copies the finalized source package to both
@@ -801,6 +823,23 @@ func (n *ChannelNegotiator) waitForChannelActive(ctx context.Context,
 	}, func(ctx context.Context) (bool, error) {
 		return n.local.ChannelActive(ctx, terms, backing)
 	})
+}
+
+// channelActiveOnce evaluates both endpoints' activation once, local first as
+// waitForBoth does.
+func (n *ChannelNegotiator) channelActiveOnce(ctx context.Context,
+	terms arkchannel.Terms, backing arkchannel.Backing) (bool, error) {
+
+	localReady, err := n.local.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return false, err
+	}
+	remoteReady, err := n.remote.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return false, err
+	}
+
+	return localReady && remoteReady, nil
 }
 
 // waitForBoth evaluates local and remote durable facts until both hold.

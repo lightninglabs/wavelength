@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -40,6 +41,7 @@ type statusPollFundingBackend struct {
 	finalized     atomic.Bool
 	notReadyPolls atomic.Int32
 	active        atomic.Bool
+	activePolls   atomic.Int32
 	cancelled     atomic.Bool
 }
 
@@ -165,7 +167,12 @@ func (b *statusPollFundingBackend) FundingFinalized(context.Context,
 func (b *statusPollFundingBackend) ChannelActive(context.Context,
 	arkchannel.Terms, arkchannel.Backing) (bool, error) {
 
-	return b.active.Load(), nil
+	if !b.active.Load() {
+		return false, nil
+	}
+
+	// A real link needs a moment after the virtual confirmation.
+	return b.activePolls.Add(-1) < 0, nil
 }
 
 // CancelBacking accepts the unused cancellation edge.
@@ -184,6 +191,7 @@ type statusPollCounterparty struct {
 	key         *btcec.PrivateKey
 	readyAfter  int32
 	fundingPoll atomic.Int32
+	linkDown    atomic.Bool
 
 	mu               sync.Mutex
 	localService     *arkchannel.Service
@@ -238,11 +246,12 @@ func (p *statusPollCounterparty) FundingFinalized(context.Context,
 	return p.fundingPoll.Add(1) >= p.readyAfter, nil
 }
 
-// ChannelActive reports the remote link active after recovery coordination.
-func (*statusPollCounterparty) ChannelActive(context.Context, arkchannel.Terms,
-	arkchannel.Backing) (bool, error) {
+// ChannelActive reports the remote link active after recovery coordination,
+// unless the test holds it down.
+func (p *statusPollCounterparty) ChannelActive(context.Context,
+	arkchannel.Terms, arkchannel.Backing) (bool, error) {
 
-	return true, nil
+	return !p.linkDown.Load(), nil
 }
 
 // ApplyChannelEvent acknowledges peer evidence only after checking that local
@@ -519,6 +528,35 @@ func TestFundingStatusPollingDoesNotReopenChannel(t *testing.T) {
 	require.Equal(t, int32(1), edges.activations.Load())
 }
 
+// TestFundingOpenWaitsForLinkAfterNestedActivation proves the funding call
+// still succeeds when the links come up only after the confirmation. The real
+// service runs the nested action chain inline, so the funder's activation
+// action runs inside the call before either link is up; that must leave the
+// action pending for the call's own wait, not fail the open.
+func TestFundingOpenWaitsForLinkAfterNestedActivation(t *testing.T) {
+	t.Parallel()
+
+	terms, source, clientKey, hubKey := statusPollChannel(t)
+	coordinator := statusPollCoordinator(t)
+	backend := newStatusPollFundingBackend(
+		t, terms.PendingChannelID, terms.Capacity,
+	)
+	backend.activePolls.Store(3)
+	remote := &statusPollCounterparty{
+		party: arkchannel.PartyHub,
+		key:   hubKey,
+	}
+	service, _ := statusPollService(
+		t, coordinator, terms, clientKey, backend, remote,
+		&statusPollRecoveryManager{},
+	)
+	remote.localService = service
+
+	record, err := service.PromoteVTXO(t.Context(), terms, source)
+	require.NoError(t, err)
+	require.Equal(t, arkchannel.PhaseActive, record.Snapshot.Phase)
+}
+
 // TestCancelChannelNotifiesAfterLocalCleanup proves an authenticated OOR abort
 // reaches the peer only after this endpoint removed its native lnd reservation.
 func TestCancelChannelNotifiesAfterLocalCleanup(t *testing.T) {
@@ -678,6 +716,35 @@ func TestRecoveryResumeDoesNotRecursivelyPrepare(t *testing.T) {
 func TestActivationResumeReplaysHubBarrier(t *testing.T) {
 	t.Parallel()
 
+	coordinator, terms, clientKey, hubKey := activatingStatusPollChannel(t)
+
+	backend := newStatusPollFundingBackend(
+		t, terms.PendingChannelID, terms.Capacity,
+	)
+	remote := &statusPollCounterparty{
+		party: arkchannel.PartyHub,
+		key:   hubKey,
+	}
+	service, edges := statusPollService(
+		t, coordinator, terms, clientKey, backend, remote,
+		&statusPollRecoveryManager{},
+	)
+	remote.localService = service
+
+	record, err := service.ResumeChannelAction(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), edges.activations.Load())
+	require.Equal(t, 1, remote.oorFinalizedCount())
+	require.Equal(t, arkchannel.PhaseActive, record.Snapshot.Phase)
+}
+
+// activatingStatusPollChannel persists a client-funded channel in Activating,
+// as it is after a restart that follows recording OORFinalized and recovery.
+func activatingStatusPollChannel(t *testing.T) (*arkchannel.Coordinator,
+	arkchannel.Terms, *btcec.PrivateKey, *btcec.PrivateKey) {
+
+	t.Helper()
+
 	terms, source, clientKey, hubKey := statusPollChannel(t)
 	coordinator := statusPollCoordinator(t)
 	bootstrap, err := arkchannel.NewService(
@@ -727,6 +794,17 @@ func TestActivationResumeReplaysHubBarrier(t *testing.T) {
 		t, arkchannel.PhaseActivating, beforeRestart.Snapshot.Phase,
 	)
 
+	return coordinator, terms, clientKey, hubKey
+}
+
+// TestActivationResumeDoesNotWaitForPeerLink proves the funder's activation
+// action checks the links once. With the peer's link down it returns a
+// retryable error at once, so the worker that runs it stays free for a newer
+// action on the same row instead of polling until the link comes up.
+func TestActivationResumeDoesNotWaitForPeerLink(t *testing.T) {
+	t.Parallel()
+
+	coordinator, terms, clientKey, hubKey := activatingStatusPollChannel(t)
 	backend := newStatusPollFundingBackend(
 		t, terms.PendingChannelID, terms.Capacity,
 	)
@@ -734,16 +812,23 @@ func TestActivationResumeReplaysHubBarrier(t *testing.T) {
 		party: arkchannel.PartyHub,
 		key:   hubKey,
 	}
-	service, edges := statusPollService(
+	remote.linkDown.Store(true)
+	service, _ := statusPollService(
 		t, coordinator, terms, clientKey, backend, remote,
 		&statusPollRecoveryManager{},
 	)
 	remote.localService = service
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := service.ResumeChannelAction(ctx, terms.ID)
+	require.ErrorIs(t, err, errChannelNotYetActive)
+	require.NoError(t, ctx.Err())
+
+	// Once the peer's link is up, the next replay completes activation.
+	remote.linkDown.Store(false)
 	record, err := service.ResumeChannelAction(t.Context(), terms.ID)
 	require.NoError(t, err)
-	require.Equal(t, int32(1), edges.activations.Load())
-	require.Equal(t, 1, remote.oorFinalizedCount())
 	require.Equal(t, arkchannel.PhaseActive, record.Snapshot.Phase)
 }
 
