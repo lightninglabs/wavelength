@@ -26,7 +26,7 @@ All `*.pb.go` files are generated — never edit directly; regenerate with
   `lib/tree.Tree`; `TreeFromProto` takes `WithMaxTreeNodes` to bound the
   deserialized node count (`DefaultMaxTreeNodes` = 5,000). Both carry a
   `lib/tree.AssetTreeContext` across the wire via `VTXOTree.asset_ref` and the
-  per-node `signing_tweak` / `asset_amount` / `asset_commitment_root` fields,
+  per-node `input_asset_root` / `asset_amount` / `asset_commitment_root` fields,
   and `TreeFromProto` recomputes every node's `FinalKey` (it no longer returns
   nodes with a nil `FinalKey` for the caller to materialize).
 - `OutpointFromProto`/`ToProto`, `TxOutFromProto`/`ToProto`,
@@ -92,7 +92,7 @@ distinction.
   two in step: a shape rejected by one and accepted by the other is a
   gap, not a difference in trust level.
 - **Asset trees are all-or-nothing on the wire.** Any per-node asset field
-  (`signing_tweak`, `asset_amount`, `asset_commitment_root`) without a
+  (`input_asset_root`, `asset_amount`, `asset_commitment_root`) without a
   `VTXOTree.asset_ref` is rejected, so a sender cannot smuggle asset material
   into a tree that decodes as Bitcoin-only. `asset_ref` must round-trip
   `tapsdk.ParseAssetRef` in canonical encoding — a non-canonical spelling of the
@@ -100,10 +100,12 @@ distinction.
   produce two identities for one asset. `TreeToProto` runs the same validation
   on the way out, so a malformed asset context fails at the sender.
 - **Asset nodes derive `FinalKey` from the asset signing tweak.** When an asset
-  context is present, `TreeFromProto` tweaks with
-  `AssetTreeContext.SigningTweak(node.Input)` instead of
-  `sweep_tapscript_root`. Using the sweep root on an asset tree yields keys that
-  fail `VerifySigned`.
+  context is present, `TreeFromProto` tweaks with `Tree.SigningTweak(node)`,
+  which is `TapBranch(sweep_tapscript_root, input_asset_root)`, instead of
+  `sweep_tapscript_root` alone. Using the sweep root on an asset tree yields
+  keys that fail `VerifySigned`. The wire carries no tweak: field 7, the old
+  `signing_tweak`, is reserved, because a tweak taken as given can hide a
+  script path beside the sweep leaf.
 - `ValidateFlowVersion` must reject any `FlowVersion` other than the
   versions this build implements (currently only `FlowVersionV1`); never
   make it permissive by default.

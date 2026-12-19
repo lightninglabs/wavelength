@@ -152,9 +152,12 @@ key.
 Before it creates any MuSig2 session, the FSM also verifies every retained
 tree edge. For each child transaction, the parent output at the child's index
 must equal the taproot script derived from that child's cosigners and signing
-tweak. Bitcoin trees use their common sweep root; asset trees use the child's
-per-node asset signing tweak. Outpoint linkage and value conservation alone do
-not prove that the declared child signers can spend an interior output.
+tweak. Bitcoin trees use their common sweep root; asset trees derive each
+tweak from the sweep root and the asset root of the output the node spends,
+so no output can commit to a script path beside the sweep leaf. The batch
+output is checked by the same rule. Outpoint linkage and value conservation
+alone do not prove that the declared child signers can spend an interior
+output.
 
 Client trees are essential for constructing MuSig2 sessions and must be
 persisted alongside final VTXOs, as spending a VTXO off-chain requires proving

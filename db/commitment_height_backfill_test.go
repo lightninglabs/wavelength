@@ -218,7 +218,7 @@ func TestBackfillFragmentKeyBindsProof(t *testing.T) {
 	ctx := tree.NewAssetTreeContext()
 	ctx.SetAssetRef("synthetic-asset")
 	ctx.SetNodeAssetAmount(root, 7)
-	ctx.SetSigningTweak(root.Input, bytes.Repeat([]byte{1}, 32))
+	ctx.SetInputAssetRoot(root.Input, bytes.Repeat([]byte{1}, 32))
 	ctx.SetLeafAssetRoot(root.Input, bytes.Repeat([]byte{2}, 32))
 	ctx.SetSealedPackage(root.Input, []byte{3})
 	original.TreePath.AssetContext = ctx
@@ -320,8 +320,8 @@ func TestBackfillFragmentKeyBindsProof(t *testing.T) {
 			},
 			false,
 		},
-		{"asset tweak", func(a *vtxo.Ancestry) {
-			a.TreePath.AssetContext.SetSigningTweak(
+		{"input asset root", func(a *vtxo.Ancestry) {
+			a.TreePath.AssetContext.SetInputAssetRoot(
 				root.Input,
 				bytes.Repeat(
 					[]byte{5}, 32,

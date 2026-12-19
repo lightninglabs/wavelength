@@ -18,45 +18,17 @@ import (
 
 // leanKnownDivergences lists every Lean vector on which the asset tree
 // checks are known to disagree with the model, keyed by vector ID, with the
-// exact difference the replay reports. Each entry is a tree whose node
-// signing tweak commits to a script leaf other than the operator's sweep
-// leaf. AssetTreeContext.Validate only checks that a tweak is 32 bytes, and
-// ValidateChildScripts derives each child's expected output script from that
-// same tweak, so the client accepts an output that anyone can spend through
-// the extra leaf before expiry.
-var leanKnownDivergences = map[string]leanvectors.Divergence{
-	"asset_tree/spendable-root": {
-		Diff: leanUnboundAccepted,
-		Reason: "root tweak commits to an OP_TRUE leaf beside its " +
-			"asset root",
-	},
-	"asset_tree/spendable-branch": {
-		Diff: leanUnboundAccepted,
-		Reason: "branch tweak commits to an OP_TRUE leaf beside " +
-			"its asset root",
-	},
-	"asset_tree/spendable-leaf": {
-		Diff: leanUnboundAccepted,
-		Reason: "leaf tweak commits to an OP_TRUE leaf beside its " +
-			"asset root",
-	},
-	"asset_tree/opaque-branch": {
-		Diff: leanUnboundAccepted,
-		Reason: "branch tweak is an opaque 32-byte value with no " +
-			"sweep leaf preimage",
-	},
-}
-
-// leanUnboundAccepted is the difference the replay reports when the child
-// script check accepts a tree the intended check refuses as unbound.
-const leanUnboundAccepted = "scripts accepted, want unbound"
+// exact difference the replay reports. It is empty: every node's signing tweak
+// is derived from the sweep leaf and the node's input asset root, so an output
+// that commits to any other script leaf fails the script check.
+var leanKnownDivergences = map[string]leanvectors.Divergence{}
 
 // leanTreeErrors maps each Lean tree rejection class to the message its Go
 // site produces. The checks wrap these with the path to the failing node.
 var leanTreeErrors = map[string]*regexp.Regexp{
 	"noAmount": regexp.MustCompile(`node \S+ has no asset amount$`),
 	"tweakLength": regexp.MustCompile(
-		`node \S+ signing tweak must be 32 bytes$`,
+		`node \S+ input asset root must be 32 bytes$`,
 	),
 	"leafRoot": regexp.MustCompile(
 		`leaf \S+ asset commitment root must be 32 bytes$`,
@@ -77,10 +49,13 @@ var leanTreeErrors = map[string]*regexp.Regexp{
 		`output value \d+ does not equal input value \d+$`,
 	),
 
-	// unbound has no production site yet. Any rejection that names the
-	// node's signing tweak counts, so a fix that refuses an unbound tweak
-	// clears the known divergences rather than moving them.
-	"unbound": regexp.MustCompile(`signing tweak`),
+	// unbound is the script check refusing an output whose key does not
+	// derive from the derived signing tweak, at the batch output or at a
+	// child output.
+	"unbound": regexp.MustCompile(
+		`script does not match (root|child) cosigners and signing ` +
+			`tweak$`,
+	),
 }
 
 // leanTreeNode is one node of a tree vector, children in output order.
@@ -111,6 +86,12 @@ func leanTapBranch(a, b chainhash.Hash) chainhash.Hash {
 	return *chainhash.TaggedHash(chainhash.TagTapBranch, a[:], b[:])
 }
 
+// leanSweepLeaf is the tap hash of the sweep leaf every replayed tree uses.
+var leanSweepLeaf = txscript.NewBaseTapLeaf([]byte{
+	txscript.OP_16, txscript.OP_CHECKSEQUENCEVERIFY, txscript.OP_DROP,
+	txscript.OP_TRUE,
+}).TapHash()
+
 // leanTreeBuilder turns an abstract tree vector into a real tree.
 type leanTreeBuilder struct {
 	t        *testing.T
@@ -122,34 +103,37 @@ type leanTreeBuilder struct {
 // builtNode is a node whose input is assigned once its parent's TXID is
 // known.
 type builtNode struct {
-	node     *Node
-	spec     leanTreeNode
-	index    int
-	tweak    []byte
-	value    int64
-	children []*builtNode
+	node      *Node
+	spec      leanTreeNode
+	index     int
+	tweak     []byte
+	assetRoot []byte
+	value     int64
+	children  []*builtNode
 }
 
-// tweakFor renders the abstract tweak of node index as bytes. The bound
-// tweak is the one the asset tree materializer builds: the sweep leaf beside
-// the node's asset root.
+// leanAssetRoot is the asset root of the output that funds node index.
+func leanAssetRoot(index int) chainhash.Hash {
+	return chainhash.HashH([]byte(fmt.Sprintf("asset-root-%d", index)))
+}
+
+// tweakFor renders the abstract tweak of node index as the tweak its funding
+// output commits to. The bound tweak is the one the asset tree materializer
+// builds: the sweep leaf beside the node's asset root. The asset context only
+// ever records that asset root, so every other kind is an output the client
+// must refuse.
 func (b *leanTreeBuilder) tweakFor(kind string, index int) []byte {
-	assetRoot := chainhash.HashH(
-		[]byte(
-			fmt.Sprintf("asset-root-%d", index),
-		),
-	)
-	sweepLeaf := txscript.NewBaseTapLeaf([]byte{
-		txscript.OP_16, txscript.OP_CHECKSEQUENCEVERIFY,
-		txscript.OP_DROP, txscript.OP_TRUE,
-	}).TapHash()
+	assetRoot := leanAssetRoot(index)
 	opTrueLeaf := txscript.NewBaseTapLeaf([]byte{txscript.OP_TRUE}).
 		TapHash()
 
 	var tweak chainhash.Hash
 	switch kind {
-	case "bound":
-		tweak = leanTapBranch(sweepLeaf, assetRoot)
+	// A short tweak is a short asset root in the context, which the
+	// context check refuses before any output is derived, so the output
+	// itself is bound.
+	case "bound", "short":
+		tweak = leanTapBranch(leanSweepLeaf, assetRoot)
 
 	case "spendable":
 		tweak = leanTapBranch(opTrueLeaf, assetRoot)
@@ -157,14 +141,22 @@ func (b *leanTreeBuilder) tweakFor(kind string, index int) []byte {
 	case "opaque":
 		tweak = chainhash.HashH([]byte(fmt.Sprintf("opaque-%d", index)))
 
-	case "short":
-		return bytes.Repeat([]byte{0x01}, chainhash.HashSize-1)
-
 	default:
 		b.t.Fatalf("unknown Lean tweak %q", kind)
 	}
 
 	return tweak[:]
+}
+
+// assetRootFor renders the input asset root the context records for node
+// index. Only a short tweak changes it.
+func assetRootFor(kind string, index int) []byte {
+	assetRoot := leanAssetRoot(index)
+	if kind == "short" {
+		return assetRoot[:chainhash.HashSize-1]
+	}
+
+	return assetRoot[:]
 }
 
 // build creates the node, its outputs, and its subtree, bottom up, and
@@ -182,9 +174,10 @@ func (b *leanTreeBuilder) build(spec leanTreeNode) *builtNode {
 			},
 			Children: make(map[uint32]*Node),
 		},
-		spec:  spec,
-		index: index,
-		tweak: b.tweakFor(spec.Tweak, index),
+		spec:      spec,
+		index:     index,
+		tweak:     b.tweakFor(spec.Tweak, index),
+		assetRoot: assetRootFor(spec.Tweak, index),
 	}
 
 	var total int64
@@ -228,14 +221,10 @@ func (b *leanTreeBuilder) build(spec leanTreeNode) *builtNode {
 }
 
 // childScript is the parent output that funds child: P2TR of the child's
-// cosigners under the child's own tweak, as ValidateChildScripts expects. A
-// tweak it cannot use gets a placeholder, which the context check rejects
-// first.
+// cosigners under the tweak the vector gives it.
 func (b *leanTreeBuilder) childScript(child *builtNode) []byte {
 	key, err := ComputeFinalKey(child.node.CoSigners, child.tweak)
-	if err != nil {
-		return []byte{txscript.OP_1, txscript.OP_DATA_32}
-	}
+	require.NoError(b.t, err)
 	script, err := txscript.PayToTaprootScript(key)
 	require.NoError(b.t, err)
 
@@ -246,11 +235,13 @@ func (b *leanTreeBuilder) childScript(child *builtNode) []byte {
 func (b *leanTreeBuilder) assign(built *builtNode, input wire.OutPoint) {
 	built.node.Input = input
 	b.ctx.SetNodeAssetAmount(built.node, built.spec.Amount)
-	b.ctx.SetSigningTweak(input, built.tweak)
+	b.ctx.SetInputAssetRoot(input, built.assetRoot)
 
+	// The leaf asset root is the root of the leaf's own VTXO output, so it
+	// differs from every input asset root.
 	assetRoot := chainhash.HashH(
 		[]byte(
-			fmt.Sprintf("asset-root-%d", built.index),
+			fmt.Sprintf("leaf-asset-root-%d", built.index),
 		),
 	)
 	switch built.spec.Root {
@@ -290,7 +281,8 @@ func buildLeanTree(t *testing.T, spec leanTreeNode) *Tree {
 		BatchOutput: wire.NewTxOut(
 			root.value, builder.childScript(root),
 		),
-		AssetContext: builder.ctx,
+		SweepTapscriptRoot: leanSweepLeaf[:],
+		AssetContext:       builder.ctx,
 	}
 }
 
@@ -325,11 +317,12 @@ func matchLeanTreeResult(check string, result leanvectors.Result,
 }
 
 // TestLeanAssetVectors replays the Lean asset tree vectors through
-// ValidateValueConservation and ValidateChildScripts, which runs
-// AssetTreeContext.Validate first. The scripts expectation is the intended
-// check, which also requires every node tweak to commit only to the sweep
-// leaf and the node's asset root. The set of disagreements must equal
-// leanKnownDivergences exactly.
+// ValidateValueConservation and ValidateScripts, which runs
+// AssetTreeContext.Validate first and then checks the batch output and every
+// child output. The scripts expectation is the intended check, which also
+// requires every node tweak to commit only to the sweep leaf and the node's
+// asset root. The set of disagreements must equal leanKnownDivergences
+// exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()
 
@@ -343,7 +336,7 @@ func TestLeanAssetVectors(t *testing.T) {
 			"value", v.Value, tree.ValidateValueConservation(),
 		)
 		if scriptsDiff := matchLeanTreeResult(
-			"scripts", v.Scripts, tree.ValidateChildScripts(),
+			"scripts", v.Scripts, tree.ValidateScripts(),
 		); scriptsDiff != "" {
 
 			diff += scriptsDiff

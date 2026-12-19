@@ -1,6 +1,7 @@
 package round
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -91,14 +92,25 @@ func newBoundAssetVTXOFixture(t *testing.T,
 	leafScript, err := txscript.PayToTaprootScript(composed.OutputKey())
 	require.NoError(t, err)
 
-	rootTweak := chainhash.HashH([]byte("batch asset root"))
+	// The batch output commits to the sweep leaf beside the batch asset
+	// root, the only tweak the client derives for the root.
+	sweepLeaf, err := arkscript.UnilateralCSVTimeoutTapLeaf(
+		h.operatorPubKey, 1008,
+	)
+	require.NoError(t, err)
+	sweepRoot := sweepLeaf.TapHash()
+	batchAssetRoot := chainhash.HashH([]byte("batch asset root"))
+	rootTweak, err := tree.AssetSigningTweak(
+		sweepRoot[:], batchAssetRoot[:],
+	)
+	require.NoError(t, err)
 	rootKey, err := tree.ComputeFinalKey(
 		tree.UniqueCosigners(
 			[]*btcec.PublicKey{
 				h.clientPubKey, h.operatorPubKey,
 			},
 		),
-		rootTweak[:],
+		rootTweak,
 	)
 	require.NoError(t, err)
 	batchScript, err := txscript.PayToTaprootScript(rootKey)
@@ -122,11 +134,6 @@ func newBoundAssetVTXOFixture(t *testing.T,
 		},
 	}
 
-	sweepLeaf, err := arkscript.UnilateralCSVTimeoutTapLeaf(
-		h.operatorPubKey, 1008,
-	)
-	require.NoError(t, err)
-	sweepRoot := sweepLeaf.TapHash()
 	assetTree, err := tree.NewTree(
 		wire.OutPoint{Hash: commitment.TxHash()}, commitment.TxOut[0],
 		[]tree.LeafDescriptor{{
@@ -139,7 +146,9 @@ func newBoundAssetVTXOFixture(t *testing.T,
 	assetContext := tree.NewAssetTreeContext()
 	assetContext.SetAssetRef(request.AssetRef)
 	assetContext.SetNodeAssetAmount(assetTree.Root, request.AssetAmount)
-	assetContext.SetSigningTweak(assetTree.Root.Input, rootTweak[:])
+	assetContext.SetInputAssetRoot(
+		assetTree.Root.Input, batchAssetRoot[:],
+	)
 	assetContext.SetLeafAssetRoot(assetTree.Root.Input, assetRoot[:])
 	assetTree.AssetContext = assetContext
 
@@ -293,14 +302,14 @@ func TestValidateVTXOTreeBindingUsesAssetRoot(t *testing.T) {
 	)
 
 	wrongRoot := chainhash.HashH([]byte("wrong batch asset root"))
-	fixture.tree.AssetContext.SetSigningTweak(
+	fixture.tree.AssetContext.SetInputAssetRoot(
 		fixture.tree.Root.Input, wrongRoot[:],
 	)
 	require.ErrorContains(
 		t, validateVTXOTreeBinding(
 			fixture.commitmentTx.UnsignedTx, trees,
 		),
-		"recomputed tree root",
+		"batch output script does not match root cosigners",
 	)
 }
 
@@ -374,4 +383,240 @@ func TestCommitmentTxReceivedRejectsUnverifiedAssetVTXO(t *testing.T) {
 			)
 		})
 	}
+}
+
+// hostileBitcoinTreeFixture is a round in which the operator places a Bitcoin
+// client's leaf in an asset tree whose batch output hides an OP_TRUE leaf
+// inside the root's asset root.
+type hostileBitcoinTreeFixture struct {
+	intent       BoardingIntent
+	request      types.VTXORequest
+	commitmentTx *psbt.Packet
+	tree         *tree.Tree
+	sweepRoot    chainhash.Hash
+	commitLeaf   chainhash.Hash
+}
+
+// newHostileBitcoinTreeFixture builds the hostile round. The asset root is
+// TapBranch(OP_TRUE leaf, x) and the batch output is tweaked by
+// TapBranch(sweep leaf, asset root), so the tree's own script check passes.
+func newHostileBitcoinTreeFixture(t *testing.T,
+	h *boardingTestHarness) *hostileBitcoinTreeFixture {
+
+	t.Helper()
+
+	intent := h.newTestBoardingIntent()
+	request := h.newTestVTXORequestForIntent(intent)
+	leafScript, err := request.EffectivePkScript()
+	require.NoError(t, err)
+
+	sweepLeaf, err := arkscript.UnilateralCSVTimeoutTapLeaf(
+		h.operatorPubKey, 1008,
+	)
+	require.NoError(t, err)
+	sweepRoot := sweepLeaf.TapHash()
+	commitLeaf := chainhash.HashH([]byte("commitment leaf"))
+	opTrueLeaf := txscript.NewBaseTapLeaf([]byte{txscript.OP_TRUE})
+	hiddenRoot := arkscript.TapBranchHash(opTrueLeaf.TapHash(), commitLeaf)
+	rootTweak, err := tree.AssetSigningTweak(sweepRoot[:], hiddenRoot[:])
+	require.NoError(t, err)
+	rootKey, err := tree.ComputeFinalKey(
+		tree.UniqueCosigners(
+			[]*btcec.PublicKey{
+				h.clientPubKey, h.operatorPubKey,
+			},
+		),
+		rootTweak,
+	)
+	require.NoError(t, err)
+	batchScript, err := txscript.PayToTaprootScript(rootKey)
+	require.NoError(t, err)
+
+	commitment := wire.NewMsgTx(3)
+	commitment.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: intent.Outpoint,
+	})
+	commitment.AddTxOut(&wire.TxOut{
+		Value:    int64(request.Amount),
+		PkScript: batchScript,
+	})
+	commitment.AddTxOut(arkscript.AnchorOutput())
+	packet, err := psbt.NewFromUnsignedTx(commitment)
+	require.NoError(t, err)
+	packet.Inputs[0] = psbt.PInput{
+		WitnessUtxo: &wire.TxOut{
+			Value:    int64(intent.ChainInfo.Amount),
+			PkScript: intent.Address.Address.ScriptAddress(),
+		},
+	}
+
+	hostileTree, err := tree.NewTree(
+		wire.OutPoint{Hash: commitment.TxHash()}, commitment.TxOut[0],
+		[]tree.LeafDescriptor{{
+			Amount:      request.Amount,
+			PkScript:    leafScript,
+			CoSignerKey: request.SigningKey.PubKey,
+		}}, h.operatorPubKey, sweepRoot[:], 2,
+	)
+	require.NoError(t, err)
+	assetContext := tree.NewAssetTreeContext()
+	assetContext.SetAssetRef(
+		tapsdk.AssetRefFromAssetID(tapsdk.AssetID{1}).String(),
+	)
+	assetContext.SetNodeAssetAmount(hostileTree.Root, 500)
+	assetContext.SetInputAssetRoot(hostileTree.Root.Input, hiddenRoot[:])
+	leafRoot := chainhash.HashH([]byte("leaf asset root"))
+	assetContext.SetLeafAssetRoot(hostileTree.Root.Input, leafRoot[:])
+	hostileTree.AssetContext = assetContext
+
+	return &hostileBitcoinTreeFixture{
+		intent:       intent,
+		request:      request,
+		commitmentTx: packet,
+		tree:         hostileTree,
+		sweepRoot:    sweepRoot,
+		commitLeaf:   commitLeaf,
+	}
+}
+
+// spendBatchOutputThroughOPTrue spends the batch output, which funds the
+// client's leaf, through the hidden OP_TRUE leaf with no signature.
+func (f *hostileBitcoinTreeFixture) spendBatchOutputThroughOPTrue(
+	t *testing.T) error {
+
+	t.Helper()
+
+	opTrue := []byte{txscript.OP_TRUE}
+	internalKey, err := tree.ComputeInternalKey(f.tree.Root.CoSigners)
+	require.NoError(t, err)
+	controlBlock := txscript.ControlBlock{
+		InternalKey: internalKey,
+		LeafVersion: txscript.BaseLeafVersion,
+		InclusionProof: bytes.Join(
+			[][]byte{
+				f.commitLeaf[:],
+				f.sweepRoot[:],
+			},
+			nil,
+		),
+	}
+	outputKey := txscript.ComputeTaprootOutputKey(
+		internalKey, controlBlock.RootHash(opTrue),
+	)
+
+	// A compressed key with an odd y coordinate is prefixed with 0x03.
+	controlBlock.OutputKeyYIsOdd = outputKey.SerializeCompressed()[0] ==
+		0x03
+	controlBytes, err := controlBlock.ToBytes()
+	require.NoError(t, err)
+
+	output := f.tree.BatchOutput
+	spend := wire.NewMsgTx(2)
+	spend.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: f.tree.BatchOutpoint,
+		Witness:          wire.TxWitness{opTrue, controlBytes},
+	})
+	spend.AddTxOut(arkscript.AnchorOutput())
+	prevOuts := txscript.NewCannedPrevOutputFetcher(
+		output.PkScript, output.Value,
+	)
+	engine, err := txscript.NewEngine(
+		output.PkScript, spend, 0, txscript.StandardVerifyFlags, nil,
+		txscript.NewTxSigHashes(spend, prevOuts), output.Value,
+		prevOuts,
+	)
+	require.NoError(t, err)
+
+	return engine.Execute()
+}
+
+// TestCommitmentTxReceivedRefusesBitcoinVTXOInAssetTree checks that a client
+// with a Bitcoin VTXO request refuses an asset tree at commitment validation,
+// before it sends a nonce or any signature. A Bitcoin request runs no asset
+// proof, so nothing would bind the tree's asset roots: this tree passes its
+// script check, yet anyone can spend the output funding the client's leaf
+// through an OP_TRUE leaf hidden in the root's asset root.
+func TestCommitmentTxReceivedRefusesBitcoinVTXOInAssetTree(t *testing.T) {
+	t.Parallel()
+
+	h := newTestHarness(t)
+	fixture := newHostileBitcoinTreeFixture(t, h)
+	trees := map[int]*tree.Tree{0: fixture.tree}
+
+	// The hostile tree is bound to the commitment and passes the script
+	// check, and its batch output is spendable without a signature.
+	require.NoError(
+		t, validateVTXOTreeBinding(
+			fixture.commitmentTx.UnsignedTx, trees,
+		),
+	)
+	require.NoError(t, fixture.spendBatchOutputThroughOPTrue(t))
+
+	roundID := testRoundIDTr("bitcoin-in-asset-tree")
+	h.withState(&CommitmentTxReceivedState{
+		RoundID:       roundID,
+		CommitmentTx:  fixture.commitmentTx,
+		TxID:          fixture.commitmentTx.UnsignedTx.TxHash(),
+		SweepDelay:    1008,
+		SweepKey:      h.operatorPubKey,
+		VTXOTreePaths: trees,
+		Intents: Intents{
+			Boarding: []BoardingIntent{fixture.intent},
+			VTXOs:    []types.VTXORequest{fixture.request},
+		},
+		ClientTrees: make(map[SignerKey]*tree.Tree),
+	})
+
+	_, err := h.sendEvent(&CommitmentTxBuilt{
+		RoundID:       roundID,
+		Tx:            fixture.commitmentTx,
+		VTXOTreePaths: trees,
+	})
+	require.NoError(t, err)
+	failed := assertStateType[*ClientFailedState](h)
+	require.Contains(t, failed.Reason, "VTXT validation failed")
+	require.ErrorContains(
+		t, failed.Error, "Bitcoin VTXO request in an asset tree",
+	)
+}
+
+// TestValidateRequestedVTXOMatchesTreeKind checks that each request is
+// matched only to a tree of its own kind, so a round holding both a Bitcoin
+// and an asset tree still finds each request's tree.
+func TestValidateRequestedVTXOMatchesTreeKind(t *testing.T) {
+	t.Parallel()
+
+	h := newTestHarness(t)
+	assetFixture := newBoundAssetVTXOFixture(t, h)
+	bitcoinFixture := newHostileBitcoinTreeFixture(t, h)
+
+	// Stripping the asset context leaves an ordinary Bitcoin tree for the
+	// Bitcoin request.
+	bitcoinTree := bitcoinFixture.tree
+	bitcoinTree.AssetContext = nil
+	bitcoinRequest := bitcoinFixture.request
+
+	_, err := validateRequestedVTXO(
+		assetFixture.tree, bitcoinRequest, bitcoinRequest.Amount,
+		h.operatorPubKey,
+	)
+	require.ErrorContains(t, err, "Bitcoin VTXO request in an asset tree")
+	_, err = validateRequestedVTXO(
+		bitcoinTree, assetFixture.request, assetFixture.request.Amount,
+		h.operatorPubKey,
+	)
+	require.ErrorContains(t, err, "asset VTXO requires an asset tree")
+
+	clientTree, err := validateRequestedVTXO(
+		bitcoinTree, bitcoinRequest, bitcoinRequest.Amount,
+		h.operatorPubKey,
+	)
+	require.NoError(t, err)
+	require.Nil(t, clientTree.AssetContext)
+	clientTree, err = validateRequestedVTXO(
+		assetFixture.tree, assetFixture.request,
+		assetFixture.request.Amount, h.operatorPubKey,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, clientTree.AssetContext)
 }

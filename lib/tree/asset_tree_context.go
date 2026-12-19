@@ -19,19 +19,23 @@ type AssetTreeContext struct {
 	amountsByInput map[wire.OutPoint]uint64
 
 	leafRootsByInput map[wire.OutPoint][]byte
-	tweaksByInput    map[wire.OutPoint][]byte
-	packagesByInput  map[wire.OutPoint][]byte
-	assetRef         string
+
+	// Each node's signing tweak is derived from the asset root of the
+	// output it spends, so the context records that root and never a
+	// tweak.
+	inputRootsByInput map[wire.OutPoint][]byte
+	packagesByInput   map[wire.OutPoint][]byte
+	assetRef          string
 }
 
 // NewAssetTreeContext returns an empty asset tree context.
 func NewAssetTreeContext() *AssetTreeContext {
 	return &AssetTreeContext{
-		amountsByNode:    make(map[*Node]uint64),
-		amountsByInput:   make(map[wire.OutPoint]uint64),
-		leafRootsByInput: make(map[wire.OutPoint][]byte),
-		tweaksByInput:    make(map[wire.OutPoint][]byte),
-		packagesByInput:  make(map[wire.OutPoint][]byte),
+		amountsByNode:     make(map[*Node]uint64),
+		amountsByInput:    make(map[wire.OutPoint]uint64),
+		leafRootsByInput:  make(map[wire.OutPoint][]byte),
+		inputRootsByInput: make(map[wire.OutPoint][]byte),
+		packagesByInput:   make(map[wire.OutPoint][]byte),
 	}
 }
 
@@ -55,14 +59,17 @@ func (c *AssetTreeContext) NodeAssetAmount(node *Node) uint64 {
 	return c.amountsByInput[node.Input]
 }
 
-// SetSigningTweak records the taproot tweak for a tree transaction.
-func (c *AssetTreeContext) SetSigningTweak(input wire.OutPoint, tweak []byte) {
-	c.tweaksByInput[input] = append([]byte(nil), tweak...)
+// SetInputAssetRoot records the Taproot Asset commitment leaf hash of the
+// output a tree transaction spends. The transaction's signing tweak is
+// derived from it and the sweep leaf, see AssetSigningTweak.
+func (c *AssetTreeContext) SetInputAssetRoot(input wire.OutPoint, root []byte) {
+	c.inputRootsByInput[input] = append([]byte(nil), root...)
 }
 
-// SigningTweak returns the taproot tweak for a tree transaction.
-func (c *AssetTreeContext) SigningTweak(input wire.OutPoint) []byte {
-	return append([]byte(nil), c.tweaksByInput[input]...)
+// InputAssetRoot returns the Taproot Asset commitment leaf hash of the output
+// a tree transaction spends.
+func (c *AssetTreeContext) InputAssetRoot(input wire.OutPoint) []byte {
+	return append([]byte(nil), c.inputRootsByInput[input]...)
 }
 
 // SetSealedPackage records a tree transaction's sealed transfer package.
@@ -85,8 +92,8 @@ func (c *AssetTreeContext) cloneForRoot(root *Node) *AssetTreeContext {
 	clone.SetAssetRef(c.assetRef)
 	for node := range root.NodesIter() {
 		clone.SetNodeAssetAmount(node, c.NodeAssetAmount(node))
-		clone.SetSigningTweak(
-			node.Input, c.SigningTweak(node.Input),
+		clone.SetInputAssetRoot(
+			node.Input, c.InputAssetRoot(node.Input),
 		)
 		clone.SetLeafAssetRoot(
 			node.Input, c.LeafAssetRoot(node.Input),
@@ -116,7 +123,8 @@ func (c *AssetTreeContext) IsEmpty() bool {
 	}
 
 	return len(c.amountsByNode) == 0 && len(c.amountsByInput) == 0 &&
-		len(c.leafRootsByInput) == 0 && len(c.tweaksByInput) == 0 &&
+		len(c.leafRootsByInput) == 0 &&
+		len(c.inputRootsByInput) == 0 &&
 		len(c.packagesByInput) == 0 && c.assetRef == ""
 }
 
@@ -178,10 +186,10 @@ func (c *AssetTreeContext) validateNode(node *Node) (uint64, error) {
 		return 0, fmt.Errorf("node %s has no asset amount", node.Input)
 	}
 
-	tweak := c.SigningTweak(node.Input)
-	if len(tweak) != chainhash.HashSize {
-		return 0, fmt.Errorf("node %s signing tweak must be %d bytes",
-			node.Input, chainhash.HashSize)
+	inputRoot := c.InputAssetRoot(node.Input)
+	if len(inputRoot) != chainhash.HashSize {
+		return 0, fmt.Errorf("node %s input asset root must be "+
+			"%d bytes", node.Input, chainhash.HashSize)
 	}
 
 	leafRoot := c.LeafAssetRoot(node.Input)
@@ -217,13 +225,6 @@ func (c *AssetTreeContext) validateNode(node *Node) (uint64, error) {
 	}
 
 	return amount, nil
-}
-
-// tweakLookup returns the signing tweak for a node's input.
-func (c *AssetTreeContext) tweakLookup() func(*Node) []byte {
-	return func(node *Node) []byte {
-		return c.SigningTweak(node.Input)
-	}
 }
 
 // aggregateAssetAmounts records the asset amount of every subtree.

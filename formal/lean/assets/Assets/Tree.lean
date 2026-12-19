@@ -5,17 +5,21 @@ Asset VTXO tree checks and the tweak binding they omit.
 
 Transcribes `lib/tree/asset_tree_context.go` (`AssetTreeContext.Validate`),
 `lib/tree/value.go` (`ValidateValueConservation`), and `lib/tree/scripts.go`
-(`ValidateChildScripts`) over an abstract tree.
+(`ValidateChildScripts`) over an abstract tree, as they stood before the tweak
+binding fix. Production now derives every tweak as
+TapBranch(sweepLeaf, nodeAssetRoot) from a recorded asset root, so its
+script check (`ValidateScripts`) matches `validateScriptsIntended`; the Go
+replay of the vectors is the evidence.
 
 Every node output of an asset tree is P2TR(MuSig2(cosigners), tweak), where
 the tweak is the taproot merkle root of the output's script tree. The
 materializer builds that root as TapBranch(sweepLeaf, nodeAssetRoot)
 (`tapassets/tree_materializer.go`), so the only script paths are the
 operator's time-locked sweep leaf and the asset commitment, which has no
-spendable script. The Go checks only require each tweak to be 32 bytes and
-each child output script to match the child's own tweak, so nothing ties the
-tweak to that script tree. The model makes the script tree explicit:
-`Tweak.paths` lists the script leaves a tweak commits to.
+spendable script. The Go checks before the fix required only that each tweak
+be 32 bytes and each child output script match the child's own tweak, so
+nothing tied the tweak to that script tree. The model makes the script tree
+explicit: `Tweak.paths` lists the script leaves a tweak commits to.
 -/
 set_option linter.deprecated false
 

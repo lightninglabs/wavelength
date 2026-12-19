@@ -286,10 +286,22 @@ state transitions and validation rules live under [Invariants](#invariants).
 - **A leave's own-wallet flag is local-only.** `types.LeaveRequest.DestinationOwnWallet` rides from the wallet through `roundLedgerOutflows` into `RoundLedgerOutflow.ProceedsOwnWallet` and on to `ledger.VTXOSentMsg`. It is never serialized onto the join-round wire; the operator has no business knowing whose wallet a leave pays. A nil leave request keeps the conservative false.
 - **A flagged leave must be nameable on-chain.** `roundLedgerOutflows` resolves `ProceedsVout` by matching the leave's script and its quoted, fee-adjusted amount (`Intents.LeaveAmount`, the value the commitment transaction actually carries) against the commitment transaction, and drops the flag entirely when there is no commitment tx, no match, or more than one. `emitVTXOsReceived` stages a `leave_proceeds` `UTXOCreatedMsg` at that outpoint so a later boarding deposit funded by those coins can reverse their credit. A proceeds credit with no outpoint could never be reversed, so failing closed is the safe direction.
 - **Every VTXO tree edge is script-bound before signing.** Commitment
-  validation recomputes each retained parent output from the child cosigners
-  and the applicable Bitcoin or asset signing tweak before creating MuSig2
-  sessions. A tree with valid outpoint links, values, root, and leaf still
-  fails if any interior output cannot be spent by its declared child.
+  validation (`Tree.ValidateScripts`) recomputes the batch output and each
+  retained parent output from the spending node's cosigners and the
+  applicable Bitcoin or asset signing tweak before creating MuSig2 sessions.
+  An asset tweak is always derived as `TapBranch(sweepRoot, inputAssetRoot)`,
+  never taken from the operator, so no output can hide a script path beside
+  the sweep leaf. A tree with valid outpoint links, values, root, and leaf
+  still fails if any output cannot be spent by its declared spender.
+- **A Bitcoin VTXO request refuses an asset tree.** An asset tweak hashes
+  an operator-sent asset root, and only the asset VTXO proof binds that root
+  to a real Taproot Asset commitment. A Bitcoin request runs no asset proof,
+  so `validateRequestedVTXO` refuses any tree with an `AssetContext` for it.
+  Otherwise an operator could hide an OP_TRUE leaf inside an asset root on a
+  Bitcoin client's path, and the client would sign the tree. The check runs
+  in `CommitmentTxReceivedState`, before any nonce or signature; a mixed round
+  still matches each request to a tree of its own kind.
+  `setClientVTXOAssetState` repeats it at confirmation as a second guard.
 - **Accepted attempts have a durable deadline.** Admission persists an absolute
   expiry in `round_admission_deadlines` before cancelling registration's timer.
   `AdmissionTimeout` defaults to 30 minutes. Quote expiry only bounds the

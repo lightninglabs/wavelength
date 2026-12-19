@@ -6,8 +6,8 @@ Asset tree vectors. Three shapes (a lone leaf, a root with two leaves, and a
 depth-two tree with four leaves) each get every single-node mutation of the
 amount, tweak length, root entry, and Bitcoin slack. Named vectors place a
 spendable or opaque tweak at the root, a branch, and a leaf of the deep
-shape; the production checks accept those, and the intended check refuses
-them.
+shape; the checks before the tweak binding fix accepted those, and the
+intended check, which production now matches, refuses them.
 -/
 namespace Assets
 
