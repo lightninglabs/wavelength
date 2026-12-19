@@ -640,3 +640,73 @@ func TestRefreshVTXOsFreeWindowAssetOnly(t *testing.T) {
 		require.Zero(t, *resp.FeeEstimate.EstimatedTotalFeeSat)
 	})
 }
+
+// TestVTXOExpiryConfigAssetPolicy verifies that vtxoExpiryConfig fails closed
+// when Taproot Assets are disabled and dynamically reads the asset carrier
+// floor and operatorAdmitsAsset from cached operator terms when enabled.
+func TestVTXOExpiryConfigAssetPolicy(t *testing.T) {
+	t.Parallel()
+
+	admittedRef := tapsdk.AssetRefFromAssetID(tapsdk.AssetID{0x31}).String()
+	otherRef := tapsdk.AssetRefFromAssetID(tapsdk.AssetID{0x32}).String()
+
+	t.Run("disabled assets leave asset callbacks nil", func(t *testing.T) {
+		t.Parallel()
+
+		srv := &Server{cfg: &Config{}}
+		srv.storeOperatorTerms(&types.OperatorTerms{
+			MinVTXOAmount:           1_000,
+			AssetCarrierFloor:       330,
+			FreeRefreshWindowBlocks: 144,
+			AssetRefs:               []string{admittedRef},
+		})
+
+		cfg := srv.vtxoExpiryConfig()
+		require.Nil(t, cfg.MinAssetRefreshAmount)
+		require.Nil(t, cfg.CanAutoRefreshAsset)
+		require.Equal(t, btcutil.Amount(1_000), cfg.MinRefreshAmount())
+		require.Equal(t, uint32(144), cfg.FreeRefreshWindow())
+	})
+
+	t.Run("enabled assets track live operator terms", func(t *testing.T) {
+		t.Parallel()
+
+		srv := &Server{
+			cfg: &Config{
+				Assets: &AssetsConfig{
+					Enabled: true,
+				},
+			},
+		}
+		srv.storeOperatorTerms(&types.OperatorTerms{
+			MinVTXOAmount:           1_000,
+			AssetCarrierFloor:       330,
+			FreeRefreshWindowBlocks: 144,
+			AssetRefs:               []string{admittedRef},
+		})
+
+		cfg := srv.vtxoExpiryConfig()
+		require.NotNil(t, cfg.MinAssetRefreshAmount)
+		require.NotNil(t, cfg.CanAutoRefreshAsset)
+		require.Equal(
+			t, btcutil.Amount(330), cfg.MinAssetRefreshAmount(),
+		)
+		require.True(t, cfg.CanAutoRefreshAsset(admittedRef))
+		require.False(t, cfg.CanAutoRefreshAsset(otherRef))
+
+		// Updating cached operator terms immediately changes admission
+		// and carrier floor without recreating ExpiryConfig.
+		srv.storeOperatorTerms(&types.OperatorTerms{
+			MinVTXOAmount:           2_000,
+			AssetCarrierFloor:       500,
+			FreeRefreshWindowBlocks: 288,
+			AssetRefs:               []string{otherRef},
+		})
+		require.Equal(
+			t, btcutil.Amount(500), cfg.MinAssetRefreshAmount(),
+		)
+		require.False(t, cfg.CanAutoRefreshAsset(admittedRef))
+		require.True(t, cfg.CanAutoRefreshAsset(otherRef))
+		require.Equal(t, uint32(288), cfg.FreeRefreshWindow())
+	})
+}
