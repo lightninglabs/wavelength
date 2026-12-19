@@ -5,6 +5,7 @@ package systest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -48,9 +49,12 @@ import (
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lnrpc/walletrpc"
+	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -387,6 +391,7 @@ type indexedOOROutput struct {
 	assetAmount      uint64
 	arkPSBT          []byte
 	checkpointPSBTs  [][]byte
+	ancestryPackages []*arkrpc.OORSessionPackage
 	assetTransfer    []byte
 	ancestryPaths    []*arkrpc.AncestryPath
 }
@@ -394,8 +399,11 @@ type indexedOOROutput struct {
 // submittedOORSession stores the submit request and cosigned Ark PSBT between
 // SubmitPackage and FinalizePackage.
 type submittedOORSession struct {
-	req         *oorpb.SubmitPackageRequest
-	cosignedArk []byte
+	req            *oorpb.SubmitPackageRequest
+	cosignedArk    []byte
+	spentOutpoints []wire.OutPoint
+	floatOutIdx    int
+	floatChangeVal int64
 }
 
 // assetOORTestOperator wraps fakeMailboxServer with real Taproot OOR
@@ -410,12 +418,17 @@ type assetOORTestOperator struct {
 	mailboxAddr string
 	mailbox     *fakeMailboxServer
 
-	mu                  sync.Mutex
-	fixture             *assetOORRoundFixture
-	registeredByHex     map[string]string
-	submittedByID       map[chainhash.Hash]*submittedOORSession
-	indexedOutputs      []indexedOOROutput
-	nextEventIDByScript map[string]uint64
+	mu                    sync.Mutex
+	fixture               *assetOORRoundFixture
+	activeFloatOutpoint   wire.OutPoint
+	activeFloatValueSat   int64
+	leaseCount            int
+	registeredByHex       map[string]string
+	submittedByID         map[chainhash.Hash]*submittedOORSession
+	indexedOutputs        []indexedOOROutput
+	ancestryPkgsBySession map[chainhash.Hash][]*arkrpc.OORSessionPackage
+	sealedArkPkgBySession map[chainhash.Hash][]byte
+	nextEventIDByScript   map[string]uint64
 }
 
 // newAssetOORTestOperator starts a fake operator configured for asset OOR
@@ -470,6 +483,10 @@ func newAssetOORTestOperator(t *testing.T,
 		mailbox:         mailbox,
 		registeredByHex: make(map[string]string),
 		submittedByID:   make(map[chainhash.Hash]*submittedOORSession),
+		ancestryPkgsBySession: make(
+			map[chainhash.Hash][]*arkrpc.OORSessionPackage,
+		),
+		sealedArkPkgBySession: make(map[chainhash.Hash][]byte),
 	}
 
 	mailbox.mu.Lock()
@@ -486,6 +503,24 @@ func (o *assetOORTestOperator) installRoundFixture(f *assetOORRoundFixture) {
 	defer o.mu.Unlock()
 
 	o.fixture = f
+	o.activeFloatOutpoint = f.floatOutpoint
+	o.activeFloatValueSat = f.floatValueSat
+}
+
+func (o *assetOORTestOperator) getLeaseCount() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.leaseCount
+}
+
+func (o *assetOORTestOperator) getSealedArkPackage(
+	sessionID chainhash.Hash) []byte {
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return bytes.Clone(o.sealedArkPkgBySession[sessionID])
 }
 
 // handleEnvelope intercepts operator and indexer mailbox RPCs required for an
@@ -595,14 +630,17 @@ func (o *assetOORTestOperator) handleLeaseOORCarrier(
 
 	o.mu.Lock()
 	f := o.fixture
+	floatOP := o.activeFloatOutpoint
+	floatVal := o.activeFloatValueSat
+	o.leaseCount++
 	o.mu.Unlock()
 	if f == nil {
 		return fmt.Errorf("round fixture not installed")
 	}
 
 	resp := &arkrpc.LeaseOORCarrierResponse{
-		Outpoint:           f.floatOutpoint.String(),
-		ValueSat:           f.floatValueSat,
+		Outpoint:           floatOP.String(),
+		ValueSat:           floatVal,
 		VtxoPolicyTemplate: bytes.Clone(f.floatPolicy),
 		PkScript:           bytes.Clone(f.floatPkScript),
 		ExpiresAtUnix:      time.Now().Add(5 * time.Minute).Unix(),
@@ -644,6 +682,8 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 
 	o.mu.Lock()
 	f := o.fixture
+	floatOP := o.activeFloatOutpoint
+	floatVal := o.activeFloatValueSat
 	o.mu.Unlock()
 	if f == nil {
 		return fmt.Errorf("round fixture not installed")
@@ -654,13 +694,17 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 	// plan.OperatorChange reclaiming all spent asset carriers, and no plain
 	// sender Bitcoin change output.
 	var (
-		assetInputs  []oortx.CarrierInput
-		assetOutputs int
-		floatOutputs int
-		floatValue   btcutil.Amount
+		assetInputs    []oortx.CarrierInput
+		spentOutpoints []wire.OutPoint
+		assetOutputs   int
+		floatOutputs   int
+		floatValue     btcutil.Amount
+		floatOutIdx    = -1
 	)
 	for _, cp := range checkpoints {
-		if cp.UnsignedTx.TxIn[0].PreviousOutPoint == f.floatOutpoint {
+		spentOP := cp.UnsignedTx.TxIn[0].PreviousOutPoint
+		spentOutpoints = append(spentOutpoints, spentOP)
+		if spentOP == floatOP {
 			continue
 		}
 		assetInputs = append(assetInputs, oortx.CarrierInput{
@@ -684,12 +728,13 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 		}
 		floatOutputs++
 		floatValue = btcutil.Amount(r.ValueSat)
+		floatOutIdx = i
 	}
 	expectedPlan, err := oortx.PlanAssetCarriers(oortx.CarrierPlanRequest{
 		Inputs:            assetInputs,
 		NewAssetLeafCount: assetOutputs,
 		OutputFloor:       btcutil.Amount(assetOORMinVTXOSat),
-		LeaseValue:        btcutil.Amount(f.floatValueSat),
+		LeaseValue:        btcutil.Amount(floatVal),
 	})
 	if err != nil {
 		return fmt.Errorf("plan expected carriers: %w", err)
@@ -718,8 +763,7 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 				err)
 		}
 
-		isFloat := cp.UnsignedTx.TxIn[0].PreviousOutPoint ==
-			f.floatOutpoint
+		isFloat := cp.UnsignedTx.TxIn[0].PreviousOutPoint == floatOP
 		if err := signTaprootScriptInput(
 			cp, 0, o.operatorKey,
 		); err != nil {
@@ -779,8 +823,11 @@ func (o *assetOORTestOperator) handleSubmitPackage(
 	}
 	o.mu.Lock()
 	o.submittedByID[sessionID] = &submittedOORSession{
-		req:         clonedReq,
-		cosignedArk: bytes.Clone(arkRaw),
+		req:            clonedReq,
+		cosignedArk:    bytes.Clone(arkRaw),
+		spentOutpoints: spentOutpoints,
+		floatOutIdx:    floatOutIdx,
+		floatChangeVal: int64(floatValue),
 	}
 	o.mu.Unlock()
 
@@ -845,17 +892,26 @@ func (o *assetOORTestOperator) handleFinalizePackage(
 	submitReq := submitted.req
 
 	// Build ancestry paths spanning both the asset tree (with
-	// BatchAssetRoot) and the operator carrier float tree.
+	// BatchAssetRoot) and the operator carrier float tree using the actual
+	// checkpoint input indices of this Ark transaction.
+	numAssetInputs := len(checkpoints) - 1
+	assetInputIndices := make([]uint32, numAssetInputs)
+	for i := range numAssetInputs {
+		assetInputIndices[i] = uint32(i)
+	}
+	floatInputIndices := []uint32{uint32(numAssetInputs)}
 	assetAncestry, err := buildProtoAncestryPath(
 		f.assetTree, f.commitTxID, f.commitHeight,
-		o.operatorKey.PubKey(), assetOORBatchSweepDelay, []uint32{0, 1},
+		o.operatorKey.PubKey(), assetOORBatchSweepDelay,
+		assetInputIndices,
 	)
 	if err != nil {
 		return fmt.Errorf("build asset ancestry path: %w", err)
 	}
 	floatAncestry, err := buildProtoAncestryPath(
 		f.floatTree, f.commitTxID, f.commitHeight,
-		o.operatorKey.PubKey(), assetOORBatchSweepDelay, []uint32{2},
+		o.operatorKey.PubKey(), assetOORBatchSweepDelay,
+		floatInputIndices,
 	)
 	if err != nil {
 		return fmt.Errorf("build float ancestry path: %w", err)
@@ -869,6 +925,52 @@ func (o *assetOORTestOperator) handleFinalizePackage(
 	var pushes []pendingPush
 
 	o.mu.Lock()
+	// Collect ancestor OOR packages from any OOR-derived spent inputs plus
+	// this session's package so multi-hop indexer lookups carry complete
+	// proof chains.
+	var ancestryPkgs []*arkrpc.OORSessionPackage
+	seenAnc := make(map[chainhash.Hash]struct{})
+	for _, spentOP := range submitted.spentOutpoints {
+		for _, anc := range o.ancestryPkgsBySession[spentOP.Hash] {
+			var ancID chainhash.Hash
+			copy(ancID[:], anc.GetSessionId())
+			if _, ok := seenAnc[ancID]; ok {
+				continue
+			}
+			seenAnc[ancID] = struct{}{}
+			ancestryPkgs = append(ancestryPkgs, anc)
+		}
+	}
+	thisPkg := &arkrpc.OORSessionPackage{
+		SessionId:       bytes.Clone(sessionID[:]),
+		ArkPsbt:         bytes.Clone(submitted.cosignedArk),
+		CheckpointPsbts: cloneByteSlices(req.FinalCheckpointPsbts),
+	}
+	ancestryPkgs = append(ancestryPkgs, thisPkg)
+	o.ancestryPkgsBySession[sessionID] = ancestryPkgs
+
+	if len(submitReq.TaprootAssetTransfer) > 0 {
+		var transfer oortx.TaprootAssetTransfer
+		if err := transfer.UnmarshalBinary(
+			submitReq.TaprootAssetTransfer,
+		); err == nil {
+
+			o.sealedArkPkgBySession[sessionID] = bytes.Clone(
+				transfer.ArkPackage,
+			)
+		}
+	}
+
+	// Advance the active carrier float to this session's operator change
+	// output so subsequent OORs can lease the fresh float cleanly.
+	if submitted.floatOutIdx >= 0 {
+		o.activeFloatOutpoint = wire.OutPoint{
+			Hash:  sessionID,
+			Index: uint32(submitted.floatOutIdx),
+		}
+		o.activeFloatValueSat = submitted.floatChangeVal
+	}
+
 	for outIdx, rec := range submitReq.RecipientOutputs {
 		if outIdx >= len(arkPkt.UnsignedTx.TxOut) {
 			o.mu.Unlock()
@@ -932,8 +1034,9 @@ func (o *assetOORTestOperator) handleFinalizePackage(
 			checkpointPSBTs: cloneByteSlices(
 				req.FinalCheckpointPsbts,
 			),
-			assetTransfer: assetTransfer,
-			ancestryPaths: ancestryPaths,
+			ancestryPackages: ancestryPkgs,
+			assetTransfer:    assetTransfer,
+			ancestryPaths:    ancestryPaths,
 		}
 		o.indexedOutputs = append(o.indexedOutputs, out)
 
@@ -1010,6 +1113,12 @@ func (o *assetOORTestOperator) handleListOORRecipientEventsByScript(
 		if out.eventID <= req.AfterEventId {
 			continue
 		}
+		var ancestorPkgs []*arkrpc.OORSessionPackage
+		if len(out.ancestryPackages) > 1 {
+			ancestorPkgs = out.ancestryPackages[:len(
+				out.ancestryPackages,
+			)-1]
+		}
 		events = append(events, &arkrpc.OORRecipientEvent{
 			RecipientPkScript: bytes.Clone(out.composedPkScript),
 			EventId:           out.eventID,
@@ -1020,6 +1129,7 @@ func (o *assetOORTestOperator) handleListOORRecipientEventsByScript(
 			CheckpointPsbts: cloneByteSlices(
 				out.checkpointPSBTs,
 			),
+			AncestorPackages:     ancestorPkgs,
 			VtxoPolicyTemplate:   bytes.Clone(out.policyTemplate),
 			TaprootAssetRoot:     bytes.Clone(out.assetRoot),
 			TaprootAssetRef:      out.assetRef,
@@ -1077,23 +1187,17 @@ func (o *assetOORTestOperator) handleListVTXOsByScripts(
 				CreatedHeight:     f.commitHeight,
 				BatchExpiryHeight: f.batchExpiry,
 				RelativeExpiry:    assetOORExitDelay,
-				ChainDepth:        1,
+				ChainDepth: uint32(
+					len(out.ancestryPackages),
+				),
 				OperatorPubkey: o.operatorKey.PubKey().
 					SerializeCompressed(),
 				ConstructionVersion: 1,
 				AncestryPaths:       out.ancestryPaths,
-				AncestryPackages: []*arkrpc.OORSessionPackage{{
-					SessionId: bytes.Clone(
-						out.sessionID[:],
-					),
-					ArkPsbt: bytes.Clone(out.arkPSBT),
-					CheckpointPsbts: cloneByteSlices(
-						out.checkpointPSBTs,
-					),
-				}},
-				TaprootAssetRoot:   bytes.Clone(out.assetRoot),
-				TaprootAssetRef:    out.assetRef,
-				TaprootAssetAmount: out.assetAmount,
+				AncestryPackages:    out.ancestryPackages,
+				TaprootAssetRoot:    bytes.Clone(out.assetRoot),
+				TaprootAssetRef:     out.assetRef,
+				TaprootAssetAmount:  out.assetAmount,
 			})
 		}
 	}
@@ -1185,47 +1289,9 @@ func signTaprootScriptInput(pkt *psbt.Packet, inputIdx int,
 func attachCheckpointCollabLeaf(cp *psbt.Packet,
 	desc *oorpb.OORSigningDescriptor) error {
 
-	if desc == nil || len(desc.VtxoPolicyTemplate) == 0 {
-		return fmt.Errorf("missing vtxo policy template")
-	}
-
-	template, err := arkscript.DecodePolicyTemplate(desc.VtxoPolicyTemplate)
+	info, err := resolveCheckpointSpendInfo(desc)
 	if err != nil {
-		return fmt.Errorf("decode vtxo policy: %w", err)
-	}
-	params, err := arkscript.DecodeStandardVTXOParams(template)
-	if err != nil {
-		return fmt.Errorf("decode standard vtxo params: %w", err)
-	}
-	policy, err := arkscript.NewVTXOPolicy(
-		params.OwnerKey, params.OperatorKey, params.ExitDelay,
-	)
-	if err != nil {
-		return fmt.Errorf("build vtxo policy: %w", err)
-	}
-	info, err := policy.CollabSpendInfo()
-	if err != nil {
-		return fmt.Errorf("collab spend info: %w", err)
-	}
-	if len(desc.TaprootAssetRoot) > 0 {
-		root, err := chainhash.NewHash(desc.TaprootAssetRoot)
-		if err != nil {
-			return fmt.Errorf("parse asset root: %w", err)
-		}
-		leafIdx := policy.ScriptIndex(info.WitnessScript)
-		if leafIdx < 0 {
-			return fmt.Errorf("collab leaf index not found")
-		}
-		composed, err := arkscript.ComposeWithSiblingRoot(
-			policy.CompiledPolicy, *root,
-		)
-		if err != nil {
-			return fmt.Errorf("compose asset root: %w", err)
-		}
-		info, err = composed.SpendInfo(leafIdx)
-		if err != nil {
-			return fmt.Errorf("composed spend info: %w", err)
-		}
+		return err
 	}
 
 	leaf := &psbt.TaprootTapLeafScript{
@@ -1244,6 +1310,72 @@ func attachCheckpointCollabLeaf(cp *psbt.Packet,
 	in.TaprootLeafScript = append(in.TaprootLeafScript, leaf)
 
 	return nil
+}
+
+// resolveCheckpointSpendInfo resolves the taproot leaf and control block for
+// one checkpoint signing descriptor, using the explicit custom SpendPath when
+// provided or deriving the standard collaborative leaf otherwise.
+func resolveCheckpointSpendInfo(desc *oorpb.OORSigningDescriptor) (
+	*arkscript.SpendInfo, error) {
+
+	if desc == nil {
+		return nil, fmt.Errorf("missing signing descriptor")
+	}
+	if len(desc.SpendPath) > 0 {
+		sp, err := arkscript.DecodeSpendPath(desc.SpendPath)
+		if err != nil {
+			return nil, fmt.Errorf("decode custom spend path: %w",
+				err)
+		}
+		if sp.SpendInfo == nil {
+			return nil, fmt.Errorf("custom spend path missing " +
+				"spend info")
+		}
+
+		return sp.SpendInfo, nil
+	}
+	if len(desc.VtxoPolicyTemplate) == 0 {
+		return nil, fmt.Errorf("missing vtxo policy template")
+	}
+
+	template, err := arkscript.DecodePolicyTemplate(desc.VtxoPolicyTemplate)
+	if err != nil {
+		return nil, fmt.Errorf("decode vtxo policy: %w", err)
+	}
+	params, err := arkscript.DecodeStandardVTXOParams(template)
+	if err != nil {
+		return nil, fmt.Errorf("decode standard vtxo params: %w", err)
+	}
+	policy, err := arkscript.NewVTXOPolicy(
+		params.OwnerKey, params.OperatorKey, params.ExitDelay,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("build vtxo policy: %w", err)
+	}
+	info, err := policy.CollabSpendInfo()
+	if err != nil {
+		return nil, fmt.Errorf("collab spend info: %w", err)
+	}
+	if len(desc.TaprootAssetRoot) == 0 {
+		return info, nil
+	}
+
+	root, err := chainhash.NewHash(desc.TaprootAssetRoot)
+	if err != nil {
+		return nil, fmt.Errorf("parse asset root: %w", err)
+	}
+	leafIdx := policy.ScriptIndex(info.WitnessScript)
+	if leafIdx < 0 {
+		return nil, fmt.Errorf("collab leaf index not found")
+	}
+	composed, err := arkscript.ComposeWithSiblingRoot(
+		policy.CompiledPolicy, *root,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("compose asset root: %w", err)
+	}
+
+	return composed.SpendInfo(leafIdx)
 }
 
 // embeddedAssetOORDaemon is a running waved instance plus its config for
@@ -1555,6 +1687,100 @@ func mintV1AssetTestAsset(t *testing.T, h *SysTestHarness, tapd *tapgrpc.Client,
 	return ref
 }
 
+// mintGroupedV1AssetTestAsset mints a 1-unit group anchor and reissues amount
+// units into the same group, returning the group-key AssetRef. Because the
+// reissued tranche's genesis proof carries the group key without a reveal,
+// verifying it exercises the embedded engine's group-trust verifier (H-1).
+func mintGroupedV1AssetTestAsset(t *testing.T, h *SysTestHarness,
+	tapd *tapgrpc.Client, amount uint64) tapsdk.AssetRef {
+
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	_, err := tapd.MintAsset(ctx, &tapsdk.MintAssetRequest{
+		Asset: &tapsdk.MintAsset{
+			AssetVersion:  tapsdk.AssetVersionV1,
+			AssetType:     tapsdk.AssetTypeNormal,
+			Name:          "oor-test-grouped-anchor",
+			InitialSupply: 1,
+			AllowIssuance: true,
+			AssetMeta: &tapsdk.AssetMeta{
+				Data: []byte("oor test grouped asset"),
+			},
+		},
+		ShortResponse: true,
+	})
+	require.NoError(t, err)
+	anchorBatch, err := tapd.FinalizeBatch(
+		ctx, &tapsdk.FinalizeBatchRequest{
+			ShortResponse: true,
+		},
+	)
+	require.NoError(t, err)
+	h.Harness.WaitMempoolTx(anchorBatch.BatchTxid)
+	h.Harness.Generate(1)
+
+	var ref tapsdk.AssetRef
+	require.Eventually(t, func() bool {
+		utxos, err := tapd.ListUtxos(ctx, &tapsdk.ListUtxosRequest{})
+		if err != nil {
+			return false
+		}
+		for _, utxo := range utxos {
+			for _, asset := range utxo.Assets {
+				if asset != nil && asset.Amount == 1 {
+					ref = asset.AssetRef
+				}
+			}
+		}
+
+		return ref != ""
+	}, time.Minute, time.Second, "grouped anchor never appeared")
+	_, grouped := ref.GroupKey()
+	require.True(t, grouped, "expected group-key ref, got %s", ref)
+
+	_, err = tapd.MintIssuance(ctx, &tapsdk.MintIssuanceRequest{
+		Issuance: &tapsdk.MintIssuance{
+			AssetRef:     ref,
+			Name:         "oor-test-grouped-reissue",
+			AssetType:    tapsdk.AssetTypeNormal,
+			AssetVersion: tapsdk.AssetVersionV1,
+			Amount:       amount,
+		},
+		ShortResponse: true,
+	})
+	require.NoError(t, err)
+	reissueBatch, err := tapd.FinalizeBatch(
+		ctx, &tapsdk.FinalizeBatchRequest{
+			ShortResponse: true,
+		},
+	)
+	require.NoError(t, err)
+	h.Harness.WaitMempoolTx(reissueBatch.BatchTxid)
+	h.Harness.Generate(1)
+
+	require.Eventually(t, func() bool {
+		utxos, err := tapd.ListUtxos(ctx, &tapsdk.ListUtxosRequest{})
+		if err != nil {
+			return false
+		}
+		for _, utxo := range utxos {
+			for _, asset := range utxo.Assets {
+				if asset != nil && asset.Amount == amount &&
+					asset.AssetRef.Equivalent(ref) {
+					return true
+				}
+			}
+		}
+
+		return false
+	}, time.Minute, time.Second, "reissued grouped tranche never appeared")
+
+	return ref
+}
+
 // buildRealAssetOORRoundFixture mints a real confirmed commitment tx anchored
 // on regtest bitcoind containing both a 2-leaf asset batch output (400 + 300
 // units for Alice) and a 1-leaf 10,000-sat carrier float batch output, and
@@ -1594,7 +1820,8 @@ func buildRealAssetOORRoundFixture(t *testing.T, h *SysTestHarness,
 	require.NotNil(t, assetUtxo, "minted asset UTXO not found")
 
 	exportedProof, err := issuer.ExportProof(
-		ctx, ref, mintedAsset.ScriptKey.PubKey, &assetUtxo.OutPoint,
+		ctx, tapsdk.AssetRefFromAssetID(mintedAsset.Genesis.IssuanceID),
+		mintedAsset.ScriptKey.PubKey, &assetUtxo.OutPoint,
 	)
 	require.NoError(t, err)
 	require.NotEmpty(t, exportedProof.RawProofFile)
@@ -2221,4 +2448,525 @@ func cloneByteSlices(in [][]byte) [][]byte {
 	}
 
 	return out
+}
+
+// TestAssetOORCustomInputVHTLCClaimAndRefund exercises SendAssetOOR with
+// explicit custom_inputs end-to-end on regtest through the real embedded
+// Taproot Assets engine, BuildOORTransfer, DecodeAssetVTXOClaimInputs, and
+// VerifyOORAssetVTXO (zero test overrides):
+//  1. Alice funds a composed asset vHTLC (550 units); Bob claims it via
+//     SendAssetOOR(custom_inputs) with the preimage (resolving foreign lineage
+//     and OOR packages from the indexer) and receives a live 550-unit VTXO.
+//  2. Alice funds a second composed asset vHTLC from her depth-1 150-unit
+//     asset change VTXO; immature CLTV refund fails on both dry_run and real
+//     send without leasing a float; after mining to maturity, Alice refunds
+//     via SendAssetOOR(custom_inputs) (resolving depth-2 local OOR packages
+//     back to spent round roots) and receives a live 150-unit VTXO.
+func TestAssetOORCustomInputVHTLCClaimAndRefund(t *testing.T) {
+	ParallelN(t)
+
+	h := NewSysTestHarness(t, func(opts *harness.Options) {
+		opts.StartTapd = true
+	})
+	h.Harness.FundOperatorLND(btcutil.SatoshiPerBitcoin)
+
+	issuer := newAssetTestTapd(t, h)
+	ref := mintGroupedV1AssetTestAsset(
+		t, h, issuer, assetOORLeaf0Units+assetOORLeaf1Units,
+	)
+
+	op := newAssetOORTestOperator(t, ref)
+
+	aliceDir := t.TempDir()
+	bobDir := t.TempDir()
+	alice := startEmbeddedAssetDaemonAt(t, h, aliceDir, op.mailboxAddr)
+	bob := startEmbeddedAssetDaemonAt(t, h, bobDir, op.mailboxAddr)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+
+	aliceRecv0, err := alice.client.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label: "alice-leaf-0",
+		},
+	)
+	require.NoError(t, err)
+	aliceRecv1, err := alice.client.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label: "alice-leaf-1",
+		},
+	)
+	require.NoError(t, err)
+	bobRecv, err := bob.client.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label: "bob-recv",
+		},
+	)
+	require.NoError(t, err)
+	bobRecv2, err := bob.client.NewReceiveScript(
+		ctx, &waverpc.NewReceiveScriptRequest{
+			Label: "bob-recv-2",
+		},
+	)
+	require.NoError(t, err)
+
+	aliceInfo, err := alice.client.GetInfo(ctx, &waverpc.GetInfoRequest{})
+	require.NoError(t, err)
+	bobInfo, err := bob.client.GetInfo(ctx, &waverpc.GetInfoRequest{})
+	require.NoError(t, err)
+
+	aliceIDBytes, err := hex.DecodeString(aliceInfo.IdentityPubkey)
+	require.NoError(t, err)
+	aliceIDKey, err := btcec.ParsePubKey(aliceIDBytes)
+	require.NoError(t, err)
+
+	bobIDBytes, err := hex.DecodeString(bobInfo.IdentityPubkey)
+	require.NoError(t, err)
+	bobIDKey, err := btcec.ParsePubKey(bobIDBytes)
+	require.NoError(t, err)
+
+	alice.stop()
+
+	aliceKey0 := lookupOwnedReceiveKey(
+		t, alice.cfg, aliceRecv0.PkScriptHex,
+	)
+	aliceKey1 := lookupOwnedReceiveKey(
+		t, alice.cfg, aliceRecv1.PkScriptHex,
+	)
+
+	roundFixture := buildRealAssetOORRoundFixture(
+		t, h, issuer, ref, op, aliceKey0, aliceKey1,
+	)
+	op.installRoundFixture(roundFixture)
+	seedRealAssetVTXOs(t, alice.cfg, op, roundFixture)
+
+	alice = startEmbeddedAssetDaemonAt(t, h, aliceDir, op.mailboxAddr)
+	require.Eventually(t, func() bool {
+		return len(listAllVTXOs(t, alice.client)) == 2
+	}, 30*time.Second, 200*time.Millisecond,
+		"Alice never loaded seeded asset VTXOs")
+
+	// Phase 1: Alice funds a 550-unit composed asset vHTLC to Bob.
+	preimage1 := lntypes.Preimage(sha256.Sum256([]byte("systest-vhtlc-1")))
+	lock1 := aliceInfo.BlockHeight + 50
+	vhtlc1, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender:                               aliceIDKey,
+		Receiver:                             bobIDKey,
+		Server:                               op.operatorKey.PubKey(),
+		PreimageHash:                         preimage1.Hash(),
+		RefundLocktime:                       lock1,
+		UnilateralClaimDelay:                 assetOORExitDelay,
+		UnilateralRefundDelay:                assetOORExitDelay + 5,
+		UnilateralRefundWithoutReceiverDelay: assetOORExitDelay + 10,
+	})
+	require.NoError(t, err)
+	vhtlc1Template, err := vhtlc1.Template.Encode()
+	require.NoError(t, err)
+
+	dest1 := &waverpc.SendAssetOORRequest_PolicyTemplate{
+		PolicyTemplate: vhtlc1Template,
+	}
+	fundResp1, err := alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef:       ref.String(),
+			Amount:         assetOORSendUnits,
+			Destination:    dest1,
+			IdempotencyKey: "systest-vhtlc-fund-1",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "submitted", fundResp1.Status)
+	require.Len(t, fundResp1.TaprootAssetRoot, chainhash.HashSize)
+	require.Len(t, fundResp1.SpentOutpoints, 2)
+
+	fund1SessionID, err := chainhash.NewHashFromStr(fundResp1.SessionId)
+	require.NoError(t, err)
+
+	var sealedPkg1 []byte
+	require.Eventually(t, func() bool {
+		sealedPkg1 = op.getSealedArkPackage(*fund1SessionID)
+
+		return len(sealedPkg1) > 0
+	}, 30*time.Second, 200*time.Millisecond,
+		"vHTLC 1 funding OOR never finalized")
+
+	var assetRoot1 chainhash.Hash
+	copy(assetRoot1[:], fundResp1.TaprootAssetRoot)
+	composed1, err := vhtlc1.ComposeWithSiblingRoot(assetRoot1)
+	require.NoError(t, err)
+	claimPath1, err := composed1.ClaimPath(preimage1)
+	require.NoError(t, err)
+	claimPath1Raw, err := claimPath1.Encode()
+	require.NoError(t, err)
+
+	bobPubkeyBytes, err := hex.DecodeString(bobRecv.PubkeyXonlyHex)
+	require.NoError(t, err)
+	bobRecvKey, err := schnorr.ParsePubKey(bobPubkeyBytes)
+	require.NoError(t, err)
+	bobPubkey2Bytes, err := hex.DecodeString(bobRecv2.PubkeyXonlyHex)
+	require.NoError(t, err)
+
+	claimInput1 := &waverpc.CustomOORInput{
+		Outpoint:                  fundResp1.RecipientOutpoint,
+		VtxoPolicyTemplate:        vhtlc1Template,
+		SpendPath:                 claimPath1Raw,
+		AmountSat:                 assetOORMinVTXOSat,
+		PkScript:                  fundResp1.RecipientPkScript,
+		TaprootAssetRoot:          fundResp1.TaprootAssetRoot,
+		TaprootAssetRef:           ref.String(),
+		TaprootAssetAmount:        assetOORSendUnits,
+		TaprootAssetSealedPackage: sealedPkg1,
+	}
+
+	// Bob dry_run trusts the grouped asset before verifying the foreign
+	// vHTLC via indexer chain-authenticated lineage + real
+	// VerifyOORAssetVTXO, returning reclaimed_carrier_sat and
+	// spent_outpoints without leasing a float.
+	leasesBeforePreview := op.getLeaseCount()
+	preview1, err := bob.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   assetOORSendUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: bobPubkeyBytes,
+			},
+			CustomInputs: []*waverpc.CustomOORInput{claimInput1},
+			DryRun:       true,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "preview", preview1.Status)
+	require.EqualValues(t, assetOORMinVTXOSat, preview1.ReclaimedCarrierSat)
+	require.Equal(
+		t, []string{fundResp1.RecipientOutpoint},
+		preview1.SpentOutpoints,
+	)
+	require.Equal(t, leasesBeforePreview, op.getLeaseCount())
+
+	// Bob claims the 550-unit foreign grouped-asset vHTLC into his
+	// registered receive key so Phase 1b can spend that stored Live VTXO
+	// via SendAssetOOR(custom_inputs) through his real VTXO manager.
+	claimResp, err := bob.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   assetOORSendUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: bobPubkeyBytes,
+			},
+			CustomInputs:   []*waverpc.CustomOORInput{claimInput1},
+			IdempotencyKey: "systest-vhtlc-claim-1",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "submitted", claimResp.Status)
+	require.EqualValues(
+		t, assetOORMinVTXOSat, claimResp.ReclaimedCarrierSat,
+	)
+	require.Equal(
+		t, []string{fundResp1.RecipientOutpoint},
+		claimResp.SpentOutpoints,
+	)
+
+	bobClaimedOP, err := wire.NewOutPointFromString(
+		claimResp.RecipientOutpoint,
+	)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		v := findVTXOByOutpoint(
+			listAllVTXOs(t, bob.client), *bobClaimedOP,
+		)
+
+		return v != nil &&
+			v.Status == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
+			v.AssetAmount == assetOORSendUnits &&
+			v.AssetRef == ref.String()
+	}, time.Minute, 250*time.Millisecond,
+		"Bob never materialized claimed 550-unit asset VTXO %s",
+		bobClaimedOP)
+
+	// Phase 1b: Bob spends his stored Live grouped-asset VTXO via
+	// SendAssetOOR(custom_inputs) omitting inline funding, asset metadata,
+	// and sealed package so waved resolves them from vtxoStore and reserves
+	// the VTXO through the real VTXO manager (Live -> Spending -> Spent).
+	var bobClaimedRoot chainhash.Hash
+	copy(bobClaimedRoot[:], claimResp.TaprootAssetRoot)
+	bobStdTmpl, err := arkscript.StandardVTXOTemplate(
+		bobRecvKey, op.operatorKey.PubKey(), assetOORExitDelay,
+	)
+	require.NoError(t, err)
+	bobStdTmplRaw, err := bobStdTmpl.Encode()
+	require.NoError(t, err)
+	bobStdCompiled, err := bobStdTmpl.Compile()
+	require.NoError(t, err)
+	bobStdComposed, err := arkscript.ComposeWithSiblingRoot(
+		bobStdCompiled, bobClaimedRoot,
+	)
+	require.NoError(t, err)
+	bobStdCollabPath, err := bobStdComposed.SpendPathForNode(
+		bobStdTmpl.Leaves[0].Node, nil,
+	)
+	require.NoError(t, err)
+	bobStdCollabRaw, err := bobStdCollabPath.Encode()
+	require.NoError(t, err)
+
+	storedCustomInput := &waverpc.CustomOORInput{
+		Outpoint:           bobClaimedOP.String(),
+		VtxoPolicyTemplate: bobStdTmplRaw,
+		SpendPath:          bobStdCollabRaw,
+	}
+	storedResp, err := bob.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   assetOORSendUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: bobPubkey2Bytes,
+			},
+			CustomInputs: []*waverpc.CustomOORInput{
+				storedCustomInput,
+			},
+			IdempotencyKey: "systest-stored-live-custom-1b",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "submitted", storedResp.Status)
+	require.Equal(
+		t, []string{bobClaimedOP.String()}, storedResp.SpentOutpoints,
+	)
+
+	bobFinalOP, err := wire.NewOutPointFromString(
+		storedResp.RecipientOutpoint,
+	)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		listResp, listErr := bob.client.ListVTXOs(
+			ctx, &waverpc.ListVTXOsRequest{
+				Statuses: []waverpc.VTXOStatus{
+					waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+					waverpc.VTXOStatus_VTXO_STATUS_SPENT,
+				},
+			},
+		)
+		if listErr != nil {
+			return false
+		}
+		oldV := findVTXOByOutpoint(listResp.Vtxos, *bobClaimedOP)
+		newV := findVTXOByOutpoint(listResp.Vtxos, *bobFinalOP)
+
+		return oldV != nil &&
+			oldV.Status == waverpc.VTXOStatus_VTXO_STATUS_SPENT &&
+			newV != nil &&
+			newV.Status == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
+			newV.AssetAmount == assetOORSendUnits &&
+			newV.AssetRef == ref.String()
+	}, time.Minute, 250*time.Millisecond,
+		"Bob stored-Live custom spend did not transition old=%s to "+
+			"Spent and materialize new=%s",
+		bobClaimedOP, bobFinalOP)
+
+	// Phase 2: Wait for Alice's 150-unit depth-1 change VTXO, then fund a
+	// second vHTLC and exercise immature rejection + matured CLTV refund.
+	const changeUnits = assetOORLeaf0Units + assetOORLeaf1Units -
+		assetOORSendUnits
+	require.Eventually(t, func() bool {
+		for _, v := range listAllVTXOs(t, alice.client) {
+			if v.Status == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
+				v.AssetAmount == changeUnits {
+				return true
+			}
+		}
+
+		return false
+	}, time.Minute, 250*time.Millisecond,
+		"Alice never materialized 150-unit asset change VTXO")
+
+	aliceInfo, err = alice.client.GetInfo(ctx, &waverpc.GetInfoRequest{})
+	require.NoError(t, err)
+	refundLocktime := aliceInfo.BlockHeight + 4
+
+	preimage2 := lntypes.Preimage(sha256.Sum256([]byte("systest-vhtlc-2")))
+	vhtlc2, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender:                               aliceIDKey,
+		Receiver:                             bobIDKey,
+		Server:                               op.operatorKey.PubKey(),
+		PreimageHash:                         preimage2.Hash(),
+		RefundLocktime:                       refundLocktime,
+		UnilateralClaimDelay:                 assetOORExitDelay,
+		UnilateralRefundDelay:                assetOORExitDelay + 5,
+		UnilateralRefundWithoutReceiverDelay: assetOORExitDelay + 10,
+	})
+	require.NoError(t, err)
+	vhtlc2Template, err := vhtlc2.Template.Encode()
+	require.NoError(t, err)
+
+	dest2 := &waverpc.SendAssetOORRequest_PolicyTemplate{
+		PolicyTemplate: vhtlc2Template,
+	}
+	fundResp2, err := alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef:       ref.String(),
+			Amount:         changeUnits,
+			Destination:    dest2,
+			IdempotencyKey: "systest-vhtlc-fund-2",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "submitted", fundResp2.Status)
+
+	fund2SessionID, err := chainhash.NewHashFromStr(fundResp2.SessionId)
+	require.NoError(t, err)
+
+	var sealedPkg2 []byte
+	require.Eventually(t, func() bool {
+		sealedPkg2 = op.getSealedArkPackage(*fund2SessionID)
+
+		return len(sealedPkg2) > 0
+	}, 30*time.Second, 200*time.Millisecond,
+		"vHTLC 2 funding OOR never finalized")
+
+	var assetRoot2 chainhash.Hash
+	copy(assetRoot2[:], fundResp2.TaprootAssetRoot)
+	composed2, err := vhtlc2.ComposeWithSiblingRoot(assetRoot2)
+	require.NoError(t, err)
+	refundPath2, err := composed2.RefundWithoutReceiverPath()
+	require.NoError(t, err)
+	refundPath2Raw, err := refundPath2.Encode()
+	require.NoError(t, err)
+
+	alicePubkeyBytes, err := hex.DecodeString(aliceRecv0.PubkeyXonlyHex)
+	require.NoError(t, err)
+
+	refundInput2 := &waverpc.CustomOORInput{
+		Outpoint:                  fundResp2.RecipientOutpoint,
+		VtxoPolicyTemplate:        vhtlc2Template,
+		SpendPath:                 refundPath2Raw,
+		AmountSat:                 assetOORMinVTXOSat,
+		PkScript:                  fundResp2.RecipientPkScript,
+		TaprootAssetRoot:          fundResp2.TaprootAssetRoot,
+		TaprootAssetRef:           ref.String(),
+		TaprootAssetAmount:        changeUnits,
+		TaprootAssetSealedPackage: sealedPkg2,
+	}
+
+	// Immature refund fails with FailedPrecondition on both dry_run and
+	// real send without leasing a carrier float.
+	leasesBeforeImmature := op.getLeaseCount()
+	_, err = alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   changeUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: alicePubkeyBytes,
+			},
+			CustomInputs: []*waverpc.CustomOORInput{refundInput2},
+			DryRun:       true,
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "not mature")
+
+	_, err = alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   changeUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: alicePubkeyBytes,
+			},
+			CustomInputs: []*waverpc.CustomOORInput{refundInput2},
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "not mature")
+	require.Equal(t, leasesBeforeImmature, op.getLeaseCount())
+
+	// Mine to CLTV maturity and wait for both daemons to observe the tip.
+	h.Harness.GenerateAndWait(4)
+	require.Eventually(t, func() bool {
+		aInfo, aErr := alice.client.GetInfo(
+			ctx, &waverpc.GetInfoRequest{},
+		)
+		bInfo, bErr := bob.client.GetInfo(
+			ctx, &waverpc.GetInfoRequest{},
+		)
+
+		return aErr == nil && bErr == nil &&
+			aInfo.BlockHeight >= refundLocktime &&
+			bInfo.BlockHeight >= refundLocktime
+	}, 30*time.Second, 200*time.Millisecond,
+		"daemons never synced to refund locktime %d", refundLocktime)
+
+	// Once refundLocktime is reached, Bob's late claim on vHTLC 2 fails
+	// with FailedPrecondition before leasing or revealing the preimage.
+	lateClaimPath2, err := composed2.ClaimPath(preimage2)
+	require.NoError(t, err)
+	lateClaimPath2Raw, err := lateClaimPath2.Encode()
+	require.NoError(t, err)
+	lateClaimInput2 := &waverpc.CustomOORInput{
+		Outpoint:                  fundResp2.RecipientOutpoint,
+		VtxoPolicyTemplate:        vhtlc2Template,
+		SpendPath:                 lateClaimPath2Raw,
+		AmountSat:                 assetOORMinVTXOSat,
+		PkScript:                  fundResp2.RecipientPkScript,
+		TaprootAssetRoot:          fundResp2.TaprootAssetRoot,
+		TaprootAssetRef:           ref.String(),
+		TaprootAssetAmount:        changeUnits,
+		TaprootAssetSealedPackage: sealedPkg2,
+	}
+	leasesBeforeLateClaim := op.getLeaseCount()
+	_, err = bob.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   changeUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: bobPubkeyBytes,
+			},
+			CustomInputs: []*waverpc.CustomOORInput{
+				lateClaimInput2,
+			},
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "refund locktime")
+	require.Equal(t, leasesBeforeLateClaim, op.getLeaseCount())
+
+	// Alice refunds the 150-unit vHTLC via local depth-2 OOR package walk
+	// and real VerifyOORAssetVTXO + BuildOORTransfer.
+	refundResp, err := alice.client.SendAssetOOR(
+		ctx, &waverpc.SendAssetOORRequest{
+			AssetRef: ref.String(),
+			Amount:   changeUnits,
+			Destination: &waverpc.SendAssetOORRequest_Pubkey{
+				Pubkey: alicePubkeyBytes,
+			},
+			CustomInputs:   []*waverpc.CustomOORInput{refundInput2},
+			IdempotencyKey: "systest-vhtlc-refund-2",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "submitted", refundResp.Status)
+	require.EqualValues(
+		t, assetOORMinVTXOSat, refundResp.ReclaimedCarrierSat,
+	)
+	require.Equal(
+		t, []string{fundResp2.RecipientOutpoint},
+		refundResp.SpentOutpoints,
+	)
+
+	aliceRefundOP, err := wire.NewOutPointFromString(
+		refundResp.RecipientOutpoint,
+	)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		v := findVTXOByOutpoint(
+			listAllVTXOs(t, alice.client), *aliceRefundOP,
+		)
+
+		return v != nil &&
+			v.Status == waverpc.VTXOStatus_VTXO_STATUS_LIVE &&
+			v.AssetAmount == changeUnits &&
+			v.AssetRef == ref.String()
+	}, time.Minute, 250*time.Millisecond,
+		"Alice never materialized refunded 150-unit asset VTXO %s",
+		aliceRefundOP)
 }
