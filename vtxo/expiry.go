@@ -86,6 +86,17 @@ type ExpiryConfig struct {
 	// epochs. Nil preserves the behavior of callers without operator terms.
 	MinRefreshAmount func() btcutil.Amount
 
+	// MinAssetRefreshAmount returns the latest minimum carrier amount for
+	// asset-bearing replacement outputs. When nil, asset refreshes fall
+	// back to MinRefreshAmount.
+	MinAssetRefreshAmount func() btcutil.Amount
+
+	// CanAutoRefreshAsset reports whether automatic refresh is enabled and
+	// the operator currently admits assetRef. When nil, asset-bearing VTXOs
+	// do not auto-refresh so callers without asset verification fail
+	// closed.
+	CanAutoRefreshAsset func(assetRef string) bool
+
 	// RefreshThresholdBlocks is the base number of blocks before batch
 	// expiry at which a refresh request should be sent. The actual
 	// threshold is adjusted based on tree depth.
@@ -382,17 +393,65 @@ func (c *ExpiryConfig) ShouldWaitForFreeRefreshWindow(vtxo *Descriptor,
 	return remaining > 0 && uint64(remaining) > uint64(window)
 }
 
-// canAutoRefresh checks window eligibility and the replacement output before
-// automatic reservation.
+// hasAutoRefreshableAssetFields reports whether an asset-bearing descriptor
+// carries the metadata and keys required to build a composed BIP-322 join-auth
+// spend and preserve its asset units on replacement.
+func hasAutoRefreshableAssetFields(desc *Descriptor) bool {
+	return desc != nil &&
+		desc.TaprootAssetRoot != nil &&
+		desc.TaprootAssetRef != "" &&
+		desc.TaprootAssetAmount > 0 &&
+		desc.ClientKey.PubKey != nil &&
+		desc.OperatorKey != nil
+}
+
+// canAutoRefreshAsset reports whether automatic refresh is permitted for desc's
+// Taproot Asset under the configured daemon and operator admission policy.
+func (c *ExpiryConfig) canAutoRefreshAsset(desc *Descriptor) bool {
+	return c != nil &&
+		c.CanAutoRefreshAsset != nil &&
+		hasAutoRefreshableAssetFields(desc) &&
+		c.CanAutoRefreshAsset(desc.TaprootAssetRef)
+}
+
+// minRefreshAmountFor returns the active minimum replacement output floor for
+// desc. Asset-bearing VTXOs consult MinAssetRefreshAmount when configured so
+// 330-sat carriers are evaluated independently of the plain Bitcoin floor.
+func (c *ExpiryConfig) minRefreshAmountFor(desc *Descriptor) (btcutil.Amount,
+	bool) {
+
+	if c == nil {
+		return 0, false
+	}
+	if desc != nil && desc.TaprootAssetRoot != nil &&
+		c.MinAssetRefreshAmount != nil {
+		return c.MinAssetRefreshAmount(), true
+	}
+	if c.MinRefreshAmount != nil {
+		return c.MinRefreshAmount(), true
+	}
+
+	return 0, false
+}
+
+// canAutoRefresh checks window eligibility, asset admission, and the
+// replacement output floor before automatic reservation.
 // One-for-one maintenance preserves the input amount before fees, so a value
 // below the current output floor cannot succeed even with a zero fee. Retain
 // the original state and retry on later epochs; manual aggregation and funded
-// critical exits do not use this gate. Asset transitions need their own path.
+// critical exits do not use this gate.
 func (c *ExpiryConfig) canAutoRefresh(desc *Descriptor, height int32) bool {
-	if desc.TaprootAssetRoot != nil ||
-		c.ShouldWaitForFreeRefreshWindow(desc, height) {
+	if desc == nil {
+		return false
+	}
+	if desc.TaprootAssetRoot != nil && !c.canAutoRefreshAsset(desc) {
+		return false
+	}
+	if c.ShouldWaitForFreeRefreshWindow(desc, height) {
 		return false
 	}
 
-	return c.MinRefreshAmount == nil || desc.Amount >= c.MinRefreshAmount()
+	minAmount, hasFloor := c.minRefreshAmountFor(desc)
+
+	return !hasFloor || desc.Amount >= minAmount
 }

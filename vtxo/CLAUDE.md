@@ -47,13 +47,18 @@ when the local wallet owns the receive script.
   spawned child uses to retain a manager notification that could not be
   delivered immediately; it must be running before manager recovery, and a nil
   ref preserves the legacy blocking `Tell`.
-- `ExpiryConfig.MinRefreshAmount` — `func() btcutil.Amount` returning the
-  operator's current minimum replacement-output amount, wired by `waved` from
-  the cached operator terms. Automatic one-for-one refresh preserves each
-  input's amount, so an input below this floor can never produce a valid
-  output; the unexported `ExpiryConfig.canAutoRefresh` consults it (and refuses
-  asset-bearing descriptors) before any automatic reservation. Nil preserves
-  the behavior of callers with no operator terms.
+- `ExpiryConfig.MinRefreshAmount` / `ExpiryConfig.MinAssetRefreshAmount` /
+  `ExpiryConfig.CanAutoRefreshAsset` — operator-term callbacks wired by `waved`.
+  Automatic one-for-one refresh preserves each input's amount, so an input
+  below its floor (`MinAssetRefreshAmount` for asset carriers when set,
+  `MinRefreshAmount` otherwise) stays live for later epochs. Asset-bearing
+  VTXOs fail closed unless `CanAutoRefreshAsset` is wired and admits the
+  descriptor's asset, metadata and keys are complete, and the VTXO is live
+  inside `FreeRefreshWindow`; `VTXOActor` attaches canonical `AssetRef`,
+  `AssetAmount`, and composed BIP-322 `AuthSpend` (verified against
+  `desc.PkScript`) onto `round.RefreshVTXORequest`, and cohort expansion groups
+  same-batch siblings strictly within the same kind/asset. Critical asset
+  exits and expired asset VTXOs remain outside automatic refresh.
 - `CustomForfeitInput` (`lib/actormsg`) — Describes a caller-supplied VTXO
   outside the wallet's live coin set that still needs a local actor to sign
   the exact round forfeit tx. `ActivateCustomForfeitInputsRequest` (sent by
