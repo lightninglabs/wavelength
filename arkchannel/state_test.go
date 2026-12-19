@@ -1227,6 +1227,19 @@ func TestOORPreparationStartedIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, actions)
 	require.Equal(t, revision, record.Revision)
+
+	// Once the row leaves Requested, a repeat is a new preparation, not a
+	// replay, and is refused.
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &ExpirePrePONR{
+			PreparationAbsent: true, Reason: "expired",
+		},
+	)
+	require.NoError(t, err)
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &OORPreparationStarted{},
+	)
+	require.ErrorContains(t, err, "cannot start OOR preparation")
 }
 
 // TestPartialFundingFactsDoNotRestartNegotiation verifies callback progress
