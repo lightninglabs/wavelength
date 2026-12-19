@@ -47,6 +47,10 @@ type PaySwap struct {
 	UpdatedAtUnix                        int64
 	SettlementType                       string
 	CreditQuote                          []byte
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
+	HtlcPublished                        bool
 }
 
 type ReceiveSwap struct {
@@ -87,4 +91,7 @@ type ReceiveSwap struct {
 	ReservedScid                         []byte
 	ChannelReceiveEnabled                bool
 	ChannelID                            []byte
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
 }

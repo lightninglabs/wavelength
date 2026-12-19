@@ -58,7 +58,7 @@ func (q *Queries) GetPayAuthorization(ctx context.Context, paymentHash []byte) (
 }
 
 const GetPaySwap = `-- name: GetPaySwap :one
-SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote FROM pay_swaps
+SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote, asset_ref, asset_amount, taproot_asset_root, htlc_published FROM pay_swaps
 WHERE payment_hash = $1
 LIMIT 1
 `
@@ -96,12 +96,16 @@ func (q *Queries) GetPaySwap(ctx context.Context, paymentHash []byte) (PaySwap, 
 		&i.UpdatedAtUnix,
 		&i.SettlementType,
 		&i.CreditQuote,
+		&i.AssetRef,
+		&i.AssetAmount,
+		&i.TaprootAssetRoot,
+		&i.HtlcPublished,
 	)
 	return i, err
 }
 
 const GetReceiveSwap = `-- name: GetReceiveSwap :one
-SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id FROM receive_swaps
+SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id, asset_ref, asset_amount, taproot_asset_root FROM receive_swaps
 WHERE payment_hash = $1
 LIMIT 1
 `
@@ -147,12 +151,15 @@ func (q *Queries) GetReceiveSwap(ctx context.Context, paymentHash []byte) (Recei
 		&i.ReservedScid,
 		&i.ChannelReceiveEnabled,
 		&i.ChannelID,
+		&i.AssetRef,
+		&i.AssetAmount,
+		&i.TaprootAssetRoot,
 	)
 	return i, err
 }
 
 const GetReceiveSwapByRequestID = `-- name: GetReceiveSwapByRequestID :one
-SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id FROM receive_swaps
+SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id, asset_ref, asset_amount, taproot_asset_root FROM receive_swaps
 WHERE request_id = $1
 LIMIT 1
 `
@@ -200,6 +207,9 @@ func (q *Queries) GetReceiveSwapByRequestID(ctx context.Context, requestID sql.N
 		&i.ReservedScid,
 		&i.ChannelReceiveEnabled,
 		&i.ChannelID,
+		&i.AssetRef,
+		&i.AssetAmount,
+		&i.TaprootAssetRoot,
 	)
 	return i, err
 }
@@ -213,10 +223,12 @@ INSERT INTO pay_swaps (
     vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount,
     funding_session_id, refund_receive_pubkey, refund_receive_pkscript,
     refund_session_id, refund_recovery_id, preimage, intervention_reason,
-    created_at_unix, updated_at_unix, credit_quote
+    created_at_unix, updated_at_unix, credit_quote, asset_ref, asset_amount,
+    taproot_asset_root, htlc_published
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+    $30, $31, $32, $33
 )
 ON CONFLICT (payment_hash) DO NOTHING
 `
@@ -251,6 +263,10 @@ type InsertPaySwapParams struct {
 	CreatedAtUnix                        int64
 	UpdatedAtUnix                        int64
 	CreditQuote                          []byte
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
+	HtlcPublished                        bool
 }
 
 // Admission never replaces a session already owned by another caller.
@@ -285,6 +301,10 @@ func (q *Queries) InsertPaySwap(ctx context.Context, arg InsertPaySwapParams) (i
 		arg.CreatedAtUnix,
 		arg.UpdatedAtUnix,
 		arg.CreditQuote,
+		arg.AssetRef,
+		arg.AssetAmount,
+		arg.TaprootAssetRoot,
+		arg.HtlcPublished,
 	)
 	if err != nil {
 		return 0, err
@@ -304,11 +324,12 @@ INSERT INTO receive_swaps (
     claim_session_id, claim_recovery_id, intervention_reason,
     requested_amount_sat, available_credit_sat, attached_credit_sat,
     dust_limit_sat, reserved_scid, channel_receive_enabled, channel_id,
-    created_at_unix, updated_at_unix, request_id, memo
+    created_at_unix, updated_at_unix, request_id, memo, asset_ref,
+    asset_amount, taproot_asset_root
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-    $29, $30, $31, $32, $33, $34, $35, $36, $37
+    $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40
 )
 ON CONFLICT (payment_hash) DO NOTHING
 `
@@ -351,6 +372,9 @@ type InsertReceiveSwapParams struct {
 	UpdatedAtUnix                        int64
 	RequestID                            sql.NullString
 	Memo                                 string
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
 }
 
 // Admission never replaces a session already owned by another caller.
@@ -393,6 +417,9 @@ func (q *Queries) InsertReceiveSwap(ctx context.Context, arg InsertReceiveSwapPa
 		arg.UpdatedAtUnix,
 		arg.RequestID,
 		arg.Memo,
+		arg.AssetRef,
+		arg.AssetAmount,
+		arg.TaprootAssetRoot,
 	)
 	if err != nil {
 		return 0, err
@@ -499,7 +526,7 @@ func (q *Queries) ListExpiredUnfundedReceiveClaimScripts(ctx context.Context, de
 }
 
 const ListPaySwaps = `-- name: ListPaySwaps :many
-SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote FROM pay_swaps
+SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote, asset_ref, asset_amount, taproot_asset_root, htlc_published FROM pay_swaps
 ORDER BY created_at_unix ASC
 `
 
@@ -542,6 +569,10 @@ func (q *Queries) ListPaySwaps(ctx context.Context) ([]PaySwap, error) {
 			&i.UpdatedAtUnix,
 			&i.SettlementType,
 			&i.CreditQuote,
+			&i.AssetRef,
+			&i.AssetAmount,
+			&i.TaprootAssetRoot,
+			&i.HtlcPublished,
 		); err != nil {
 			return nil, err
 		}
@@ -557,7 +588,7 @@ func (q *Queries) ListPaySwaps(ctx context.Context) ([]PaySwap, error) {
 }
 
 const ListPendingPaySwaps = `-- name: ListPendingPaySwaps :many
-SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote FROM pay_swaps
+SELECT payment_hash, invoice, max_fee_sat, state, amount_sat, fee_sat, expiry_unix, client_pubkey, operator_pubkey, server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, funding_session_id, refund_receive_pubkey, refund_receive_pkscript, refund_session_id, refund_recovery_id, preimage, intervention_reason, created_at_unix, updated_at_unix, settlement_type, credit_quote, asset_ref, asset_amount, taproot_asset_root, htlc_published FROM pay_swaps
 WHERE state NOT IN (
     'Completed', 'Expired', 'Refunded', 'NeedsIntervention', 'Failed'
 )
@@ -603,6 +634,10 @@ func (q *Queries) ListPendingPaySwaps(ctx context.Context) ([]PaySwap, error) {
 			&i.UpdatedAtUnix,
 			&i.SettlementType,
 			&i.CreditQuote,
+			&i.AssetRef,
+			&i.AssetAmount,
+			&i.TaprootAssetRoot,
+			&i.HtlcPublished,
 		); err != nil {
 			return nil, err
 		}
@@ -618,7 +653,7 @@ func (q *Queries) ListPendingPaySwaps(ctx context.Context) ([]PaySwap, error) {
 }
 
 const ListPendingReceiveSwaps = `-- name: ListPendingReceiveSwaps :many
-SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id FROM receive_swaps
+SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id, asset_ref, asset_amount, taproot_asset_root FROM receive_swaps
 WHERE state NOT IN ('Completed', 'Expired', 'NeedsIntervention', 'Failed')
 ORDER BY created_at_unix ASC
 `
@@ -670,6 +705,9 @@ func (q *Queries) ListPendingReceiveSwaps(ctx context.Context) ([]ReceiveSwap, e
 			&i.ReservedScid,
 			&i.ChannelReceiveEnabled,
 			&i.ChannelID,
+			&i.AssetRef,
+			&i.AssetAmount,
+			&i.TaprootAssetRoot,
 		); err != nil {
 			return nil, err
 		}
@@ -685,7 +723,7 @@ func (q *Queries) ListPendingReceiveSwaps(ctx context.Context) ([]ReceiveSwap, e
 }
 
 const ListReceiveSwaps = `-- name: ListReceiveSwaps :many
-SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id FROM receive_swaps
+SELECT payment_hash, amount_sat, payer_fee_msat, state, invoice, preimage, deadline_unix, client_pubkey, payment_addr, operator_pubkey, swap_server_pubkey, refund_locktime, unilateral_claim_delay, unilateral_refund_delay, unilateral_refund_without_receiver_delay, vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount, pending_htlc_ack_cursor, claim_receive_pubkey, claim_receive_pkscript, claim_session_id, claim_recovery_id, intervention_reason, created_at_unix, updated_at_unix, settlement_type, requested_amount_sat, available_credit_sat, attached_credit_sat, dust_limit_sat, request_id, memo, reserved_scid, channel_receive_enabled, channel_id, asset_ref, asset_amount, taproot_asset_root FROM receive_swaps
 ORDER BY created_at_unix ASC
 `
 
@@ -736,6 +774,9 @@ func (q *Queries) ListReceiveSwaps(ctx context.Context) ([]ReceiveSwap, error) {
 			&i.ReservedScid,
 			&i.ChannelReceiveEnabled,
 			&i.ChannelID,
+			&i.AssetRef,
+			&i.AssetAmount,
+			&i.TaprootAssetRoot,
 		); err != nil {
 			return nil, err
 		}
@@ -780,10 +821,15 @@ INSERT INTO pay_swaps (
     intervention_reason,
     created_at_unix,
     updated_at_unix,
-    credit_quote
+    credit_quote,
+    asset_ref,
+    asset_amount,
+    taproot_asset_root,
+    htlc_published
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-    $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+    $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+    $31, $32, $33
 )
 ON CONFLICT (payment_hash) DO UPDATE SET
     invoice = EXCLUDED.invoice,
@@ -813,6 +859,10 @@ ON CONFLICT (payment_hash) DO UPDATE SET
     preimage = EXCLUDED.preimage,
     intervention_reason = EXCLUDED.intervention_reason,
     credit_quote = EXCLUDED.credit_quote,
+    asset_ref = EXCLUDED.asset_ref,
+    asset_amount = EXCLUDED.asset_amount,
+    taproot_asset_root = EXCLUDED.taproot_asset_root,
+    htlc_published = EXCLUDED.htlc_published,
     updated_at_unix = EXCLUDED.updated_at_unix
 `
 
@@ -846,6 +896,10 @@ type UpsertPaySwapParams struct {
 	CreatedAtUnix                        int64
 	UpdatedAtUnix                        int64
 	CreditQuote                          []byte
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
+	HtlcPublished                        bool
 }
 
 func (q *Queries) UpsertPaySwap(ctx context.Context, arg UpsertPaySwapParams) error {
@@ -879,6 +933,10 @@ func (q *Queries) UpsertPaySwap(ctx context.Context, arg UpsertPaySwapParams) er
 		arg.CreatedAtUnix,
 		arg.UpdatedAtUnix,
 		arg.CreditQuote,
+		arg.AssetRef,
+		arg.AssetAmount,
+		arg.TaprootAssetRoot,
+		arg.HtlcPublished,
 	)
 	return err
 }
@@ -921,11 +979,14 @@ INSERT INTO receive_swaps (
 	created_at_unix,
 	updated_at_unix,
 	request_id,
-	memo
+	memo,
+	asset_ref,
+	asset_amount,
+	taproot_asset_root
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
 	$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-	$29, $30, $31, $32, $33, $34, $35, $36, $37
+	$29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40
 )
 ON CONFLICT (payment_hash) DO UPDATE SET
     amount_sat = EXCLUDED.amount_sat,
@@ -961,6 +1022,9 @@ ON CONFLICT (payment_hash) DO UPDATE SET
 	reserved_scid = EXCLUDED.reserved_scid,
 	channel_receive_enabled = EXCLUDED.channel_receive_enabled,
 	channel_id = EXCLUDED.channel_id,
+	asset_ref = EXCLUDED.asset_ref,
+	asset_amount = EXCLUDED.asset_amount,
+	taproot_asset_root = EXCLUDED.taproot_asset_root,
 	updated_at_unix = EXCLUDED.updated_at_unix
 `
 
@@ -1002,6 +1066,9 @@ type UpsertReceiveSwapParams struct {
 	UpdatedAtUnix                        int64
 	RequestID                            sql.NullString
 	Memo                                 string
+	AssetRef                             string
+	AssetAmount                          int64
+	TaprootAssetRoot                     []byte
 }
 
 func (q *Queries) UpsertReceiveSwap(ctx context.Context, arg UpsertReceiveSwapParams) error {
@@ -1043,6 +1110,9 @@ func (q *Queries) UpsertReceiveSwap(ctx context.Context, arg UpsertReceiveSwapPa
 		arg.UpdatedAtUnix,
 		arg.RequestID,
 		arg.Memo,
+		arg.AssetRef,
+		arg.AssetAmount,
+		arg.TaprootAssetRoot,
 	)
 	return err
 }
