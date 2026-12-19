@@ -19,7 +19,6 @@ import (
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // TestChannelReadyDoesNotBlockPeerLane proves a peer's channel_ready that
@@ -188,7 +187,7 @@ func TestHeldChannelReadyLeavesWorkersFree(t *testing.T) {
 	send := func(message lnwire.Message) {
 		payload, err := MarshalPeerMessage(message)
 		require.NoError(t, err)
-		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+		body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 		require.NoError(t, err)
 		require.NoError(
 			t,

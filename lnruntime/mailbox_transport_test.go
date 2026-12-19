@@ -7,11 +7,11 @@ import (
 	"testing"
 
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
+	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // recordingPeerEventSender captures durably admitted peer events.
@@ -140,9 +140,10 @@ func TestServerConnPeerSender(t *testing.T) {
 
 	message, err := request.Message.ToProto().Unpack()
 	require.NoError(t, err)
-	body, ok := message.(*wrapperspb.BytesValue)
+	body, ok := message.(*arkchannelrpc.PeerMessageEnvelope)
 	require.True(t, ok)
-	require.Equal(t, payload, body.Value)
+	require.Equal(t, payload, body.BoltMessage)
+	require.False(t, body.ReestablishReply)
 }
 
 // TestPeerMessageDispatcher verifies mailbox ingress decodes and handles the
@@ -152,7 +153,7 @@ func TestPeerMessageDispatcher(t *testing.T) {
 
 	payload, err := MarshalPeerMessage(lnwire.NewPing(3))
 	require.NoError(t, err)
-	body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+	body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 	require.NoError(t, err)
 
 	var handled lnwire.Message
