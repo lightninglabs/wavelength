@@ -61,7 +61,7 @@ func TestReestablishRecyclesFromPostStopState(t *testing.T) {
 
 	var built *chanstate.OpenChannel
 	err = hub.runtime.HandleChannelReestablish(
-		message, hub.peer,
+		t.Context(), message, false, hub.peer,
 		func(state *chanstate.OpenChannel) (LinkConfig, error) {
 			built = state
 

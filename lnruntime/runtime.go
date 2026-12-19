@@ -630,9 +630,16 @@ func (r *Runtime) AddLink(state *chanstate.OpenChannel, cfg LinkConfig) (
 }
 
 // HandleChannelReestablish dispatches an expected startup handshake or
-// recycles one live link when only the remote endpoint restarted.
-func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
-	peer lnpeer.Peer, configSource LinkConfigSource) error {
+// recycles one live link when only the remote endpoint restarted. A reply,
+// which the remote's replacement link sent in answer to our own
+// channel_reestablish, completes an expected handshake but never recycles: if
+// no link awaits it, an earlier message already completed the handshake, and
+// the reply is dropped. The replacement link built here sends its own
+// channel_reestablish as a reply, so one unexpected message costs at most one
+// recycle and is never answered in kind.
+func (r *Runtime) HandleChannelReestablish(ctx context.Context,
+	message *lnwire.ChannelReestablish, reply bool, peer lnpeer.Peer,
+	configSource LinkConfigSource) error {
 
 	if message == nil {
 		return fmt.Errorf("channel reestablish message is required")
@@ -665,12 +672,19 @@ func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
 	if r.afterReestablishSnapshot != nil {
 		r.afterReestablishSnapshot()
 	}
-	expected, err := r.takePeerHandshake(peer, message.ChanID, true)
+	expected, err := r.takePeerHandshake(peer, message.ChanID, !reply)
 	if err != nil {
 		return err
 	}
 	if expected {
 		return r.handleChannelMessage(message.ChanID, message, peer)
+	}
+	if reply {
+		dropStalePeerMessage(
+			ctx, "reestablish reply not awaited", message,
+		)
+
+		return nil
 	}
 
 	// The old link may have processed queued updates and signed a new
@@ -692,7 +706,7 @@ func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
 		return fmt.Errorf("build reestablished lnd link config: %w",
 			err)
 	}
-	linkConfig.Peer = peer
+	linkConfig.Peer = replyPeer{Peer: peer}
 	linkConfig.SyncStates = true
 	if _, err := r.AddLink(state, linkConfig); err != nil {
 		return fmt.Errorf("recycle lnd channel link: %w", err)
@@ -944,6 +958,11 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 
 	case *lnwire.ChannelReestablish:
 		return r.handleChannelMessage(message.ChanID, message, peer)
+
+	case *ReestablishReply:
+		return r.handleChannelMessage(
+			message.ChanID, message.ChannelReestablish, peer,
+		)
 
 	case *lnwire.Ping:
 		if message.NumPongBytes > lnwire.MaxPongBytes {
