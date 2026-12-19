@@ -140,9 +140,14 @@ func TestRuntimeStaleFunding(t *testing.T) {
 	failure := &lnwire.Error{ChanID: id}
 	require.Error(t, handle(ctx, warning))
 	require.Error(t, handle(ctx, failure))
+
+	// A message that names no reservation or channel of this peer can
+	// never apply, so it is consumed instead of parking its lane.
 	unknown := lnwire.ChannelID{42}
-	require.Error(t, handle(ctx, &lnwire.FundingSigned{ChanID: unknown}))
-	require.Error(t, handle(ctx, &lnwire.ChannelReady{ChanID: unknown}))
+	require.NoError(t, handle(ctx, &lnwire.FundingSigned{ChanID: unknown}))
+	require.NoError(t, handle(ctx, &lnwire.ChannelReady{ChanID: unknown}))
+	require.NoError(t, handle(ctx, &lnwire.Warning{ChanID: unknown}))
+	require.NoError(t, handle(ctx, &lnwire.Error{ChanID: unknown}))
 	require.NoError(
 		t,
 		flow.hubChannel.CloseChannel(
@@ -158,7 +163,9 @@ func TestRuntimeStaleFunding(t *testing.T) {
 		t, testIntentKey(t).PubKey(), &recordingTransport{},
 	)
 	for _, message := range []lnwire.Message{
-		warning, failure, &lnwire.ChannelReady{
+		warning, failure, &lnwire.ChannelReestablish{
+			ChanID: id,
+		}, &lnwire.ChannelReady{
 			ChanID: id,
 		},
 		&lnwire.FundingSigned{
@@ -174,6 +181,23 @@ func TestRuntimeStaleFunding(t *testing.T) {
 			message,
 		)
 	}
+
+	// The restart handshake entry point consumes a reestablish for a
+	// closed channel as well.
+	require.NoError(
+		t,
+		hub.runtime.HandleChannelReestablish(
+			&lnwire.ChannelReestablish{
+				ChanID: id,
+			},
+			hub.peer,
+			func(*chanstate.OpenChannel) (LinkConfig, error) {
+				t.Fatal("closed channel reached link config")
+
+				return LinkConfig{}, nil
+			},
+		),
+	)
 }
 
 // TestRuntimeForceCloseLifecycle checks the optional lifecycle guard and
