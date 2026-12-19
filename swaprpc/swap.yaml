@@ -12,6 +12,9 @@ http:
     - selector: swaprpc.SwapService.QuoteInSwap
       post: /v1/swap/quote-in-swap
       body: "*"
+    - selector: swaprpc.SwapService.PublishInArkHtlc
+      post: /v1/swap/publish-in-ark-htlc
+      body: "*"
     - selector: swaprpc.SwapService.CreateCredit
       post: /v1/swap/create-credit
       body: "*"

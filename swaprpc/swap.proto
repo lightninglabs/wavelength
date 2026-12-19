@@ -77,6 +77,12 @@ service SwapService {
     // durable swap state or notifying a same-Ark receiver.
     rpc QuoteInSwap (QuoteInSwapRequest) returns (QuoteInSwapResponse);
 
+    // PublishInArkHtlc notifies a same-Ark receiver after the sender has
+    // funded a composed asset vHTLC whose taproot_asset_root and outpoint are
+    // only known post-funding.
+    rpc PublishInArkHtlc (PublishInArkHtlcRequest)
+        returns (PublishInArkHtlcResponse);
+
     // CreateCredit creates a durable credit funding operation. Lightning
     // receives return a server-owned invoice; Ark top-ups return a
     // server-owned OOR destination.
@@ -202,6 +208,16 @@ message RequestChannelIdRequest {
     // the server advertises supports_min_final_cltv_delta.
     uint32 min_final_cltv_delta = 10;
 
+    // asset_ref optionally identifies a canonical Taproot Asset reference for
+    // an in-Ark-only asset receive intent. Must be paired with
+    // asset_amount > 0. When set, the swap server registers an in-Ark-only
+    // intent without allocating a Lightning virtual channel route.
+    string asset_ref = 11;
+
+    // asset_amount is the positive number of Taproot Asset units requested
+    // when asset_ref is set.
+    uint64 asset_amount = 12;
+
     reserved "channel_backing_fee_sat";
 }
 
@@ -251,6 +267,13 @@ message RequestChannelIdResponse {
     // invoice_routing_pubkey confirms the service registered the supplied
     // key. The wallet must check it before exposing a probe-capable invoice.
     bytes invoice_routing_pubkey = 10;
+
+    // asset_ref echoes the canonical Taproot Asset reference for an in-Ark
+    // asset receive intent.
+    string asset_ref = 11;
+
+    // asset_amount echoes the positive Taproot Asset units requested.
+    uint64 asset_amount = 12;
 
     reserved "channel_backing_fee_sat";
 }
@@ -375,6 +398,50 @@ message InArkHtlcEvent {
     // attached_credit_sat is the reserved credit amount added to the vHTLC
     // on top of requested_amount_sat.
     uint64 attached_credit_sat = 8;
+
+    // asset_ref is the canonical Taproot Asset reference for an in-Ark asset
+    // vHTLC payment. Empty for plain Bitcoin payments.
+    string asset_ref = 9;
+
+    // asset_amount is the positive number of Taproot Asset units locked in
+    // the vHTLC when asset_ref is set.
+    uint64 asset_amount = 10;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+    // composed beside the vHTLC policy tree. Required so the receiver can
+    // derive the composed P2TR script and verify the indexed asset transfer
+    // package before releasing the preimage.
+    bytes taproot_asset_root = 11;
+}
+
+// PublishInArkHtlcRequest delivers post-funding composed asset vHTLC metadata
+// from the sender to the receiver's mailbox after CreateInSwap claimed the
+// receive intent and the sender funded the vHTLC via SendAssetOOR.
+message PublishInArkHtlcRequest {
+    // payment_hash is the 32-byte invoice payment hash.
+    bytes payment_hash = 1;
+
+    // client_vhtlc_pubkey is the compressed sender vHTLC public key that
+    // claimed the receive intent in CreateInSwap.
+    bytes client_vhtlc_pubkey = 2;
+
+    // owner_proof authenticates control of client_vhtlc_pubkey and binds the
+    // published vHTLC outpoint and taproot_asset_root.
+    SwapOwnerProof owner_proof = 3;
+
+    // vhtlc_outpoint is the funded vHTLC outpoint in "txid:vout" format.
+    string vhtlc_outpoint = 4;
+
+    // vhtlc_amount_sat is the carrier satoshi amount of the funded vHTLC.
+    uint64 vhtlc_amount_sat = 5;
+
+    // taproot_asset_root is the 32-byte non-zero Taproot Asset commitment
+    // sibling root composed into the funded vHTLC output.
+    bytes taproot_asset_root = 6;
+}
+
+// PublishInArkHtlcResponse is empty on success.
+message PublishInArkHtlcResponse {
 }
 
 // RouteHint describes one hop hint for a Lightning invoice route.
@@ -577,6 +644,14 @@ message CreateInSwapResponse {
     // preimage is set for credit-only pays after the swap server has already
     // paid the Lightning invoice from reserved credits.
     bytes preimage = 9;
+
+    // asset_ref is the canonical Taproot Asset reference when settling an
+    // in-Ark asset receive intent. Empty for plain Bitcoin payments.
+    string asset_ref = 10;
+
+    // asset_amount is the positive number of Taproot Asset units to lock in
+    // the composed asset vHTLC when asset_ref is set.
+    uint64 asset_amount = 11;
 }
 
 // QuoteInSwapRequest previews one Ark-to-Lightning invoice send.
@@ -633,6 +708,14 @@ message QuoteInSwapResponse {
 
     // credit_quote describes how credits would be used for this invoice.
     CreditQuote credit_quote = 8;
+
+    // asset_ref is the canonical Taproot Asset reference when the invoice
+    // targets an in-Ark asset receive intent. Empty for plain Bitcoin.
+    string asset_ref = 9;
+
+    // asset_amount is the positive number of Taproot Asset units requested by
+    // the invoice's receive intent when asset_ref is set.
+    uint64 asset_amount = 10;
 }
 
 // CreditQuote describes the credit component of a pay quote.
