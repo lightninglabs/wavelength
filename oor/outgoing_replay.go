@@ -8,6 +8,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 )
 
@@ -27,6 +28,19 @@ const (
 	// idempotent replays preserve the composed output commitment even after
 	// the outgoing session reaches a terminal phase.
 	outgoingAssetReplayVersionV3 byte = 3
+
+	// outgoingAssetReplayVersionV4 extends v3 with explicit custom-input
+	// identities (outpoint + spend-path hash) so idempotency replays
+	// reject requests whose custom inputs differ from the original send.
+	outgoingAssetReplayVersionV4 byte = 4
+
+	// maxOutgoingReplayCustomInputs bounds custom-input replay entries.
+	maxOutgoingReplayCustomInputs = 64
+
+	// outgoingAssetReplayCustomInputSize is 32-byte txid + 4-byte vout +
+	// 32-byte spend-path hash.
+	outgoingAssetReplayCustomInputSize = chainhash.HashSize + 4 +
+		chainhash.HashSize
 
 	// maxOutgoingReplayPkScriptSize is Bitcoin's maximum script size. OOR
 	// construction validates scripts before this proof is written.
@@ -216,6 +230,13 @@ func OutgoingReplayRecipients(raw []byte) ([]ArkRecipientOutput, error) {
 	return recipients, nil
 }
 
+// OutgoingAssetReplayCustomInput binds one explicit custom asset input's
+// outpoint and spend-path digest into an idempotency replay record.
+type OutgoingAssetReplayCustomInput struct {
+	Outpoint      wire.OutPoint
+	SpendPathHash chainhash.Hash
+}
+
 // OutgoingAssetReplay binds an asset OOR idempotency attempt to its canonical
 // request parameters and response summary so replays verify identity and return
 // the original figures instead of newly built or blank values.
@@ -230,15 +251,20 @@ type OutgoingAssetReplay struct {
 	SenderBtcChangeSat int64
 	RecipientPolicy    []byte
 	// TaprootAssetRoot is the optional 32-byte non-zero Taproot Asset
-	// commitment sibling root composed into the recipient output. When set,
-	// NewOutgoingAssetReplayData encodes v3; when nil, it emits v2.
+	// commitment sibling root composed into the recipient output. When set
+	// without CustomInputs, NewOutgoingAssetReplayData encodes v3; when
+	// CustomInputs is non-empty, it encodes v4; otherwise it emits v2.
 	TaprootAssetRoot *chainhash.Hash
+	// CustomInputs holds the caller-specified custom asset inputs when the
+	// send overrode wallet selection. Empty for wallet-selected sends.
+	CustomInputs []OutgoingAssetReplayCustomInput
 }
 
 // IsOutgoingAssetReplayData reports whether raw is an asset OOR replay proof.
 func IsOutgoingAssetReplayData(raw []byte) bool {
 	return len(raw) > 0 && (raw[0] == outgoingAssetReplayVersion ||
-		raw[0] == outgoingAssetReplayVersionV3)
+		raw[0] == outgoingAssetReplayVersionV3 ||
+		raw[0] == outgoingAssetReplayVersionV4)
 }
 
 // NewOutgoingAssetReplayData validates and serializes an asset OOR replay
@@ -266,12 +292,24 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 		*r.TaprootAssetRoot == (chainhash.Hash{}):
 		return nil, fmt.Errorf("asset replay taproot asset root must " +
 			"be non-zero")
+
+	case len(r.CustomInputs) > maxOutgoingReplayCustomInputs:
+		return nil, fmt.Errorf("asset replay custom input count %d "+
+			"exceeds limit %d", len(r.CustomInputs),
+			maxOutgoingReplayCustomInputs)
 	}
 
 	version := outgoingAssetReplayVersion
 	totalLen := outgoingAssetReplayHeaderSize + 4 + len(r.AssetRef) +
 		4 + len(r.RecipientPolicy)
-	if r.TaprootAssetRoot != nil {
+	if len(r.CustomInputs) > 0 {
+		version = outgoingAssetReplayVersionV4
+		totalLen += 1 + 4 +
+			len(r.CustomInputs)*outgoingAssetReplayCustomInputSize
+		if r.TaprootAssetRoot != nil {
+			totalLen += chainhash.HashSize
+		}
+	} else if r.TaprootAssetRoot != nil {
 		version = outgoingAssetReplayVersionV3
 		totalLen += chainhash.HashSize
 	}
@@ -302,14 +340,38 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 	raw = append(raw, scratch[:4]...)
 	raw = append(raw, r.RecipientPolicy...)
 
-	if r.TaprootAssetRoot != nil {
+	switch version {
+	case outgoingAssetReplayVersionV3:
 		raw = append(raw, r.TaprootAssetRoot[:]...)
+
+	case outgoingAssetReplayVersionV4:
+		if r.TaprootAssetRoot != nil {
+			raw = append(raw, 1)
+			raw = append(raw, r.TaprootAssetRoot[:]...)
+		} else {
+			raw = append(raw, 0)
+		}
+		binary.BigEndian.PutUint32(
+			scratch[:4],
+			uint32(
+				len(r.CustomInputs),
+			),
+		)
+		raw = append(raw, scratch[:4]...)
+		for _, ci := range r.CustomInputs {
+			raw = append(raw, ci.Outpoint.Hash[:]...)
+			binary.BigEndian.PutUint32(
+				scratch[:4], ci.Outpoint.Index,
+			)
+			raw = append(raw, scratch[:4]...)
+			raw = append(raw, ci.SpendPathHash[:]...)
+		}
 	}
 
 	return raw, nil
 }
 
-// DecodeOutgoingAssetReplayData decodes a v2 or v3 asset OOR replay proof.
+// DecodeOutgoingAssetReplayData decodes a v2, v3, or v4 asset OOR replay proof.
 func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	var out OutgoingAssetReplay
 	if len(raw) < outgoingAssetReplayHeaderSize+8 {
@@ -318,7 +380,8 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	}
 	version := raw[0]
 	if version != outgoingAssetReplayVersion &&
-		version != outgoingAssetReplayVersionV3 {
+		version != outgoingAssetReplayVersionV3 &&
+		version != outgoingAssetReplayVersionV4 {
 		return out, fmt.Errorf("unknown asset outgoing replay proof "+
 			"version: %d", version)
 	}
@@ -378,7 +441,8 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	)
 	offset += int(policyLen)
 
-	if version == outgoingAssetReplayVersionV3 {
+	switch version {
+	case outgoingAssetReplayVersionV3:
 		if len(raw)-offset < chainhash.HashSize {
 			return OutgoingAssetReplay{}, fmt.Errorf("asset " +
 				"replay taproot asset root is truncated")
@@ -391,6 +455,13 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 		}
 		out.TaprootAssetRoot = &root
 		offset += chainhash.HashSize
+
+	case outgoingAssetReplayVersionV4:
+		var err error
+		offset, err = decodeOutgoingAssetReplayV4Tail(raw, offset, &out)
+		if err != nil {
+			return OutgoingAssetReplay{}, err
+		}
 	}
 
 	if offset != len(raw) {
@@ -399,4 +470,75 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	}
 
 	return out, nil
+}
+
+// decodeOutgoingAssetReplayV4Tail decodes the v4 optional root and explicit
+// custom-input identities trailing the shared asset replay header.
+func decodeOutgoingAssetReplayV4Tail(raw []byte, offset int,
+	out *OutgoingAssetReplay) (int, error) {
+
+	if len(raw)-offset < 1 {
+		return 0, fmt.Errorf("asset replay root flag is truncated")
+	}
+	hasRoot := raw[offset]
+	offset++
+	switch hasRoot {
+	case 0:
+	case 1:
+		if len(raw)-offset < chainhash.HashSize {
+			return 0, fmt.Errorf("asset replay taproot asset " +
+				"root is truncated")
+		}
+		var root chainhash.Hash
+		copy(root[:], raw[offset:offset+chainhash.HashSize])
+		if root == (chainhash.Hash{}) {
+			return 0, fmt.Errorf("asset replay taproot asset " +
+				"root must be non-zero")
+		}
+		out.TaprootAssetRoot = &root
+		offset += chainhash.HashSize
+
+	default:
+		return 0, fmt.Errorf("invalid asset replay root flag %d",
+			hasRoot)
+	}
+
+	if len(raw)-offset < 4 {
+		return 0, fmt.Errorf("asset replay custom input count is " +
+			"truncated")
+	}
+	count := binary.BigEndian.Uint32(raw[offset:])
+	offset += 4
+	if count > maxOutgoingReplayCustomInputs {
+		return 0, fmt.Errorf("asset replay custom input count %d "+
+			"exceeds limit %d", count,
+			maxOutgoingReplayCustomInputs)
+	}
+	need := int(count) * outgoingAssetReplayCustomInputSize
+	if len(raw)-offset < need {
+		return 0, fmt.Errorf("asset replay custom inputs are truncated")
+	}
+	if count > 0 {
+		out.CustomInputs = make(
+			[]OutgoingAssetReplayCustomInput, count,
+		)
+	}
+	for i := range out.CustomInputs {
+		var entry OutgoingAssetReplayCustomInput
+		copy(
+			entry.Outpoint.Hash[:],
+			raw[offset:offset+chainhash.HashSize],
+		)
+		offset += chainhash.HashSize
+		entry.Outpoint.Index = binary.BigEndian.Uint32(raw[offset:])
+		offset += 4
+		copy(
+			entry.SpendPathHash[:],
+			raw[offset:offset+chainhash.HashSize],
+		)
+		offset += chainhash.HashSize
+		out.CustomInputs[i] = entry
+	}
+
+	return offset, nil
 }
