@@ -476,6 +476,11 @@ type Snapshot struct {
 	CooperativeCloseRequest *CooperativeCloseRequest
 	CooperativeClose        *CooperativeClose
 	Failure                 string
+
+	// OORUnresolved records that the funding OOR failed after its point
+	// of no return. The channel-policy output may or may not exist, so
+	// the source stays reserved until the outcome becomes known.
+	OORUnresolved bool
 }
 
 // Clone returns a snapshot without aliases to mutable fields.

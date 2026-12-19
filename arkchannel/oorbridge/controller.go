@@ -29,8 +29,7 @@ var (
 	// release, but the channel-policy output has not been proven to exist.
 	// The channel must remain at its commit gate for explicit recovery or
 	// intervention.
-	ErrOORPostPONRFailure = errors.New("channel OOR failed after point " +
-		"of no return")
+	ErrOORPostPONRFailure = arkchannel.ErrOORPostPONRFailure
 )
 
 // TerminalResult is the authoritative terminal classification of a prepared
