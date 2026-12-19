@@ -3,6 +3,8 @@ package tapassets
 import (
 	"testing"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/stretchr/testify/require"
 )
@@ -201,4 +203,26 @@ func withVirtualIndex(input commitInput, index uint32) commitInput {
 	input.virtualInputIndex = index
 
 	return input
+}
+
+// TestCheckTransferRoom checks that a piece whose proof path leaves no room
+// for the checkpoint and Ark steps of a transfer is refused with
+// ErrOORProofLimit, naming the piece, while a shallow piece is admitted.
+func TestCheckTransferRoom(t *testing.T) {
+	t.Parallel()
+
+	leaf := wire.OutPoint{Hash: chainhash.Hash{0x01}, Index: 1}
+	shallow := pieceAt(leaf, 0x02, 10)
+	deep := pieceAt(leaf, 0x03, 20)
+	deep.ProofPath.Steps = make(
+		[]customanchor.ProofPathStep, customanchor.ProofPathMaxDepth-1,
+	)
+
+	require.NoError(t, checkTransferRoom(
+		[]AssetVTXOClaimInput{shallow},
+	))
+
+	err := checkTransferRoom([]AssetVTXOClaimInput{shallow, deep})
+	require.ErrorIs(t, err, ErrOORProofLimit)
+	require.ErrorContains(t, err, "piece 1")
 }

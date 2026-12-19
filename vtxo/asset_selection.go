@@ -13,13 +13,25 @@ import (
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 )
 
+// AssetTransferRoom reports why an asset VTXO cannot be an input to an
+// out-of-round transfer, or nil when it can. The transfer builder refuses a
+// piece whose proof path has no room for the checkpoint and Ark steps, and a
+// Descriptor carries no proof path, so the caller supplies the check.
+type AssetTransferRoom func(desc *Descriptor) error
+
 // SelectAssetVTXOCandidates picks up to maxInputs live asset VTXOs for
 // assetRef using largest-first ordering until targetAmount units are covered.
 // Candidates without an asset root, sealed package, or matching canonical
 // assetRef are ignored so plain Bitcoin VTXOs and foreign assets are never
 // mixed.
+//
+// Candidates that hasRoom refuses are ignored too. Selection is
+// deterministic, so a candidate the transfer builder refuses would otherwise
+// be chosen again on every retry, even when other candidates cover the
+// target. A nil hasRoom admits every candidate.
 func SelectAssetVTXOCandidates(candidates []*Descriptor, assetRef string,
-	targetAmount uint64, maxInputs int) ([]*Descriptor, uint64, error) {
+	targetAmount uint64, maxInputs int, hasRoom AssetTransferRoom) (
+	[]*Descriptor, uint64, error) {
 
 	switch {
 	case assetRef == "":
@@ -33,13 +45,34 @@ func SelectAssetVTXOCandidates(candidates []*Descriptor, assetRef string,
 		return nil, 0, fmt.Errorf("max asset inputs must be positive")
 	}
 
+	var (
+		noRoomUnits uint64
+		noRoomCount int
+	)
 	matching := make([]*Descriptor, 0, len(candidates))
 	for _, desc := range candidates {
 		if !isSpendableAssetDescriptor(desc, assetRef) {
 			continue
 		}
+		if hasRoom != nil && hasRoom(desc) != nil {
+			noRoomUnits = saturatingAddUint64(
+				noRoomUnits, desc.TaprootAssetAmount,
+			)
+			noRoomCount++
+
+			continue
+		}
 
 		matching = append(matching, desc)
+	}
+
+	// Name the units set aside for lack of proof path room in a
+	// shortfall, so a caller can tell them from an absent balance.
+	var noRoomNote string
+	if noRoomCount > 0 {
+		noRoomNote = fmt.Sprintf(" (%d units in %d VTXOs have no "+
+			"proof path room for a transfer)", noRoomUnits,
+			noRoomCount)
 	}
 
 	// Sort largest asset balance first, breaking ties deterministically by
@@ -77,15 +110,15 @@ func SelectAssetVTXOCandidates(candidates []*Descriptor, assetRef string,
 	}
 	if len(matching) > maxInputs && uncappedTotal >= targetAmount {
 		return nil, selectedTotal, fmt.Errorf("%w: top %d %s VTXOs "+
-			"cover %d of %d units (total live %d across %d VTXOs)",
-			ErrInsufficientSpendableFunds, maxInputs, assetRef,
-			selectedTotal, targetAmount, uncappedTotal,
-			len(matching))
+			"cover %d of %d units (total live %d across %d "+
+			"VTXOs)%s", ErrInsufficientSpendableFunds, maxInputs,
+			assetRef, selectedTotal, targetAmount, uncappedTotal,
+			len(matching), noRoomNote)
 	}
 
 	return nil, selectedTotal, fmt.Errorf("%w: need %d %s units, "+
-		"spendable %d", ErrInsufficientSpendableFunds, targetAmount,
-		assetRef, selectedTotal)
+		"spendable %d%s", ErrInsufficientSpendableFunds, targetAmount,
+		assetRef, selectedTotal, noRoomNote)
 }
 
 // isSpendableAssetDescriptor reports whether desc is a complete asset-bearing
@@ -168,6 +201,7 @@ func (m *Manager) handleSelectAndReserveAssetSpend(ctx context.Context,
 
 	selected, totalAsset, err := SelectAssetVTXOCandidates(
 		candidates, req.AssetRef, req.TargetAmount, req.MaxInputs,
+		m.cfg.AssetTransferRoom,
 	)
 	if err != nil {
 		return fn.Err[ManagerResp](

@@ -47,6 +47,36 @@ func DecodeAssetVTXOClaimInputs(sealedPackage []byte,
 	return inputs, nil
 }
 
+// CheckAssetVTXOTransferRoom reports whether every piece of the asset VTXO at
+// leaf can take the checkpoint and Ark steps of an out-of-round transfer. It
+// decodes the pieces as an asset transfer does and applies the same
+// ValidateOORPathCapacity check that BuildOORTransfer applies, so asset
+// selection can skip a VTXO the builder would refuse instead of choosing it
+// on every retry.
+func CheckAssetVTXOTransferRoom(sealedPackage []byte,
+	leaf wire.OutPoint) error {
+
+	pieces, err := DecodeAssetVTXOClaimInputs(sealedPackage, leaf)
+	if err != nil {
+		return err
+	}
+
+	return checkTransferRoom(pieces)
+}
+
+// checkTransferRoom applies the OOR path capacity check to every piece of an
+// asset VTXO and names the first piece without room.
+func checkTransferRoom(pieces []AssetVTXOClaimInput) error {
+	for idx := range pieces {
+		err := ValidateOORPathCapacity(pieces[idx].ProofPath)
+		if err != nil {
+			return fmt.Errorf("piece %d: %w", idx, err)
+		}
+	}
+
+	return nil
+}
+
 // claimInputsFromCommit extends the proof path of each leaf asset's input
 // with the leaf transition.
 func claimInputsFromCommit(committed *commitResult,

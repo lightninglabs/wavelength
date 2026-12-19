@@ -3,8 +3,8 @@ import Assets.Json
 
 /-
 VTXO vectors: leave admission against the intended rule, the FSM's answers
-to the two reservation events, asset selection, depth-aware selection
-against the intended rule, and the out-of-round path capacity check.
+to the two reservation events, asset selection with and without the
+daemon's path check, and the out-of-round path capacity check.
 -/
 namespace Assets
 
@@ -122,12 +122,39 @@ def selectVectors : List String :=
          ("max_inputs", jnat maxIn),
          ("result", renderSelect (select cs target maxIn))]
 
+/-- deep builds a spendable candidate at the given proof path depth. -/
+def deep (i a d : Nat) : Cand := ⟨i, a, true, true, true, d⟩
+
+/--
+roomSets are candidate lists with pieces at and past the path depth bound:
+a deep largest piece, a deep piece first in a tie, the boundary depths 62
+and 63, no piece with room, and deep pieces beside unspendable ones.
+-/
+def roomSets : List (List Cand) :=
+  [deepFirst, [deep 0 5 63, cand 1 5, cand 2 5],
+   [deep 0 10 62, deep 1 10 63, cand 2 4],
+   [deep 0 10 63, deep 1 5 64],
+   [deep 0 8 63, { cand 1 7 with refMatch := false }, cand 2 3,
+    deep 3 6 30]]
+
+/--
+selectRoomVectors cover selection with the daemon's path check, composed with
+the transfer builder's refusal of a piece without room.
+-/
+def selectRoomVectors : List String :=
+  numbered "select_room" <| roomSets.flatMap fun cs =>
+    [1, 5, 10, 11, 15, 20].flatMap fun target =>
+      [1, 2, 3].map fun maxIn =>
+        [("candidates", jarr (cs.map Cand.render)), ("target", jnat target),
+         ("max_inputs", jnat maxIn),
+         ("result", renderSelect (selectThenBuild cs target maxIn))]
+
 /-- PathErr.name is the class name the Go bridge maps to an error. -/
 def PathErr.name : PathErr → String
   | .depth => "depth"
   | .size => "size"
 
-/-- pathVectors covers `validateOORPathCapacity`. -/
+/-- pathVectors covers `ValidateOORPathCapacity`. -/
 def pathVectors : List String :=
   let sizeEdge := maxPathSize - 2 * (4 + maxStepSize) - levelOverhead
   numbered "path_capacity" <|
@@ -143,6 +170,6 @@ def pathVectors : List String :=
 /-- vtxoVectors lists every VTXO and path vector. -/
 def vtxoVectors : List String :=
   admissionVectors ++ leaveVectors ++ fsmVectors ++ selectVectors ++
-    pathVectors
+    selectRoomVectors ++ pathVectors
 
 end Assets
