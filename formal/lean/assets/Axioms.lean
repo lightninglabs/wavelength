@@ -28,7 +28,8 @@ import Assets
 #print axioms Assets.production_accepts_spendable
 #print axioms Assets.tweak_unbound
 #print axioms Assets.asset_guard
-#print axioms Assets.admission_unsound
+#print axioms Assets.admission_sound
+#print axioms Assets.leaveAdmission_eq_intended
 #print axioms Assets.admission_sound_btc
 #print axioms Assets.leaveIntended_sound
 #print axioms Assets.order_sorted

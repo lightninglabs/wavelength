@@ -519,7 +519,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   `btcwUnrollWallet`), which is structurally compatible with both
   `unroll.SweepWallet` and the wallet actor's `SweepSigner`.
 - `LeaveVTXOs` filters its targets through `admitLeaveTargets` before
-  dispatch, which runs `vtxo.CheckForfeitAdmission` over each descriptor.
+  dispatch, which runs `checkLeaveAdmission` over each descriptor:
+  `vtxo.CheckForfeitAdmission`, then a refusal of any VTXO that carries
+  asset units, which move by asset transfer instead.
   The two selection modes fail in opposite directions on purpose: an
   explicitly named outpoint is refused with `FailedPrecondition` naming
   the round that holds it, since silently dropping it would report a

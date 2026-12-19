@@ -108,14 +108,6 @@ theorem asset_guard (s : Status) :
   cases s <;> decide
 
 /--
-leaveAdmission is what the daemon's leave callers (`admitLeaveTargets` and
-`sweepAllTargets`) admit: `CheckForfeitAdmission` and nothing else. They then
-reserve with `AllowAssetTransition` unset.
--/
-def leaveAdmission (s : Status) (isAsset : Bool) : Except AdmitErr Unit :=
-  checkForfeitAdmission s isAsset
-
-/--
 sweepListed holds for the statuses `ListLiveVTXOs` returns, the candidates a
 sweep of every VTXO starts from.
 -/
@@ -136,6 +128,17 @@ def leaveAdmissionIntended (s : Status) (isAsset : Bool) :
     else .error .assetTransition
 
 /--
+leaveAdmission is what the daemon's leave callers (`admitLeaveTargets` and
+`sweepAllTargets`) admit through `checkLeaveAdmission`:
+`CheckForfeitAdmission`, then a refusal of any asset VTXO it admits. They
+then reserve with `AllowAssetTransition` unset.
+-/
+def leaveAdmission (s : Status) (isAsset : Bool) : Except AdmitErr Unit :=
+  match checkForfeitAdmission s isAsset with
+  | .error e => .error e
+  | .ok () => if isAsset then .error .assetTransition else .ok ()
+
+/--
 AdmissionSound is the intended property: whatever the leave callers admit,
 the FSM reserves.
 -/
@@ -144,13 +147,21 @@ def AdmissionSound : Prop :=
     onPendingForfeit s isAsset false = .moved .pendingForfeit
 
 /--
-admission_unsound: a live asset VTXO passes the leave callers' check, then
-the FSM refuses its leave reservation, so a leave of every VTXO fails whole.
+admission_sound: the leave callers admit only what the FSM then reserves, so
+a leave of every VTXO no longer fails whole on a live asset VTXO.
 -/
-theorem admission_unsound : ¬ AdmissionSound := by
-  intro h
-  have := h .live true rfl
-  simp [onPendingForfeit] at this
+theorem admission_sound : AdmissionSound := by
+  intro s isAsset h
+  cases s <;> cases isAsset <;>
+    simp_all [leaveAdmission, checkForfeitAdmission, onPendingForfeit]
+
+/--
+leaveAdmission_eq_intended: the leave callers' rule is the intended one, so
+the `leave` vectors, which carry the intended rule, also pin the callers.
+-/
+theorem leaveAdmission_eq_intended (s : Status) (isAsset : Bool) :
+    leaveAdmission s isAsset = leaveAdmissionIntended s isAsset := by
+  cases s <;> cases isAsset <;> rfl
 
 /-- admission_sound_btc: for Bitcoin VTXOs the advisory check is sound. -/
 theorem admission_sound_btc (s : Status) :
