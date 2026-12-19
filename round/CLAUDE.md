@@ -101,7 +101,13 @@ state transitions and validation rules live under [Invariants](#invariants).
   introspection and command messages.
 - `RefreshVTXORequest` — per-VTXO refresh. Under the seal-time fee
   handshake (#270) `OperatorFee` is **advisory only**: the FSM does NOT
-  subtract it from `Amount`. The actor's `designateChangeMarker` stamps
+  subtract it from `Amount`. For Taproot Asset VTXOs, `RefreshVTXORequest`
+  additionally carries canonical `AssetRef`, positive `AssetAmount`, and the
+  composed BIP-322 `AuthSpend` (persisted via optional TLV tags 21/23/25 in
+  `durable_refresh.go` with fail-closed validation); `buildVTXORequestFromRefresh`
+  stamps `FixedAmount=true` plus asset fields and `handleRefreshVTXOCohortRequest`
+  populates `ForfeitRequest.{AuthSpend,AssetRef,AssetAmount}` with `IsCustom=false`.
+  The actor's `designateChangeMarker` stamps
   exactly one `IsChange=true` across the assembled intent; when a composed
   intent consists strictly of fixed-amount asset refresh outputs with no
   boarding, leave, or plain Bitcoin output, `designateAssetRefreshChangeMarker`

@@ -20,6 +20,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/baselib/protofsm"
 	"github.com/lightninglabs/wavelength/chainsource"
@@ -172,6 +173,19 @@ type RefreshVTXORequest struct {
 	// refreshed VTXO receives a freshly derived signing key when the intent
 	// is sealed, including outputs that share the same owner and policy.
 	SigningKey keychain.KeyDescriptor
+
+	// AssetRef is the canonical Taproot Asset reference carried by this
+	// VTXO when refreshing an asset-bearing VTXO. Empty for plain Bitcoin.
+	AssetRef string
+
+	// AssetAmount is the positive number of asset units preserved on the
+	// replacement output. Zero for plain Bitcoin.
+	AssetAmount uint64
+
+	// AuthSpend is the composed unilateral exit spend path required for
+	// BIP-322 join-round authorization of an asset-bearing forfeit input.
+	// Nil for plain Bitcoin.
+	AuthSpend *arkscript.SpendPath
 }
 
 // RoundReceivable implements actormsg.RoundReceivable marker interface.
@@ -241,6 +255,43 @@ func (e *RegisterIntentRequest) MessageType() string {
 // to stamp a single marker. Stamping here would produce N markers when
 // N expiring VTXOs auto-refresh into the same assembling round, which
 // the server rejects with INVALID_CHANGE_DESIGNATION.
+// validateRefreshAssetFields ensures asset metadata and composed BIP-322
+// authorization on a RefreshVTXORequest are either all absent (plain Bitcoin)
+// or all present and valid (Taproot Asset).
+func validateRefreshAssetFields(req *RefreshVTXORequest) error {
+	if req == nil {
+		return fmt.Errorf("missing refresh request")
+	}
+
+	hasRef := req.AssetRef != ""
+	hasAmount := req.AssetAmount > 0
+	hasAuth := req.AuthSpend != nil
+	if !hasRef && !hasAmount && !hasAuth {
+		return nil
+	}
+	if !hasRef || !hasAmount {
+		return fmt.Errorf("asset refresh requires both asset_ref and " +
+			"positive asset_amount")
+	}
+	if !hasAuth {
+		return fmt.Errorf("asset refresh requires composed " +
+			"authorization spend path")
+	}
+
+	assetRef, err := tapsdk.ParseAssetRef(req.AssetRef)
+	if err != nil {
+		return fmt.Errorf("asset reference: %w", err)
+	}
+	if assetRef.String() != req.AssetRef {
+		return fmt.Errorf("asset reference must use canonical encoding")
+	}
+	if err := req.AuthSpend.Validate(); err != nil {
+		return fmt.Errorf("invalid asset auth spend path: %w", err)
+	}
+
+	return nil
+}
+
 func buildVTXORequestFromRefresh(req *RefreshVTXORequest) types.VTXORequest {
 	origin := types.VTXOOriginRoundRefresh
 	if req.Automatic {
@@ -248,7 +299,7 @@ func buildVTXORequestFromRefresh(req *RefreshVTXORequest) types.VTXORequest {
 	}
 	sourceOutpoint := req.VTXOOutpoint
 
-	return types.VTXORequest{
+	vtxoReq := types.VTXORequest{
 		PolicyTemplate:        req.PolicyTemplate,
 		Amount:                btcutil.Amount(req.Amount),
 		ClientKey:             req.OwnerKey.PubKey,
@@ -256,6 +307,13 @@ func buildVTXORequestFromRefresh(req *RefreshVTXORequest) types.VTXORequest {
 		Origin:                origin,
 		RefreshSourceOutpoint: &sourceOutpoint,
 	}
+	if req.AssetRef != "" {
+		vtxoReq.FixedAmount = true
+		vtxoReq.AssetRef = req.AssetRef
+		vtxoReq.AssetAmount = req.AssetAmount
+	}
+
+	return vtxoReq
 }
 
 // makeTimeoutID builds a composite timeout ID from a round map key and phase.
@@ -4064,6 +4122,13 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 		}
 		seen[req.VTXOOutpoint] = struct{}{}
 
+		if err := validateRefreshAssetFields(req); err != nil {
+			return fn.Err[actormsg.RoundActorResp](
+				fmt.Errorf("invalid refresh cohort request "+
+					"%s: %w", req.VTXOOutpoint, err),
+			)
+		}
+
 		vtxoReq := buildVTXORequestFromRefresh(req)
 		pkScript, err := vtxoReq.EffectivePkScript()
 		if err != nil {
@@ -4090,6 +4155,9 @@ func (a *RoundClientActor) handleRefreshVTXOCohortRequest(
 		forfeits = append(forfeits, types.ForfeitRequest{
 			VTXOOutpoint: &outpoint,
 			Amount:       btcutil.Amount(req.Amount),
+			AuthSpend:    req.AuthSpend,
+			AssetRef:     req.AssetRef,
+			AssetAmount:  req.AssetAmount,
 		})
 		vtxos = append(vtxos, vtxoReq)
 	}

@@ -3,21 +3,25 @@ package round
 import (
 	"fmt"
 
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightningnetwork/lnd/tlv"
 )
 
 // durableRefresh preserves maintenance provenance and the selected wallet keys.
 type durableRefresh struct {
-	Outpoint []byte
-	Amount   uint64
-	Fee      uint64
-	Flags    uint8
-	Expiry   uint32
-	Height   uint32
-	Operator []byte
-	Policy   []byte
-	Owner    []byte
-	Signer   []byte
+	Outpoint    []byte
+	Amount      uint64
+	Fee         uint64
+	Flags       uint8
+	Expiry      uint32
+	Height      uint32
+	Operator    []byte
+	Policy      []byte
+	Owner       []byte
+	Signer      []byte
+	AssetRef    []byte
+	AssetAmount uint64
+	AuthSpend   []byte
 }
 
 // records defines the local refresh payload independently of the join wire.
@@ -36,11 +40,23 @@ func (v *durableRefresh) records() []tlv.Record {
 	}
 }
 
+// optionalRecords defines optional asset metadata and composed BIP-322
+// authorization appended after the legacy refresh fields so older checkpoints
+// decode unchanged.
+func (v *durableRefresh) optionalRecords() []tlv.Record {
+	return []tlv.Record{
+		tlv.MakePrimitiveRecord(21, &v.AssetRef),
+		tlv.MakePrimitiveRecord(23, &v.AssetAmount),
+		tlv.MakePrimitiveRecord(25, &v.AuthSpend),
+	}
+}
+
 // encodeDurableRefresh freezes a refresh without deriving replacement keys.
 func encodeDurableRefresh(req *RefreshVTXORequest) ([]byte, error) {
-	if req == nil {
-		return nil, fmt.Errorf("missing refresh request")
+	if err := validateRefreshAssetFields(req); err != nil {
+		return nil, err
 	}
+
 	v := durableRefresh{
 		Outpoint: durableOutpoint(req.VTXOOutpoint), Amount: uint64(
 			req.Amount,
@@ -61,13 +77,30 @@ func encodeDurableRefresh(req *RefreshVTXORequest) ([]byte, error) {
 		v.Flags |= 2
 	}
 
-	return encodeDurableFields(v.records()...)
+	records := v.records()
+	if req.AssetRef != "" {
+		authSpend, err := encodeDurableSpend(req.AuthSpend)
+		if err != nil {
+			return nil, fmt.Errorf("encode refresh auth spend: %w",
+				err)
+		}
+
+		v.AssetRef = []byte(req.AssetRef)
+		v.AssetAmount = req.AssetAmount
+		v.AuthSpend = authSpend
+		records = append(records, v.optionalRecords()...)
+	}
+
+	return encodeDurableFields(records...)
 }
 
 // decodeDurableRefresh retains signed input values for normal validation.
 func decodeDurableRefresh(raw []byte) (*RefreshVTXORequest, error) {
 	var v durableRefresh
-	if err := decodeDurableFields(raw, v.records()...); err != nil {
+	err := decodeDurableFieldsWithOptional(
+		raw, v.records(), v.optionalRecords(),
+	)
+	if err != nil {
 		return nil, err
 	}
 	if v.Flags & ^uint8(3) != 0 {
@@ -90,7 +123,16 @@ func decodeDurableRefresh(raw []byte) (*RefreshVTXORequest, error) {
 		return nil, err
 	}
 
-	return &RefreshVTXORequest{
+	var authSpend *arkscript.SpendPath
+	if len(v.AuthSpend) != 0 {
+		authSpend, err = arkscript.DecodeSpendPath(v.AuthSpend)
+		if err != nil {
+			return nil, fmt.Errorf("decode refresh auth spend: %w",
+				err)
+		}
+	}
+
+	req := &RefreshVTXORequest{
 		VTXOOutpoint: point,
 		Amount:       int64(v.Amount), OperatorFee: int64(
 			v.Fee,
@@ -99,5 +141,13 @@ func decodeDurableRefresh(raw []byte) (*RefreshVTXORequest, error) {
 		Automatic: v.Flags&1 != 0, ExpandCohort: v.Flags&2 != 0,
 		OperatorKey: operator, PolicyTemplate: v.Policy,
 		OwnerKey: owner, SigningKey: signer,
-	}, nil
+		AssetRef:    string(v.AssetRef),
+		AssetAmount: v.AssetAmount,
+		AuthSpend:   authSpend,
+	}
+	if err := validateRefreshAssetFields(req); err != nil {
+		return nil, err
+	}
+
+	return req, nil
 }
