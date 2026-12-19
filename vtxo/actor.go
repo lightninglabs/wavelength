@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -17,6 +18,7 @@ import (
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/timeout"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
@@ -308,6 +310,37 @@ func (a *VTXOActor) fetchOperatorKey(ctx context.Context) (*btcec.PublicKey,
 	return currentKey, nil
 }
 
+// composeAssetAutoRefreshFields derives the canonicalized asset metadata and
+// composed BIP-322 join-round authorization spend path for an asset-bearing
+// VTXO descriptor. Plain Bitcoin descriptors return zero values and nil error.
+func composeAssetAutoRefreshFields(desc *Descriptor) (string, uint64,
+	*arkscript.SpendPath, error) {
+
+	if desc == nil || desc.TaprootAssetRoot == nil {
+		return "", 0, nil, nil
+	}
+	if !hasAutoRefreshableAssetFields(desc) {
+		return "", 0, nil, fmt.Errorf("asset VTXO %s missing metadata "+
+			"or keys for automatic refresh", desc.Outpoint)
+	}
+
+	authSpend, err := arkscript.ComposedBoardingExitSpend(
+		desc.ClientKey.PubKey, desc.OperatorKey, desc.RelativeExpiry,
+		*desc.TaprootAssetRoot,
+	)
+	if err != nil {
+		return "", 0, nil, fmt.Errorf("build composed asset auth "+
+			"spend for %s: %w", desc.Outpoint, err)
+	}
+	if err := authSpend.VerifyBindsToPkScript(desc.PkScript); err != nil {
+		return "", 0, nil, fmt.Errorf("composed asset auth spend does "+
+			"not bind to VTXO %s pkScript: %w", desc.Outpoint, err)
+	}
+
+	return strings.ToLower(strings.TrimSpace(desc.TaprootAssetRef)),
+		desc.TaprootAssetAmount, authSpend, nil
+}
+
 // preflightAutoRefresh refreshes terms before automatic reservation, including
 // reclaim and the unfunded-critical fallback. Even a below-minimum input must
 // refresh terms so a stale high minimum cannot suppress recovery indefinitely.
@@ -320,7 +353,13 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	}
 
 	height, automatic := automaticRefreshHeight(event)
-	if !automatic || a.cfg.VTXO.TaprootAssetRoot != nil {
+	if !automatic {
+		return nil, false, nil
+	}
+
+	isAsset := a.cfg.VTXO.TaprootAssetRoot != nil
+	if isAsset && (a.env.ExpiryConfig.CanAutoRefreshAsset == nil ||
+		!hasAutoRefreshableAssetFields(a.cfg.VTXO)) {
 		return nil, false, nil
 	}
 
@@ -332,6 +371,9 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	liveState, live := a.state.(*LiveState)
 	_, expired := a.state.(*ExpiredState)
 	_, critical := event.(*criticalRefreshEvent)
+	if isAsset && (!live || critical) {
+		return nil, false, nil
+	}
 	if !live && !expired {
 		return nil, false, nil
 	}
@@ -347,11 +389,13 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	// window (including a shared cache update) still fetches a fresh key.
 	// Critical-exit assessment already ran before this preflight; only its
 	// unfunded cooperative fallback can reach this throttle.
-	if live && a.hasAutoRefreshTermsHeight &&
-		a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
+	waitingForPolicy := live &&
+		(a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
 			liveState.VTXO, height,
-		) {
-
+		) || (isAsset && !a.env.ExpiryConfig.canAutoRefreshAsset(
+			liveState.VTXO,
+		)))
+	if a.hasAutoRefreshTermsHeight && waitingForPolicy {
 		elapsed := int64(height) - int64(a.lastAutoRefreshTermsHeight)
 		if elapsed >= 0 && elapsed < autoRefreshTermsPollBlocks {
 			liveState.LastCheckedHeight = height
@@ -382,7 +426,10 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	if blocksRemaining <= refreshThreshold &&
 		!a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
 			liveState.VTXO, height,
-		) {
+		) &&
+		(!isAsset || a.env.ExpiryConfig.canAutoRefreshAsset(
+			liveState.VTXO,
+		)) {
 		return currentKey, false, nil
 	}
 
@@ -962,6 +1009,15 @@ func (a *VTXOActor) processOutboxWithOperatorKey(ctx context.Context,
 						ctx, vtxo, refreshKey,
 					)
 			}
+			var (
+				assetRef    string
+				assetAmount uint64
+				authSpend   *arkscript.SpendPath
+			)
+			if err == nil && vtxo.TaprootAssetRoot != nil {
+				assetRef, assetAmount, authSpend, err =
+					composeAssetAutoRefreshFields(vtxo)
+			}
 			if err != nil {
 				// WarnS, not ErrorS: this can fail because
 				// the FetchOperatorKey callback returned an
@@ -1040,6 +1096,9 @@ func (a *VTXOActor) processOutboxWithOperatorKey(ctx context.Context,
 				OperatorKey:    refreshKey,
 				PolicyTemplate: policyTemplate,
 				OwnerKey:       vtxo.ClientKey,
+				AssetRef:       assetRef,
+				AssetAmount:    assetAmount,
+				AuthSpend:      authSpend,
 			}
 			if m.CohortMember {
 				cohortRequest = refreshReq

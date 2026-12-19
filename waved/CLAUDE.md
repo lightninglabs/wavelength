@@ -595,7 +595,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   key) so children can retain manager notifications under mailbox pressure
   instead of parking, and with `ExpiryConfig.MinRefreshAmount` reading
   `loadOperatorTerms().MinVTXOAmountFloor()` so automatic refresh never
-  reserves an input that cannot produce a valid replacement output. The
+  reserves an input that cannot produce a valid replacement output. When
+  `Config.Assets.Enabled` is true, `vtxoExpiryConfig` also wires
+  `ExpiryConfig.MinAssetRefreshAmount` (`EffectiveAssetCarrierFloor()`) and
+  `ExpiryConfig.CanAutoRefreshAsset` (`operatorAdmitsAsset`) from the live
+  `loadOperatorTerms()` snapshot so free-window asset VTXOs auto-refresh
+  without plain Bitcoin fee funding while disabled daemons fail closed. The
   timeout actor must be running before manager recovery.
 - `Unroll` / `GetUnrollStatus` return `codes.Unavailable` (not `Internal`)
   when the unroll subsystem refs are not yet set, so clients can retry.

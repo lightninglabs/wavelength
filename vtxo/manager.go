@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -1890,13 +1891,25 @@ func (m *Manager) coordinateAutoRefreshCohort(ctx context.Context,
 	expiryConfig := m.cfg.ExpiryConfig
 	relayed := m.adoptedAutoRefreshRelays
 	height := req.TriggerHeight
+	isAssetLeader := req.AssetRef != ""
 	addCandidates := func(candidates []*Descriptor, pending bool) {
 		for _, candidate := range candidates {
 			if candidate == nil ||
-				candidate.TaprootAssetRoot != nil ||
 				candidate.Outpoint == req.VTXOOutpoint ||
 				candidate.BatchExpiry != req.BatchExpiry ||
 				m.isReserved(candidate.Outpoint) {
+
+				continue
+			}
+			isAssetCandidate := candidate.TaprootAssetRoot != nil
+			if isAssetCandidate != isAssetLeader {
+				continue
+			}
+			if isAssetCandidate && (expiryConfig == nil ||
+				!expiryConfig.canAutoRefreshAsset(candidate) ||
+				!strings.EqualFold(
+					candidate.TaprootAssetRef, req.AssetRef,
+				)) {
 
 				continue
 			}
