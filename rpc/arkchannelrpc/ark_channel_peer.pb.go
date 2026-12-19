@@ -1650,6 +1650,65 @@ func (x *CancelPaymentResponse) GetCancelled() bool {
 	return false
 }
 
+// PeerMessageEnvelope carries one native Lightning wire message between the
+// two channel runtimes over the peer mailbox.
+type PeerMessageEnvelope struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// bolt_message is exactly one BOLT message, including its message type.
+	BoltMessage []byte `protobuf:"bytes,1,opt,name=bolt_message,json=boltMessage,proto3" json:"bolt_message,omitempty"`
+	// reestablish_reply is set on a channel_reestablish that a replacement
+	// link sent in answer to the peer's own channel_reestablish. A reply
+	// never causes the receiver to replace its link, so a reestablish left
+	// over from a restarted sender cannot start a replacement loop.
+	ReestablishReply bool `protobuf:"varint,2,opt,name=reestablish_reply,json=reestablishReply,proto3" json:"reestablish_reply,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *PeerMessageEnvelope) Reset() {
+	*x = PeerMessageEnvelope{}
+	mi := &file_ark_channel_peer_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerMessageEnvelope) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerMessageEnvelope) ProtoMessage() {}
+
+func (x *PeerMessageEnvelope) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_peer_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerMessageEnvelope.ProtoReflect.Descriptor instead.
+func (*PeerMessageEnvelope) Descriptor() ([]byte, []int) {
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *PeerMessageEnvelope) GetBoltMessage() []byte {
+	if x != nil {
+		return x.BoltMessage
+	}
+	return nil
+}
+
+func (x *PeerMessageEnvelope) GetReestablishReply() bool {
+	if x != nil {
+		return x.ReestablishReply
+	}
+	return false
+}
+
 var File_ark_channel_peer_proto protoreflect.FileDescriptor
 
 const file_ark_channel_peer_proto_rawDesc = "" +
@@ -1779,7 +1838,10 @@ const file_ark_channel_peer_proto_rawDesc = "" +
 	"\bincoming\x18\x02 \x01(\bR\bincoming\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\"5\n" +
 	"\x15CancelPaymentResponse\x12\x1c\n" +
-	"\tcancelled\x18\x01 \x01(\bR\tcancelled*\xdd\x01\n" +
+	"\tcancelled\x18\x01 \x01(\bR\tcancelled\"e\n" +
+	"\x13PeerMessageEnvelope\x12!\n" +
+	"\fbolt_message\x18\x01 \x01(\fR\vboltMessage\x12+\n" +
+	"\x11reestablish_reply\x18\x02 \x01(\bR\x10reestablishReply*\xdd\x01\n" +
 	"\x10ChannelEventType\x12\"\n" +
 	"\x1eCHANNEL_EVENT_TYPE_UNSPECIFIED\x10\x00\x12(\n" +
 	"$CHANNEL_EVENT_TYPE_FUNDING_FINALIZED\x10\x01\x12$\n" +
@@ -1808,7 +1870,7 @@ func file_ark_channel_peer_proto_rawDescGZIP() []byte {
 }
 
 var file_ark_channel_peer_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_ark_channel_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_ark_channel_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_ark_channel_peer_proto_goTypes = []any{
 	(ChannelEventType)(0),                 // 0: arkchannelrpc.ChannelEventType
 	(*GetPeerInfoRequest)(nil),            // 1: arkchannelrpc.GetPeerInfoRequest
@@ -1832,19 +1894,20 @@ var file_ark_channel_peer_proto_goTypes = []any{
 	(*PreparePaymentResponse)(nil),        // 19: arkchannelrpc.PreparePaymentResponse
 	(*CancelPaymentRequest)(nil),          // 20: arkchannelrpc.CancelPaymentRequest
 	(*CancelPaymentResponse)(nil),         // 21: arkchannelrpc.CancelPaymentResponse
-	(*ChannelRecoveryPackage)(nil),        // 22: arkchannelrpc.ChannelRecoveryPackage
-	(*ArkChannel)(nil),                    // 23: arkchannelrpc.ArkChannel
+	(*PeerMessageEnvelope)(nil),           // 22: arkchannelrpc.PeerMessageEnvelope
+	(*ChannelRecoveryPackage)(nil),        // 23: arkchannelrpc.ChannelRecoveryPackage
+	(*ArkChannel)(nil),                    // 24: arkchannelrpc.ArkChannel
 }
 var file_ark_channel_peer_proto_depIdxs = []int32{
 	7,  // 0: arkchannelrpc.SyncFundingRequest.register:type_name -> arkchannelrpc.ChannelTerms
 	8,  // 1: arkchannelrpc.SyncFundingRequest.bind_oor:type_name -> arkchannelrpc.ChannelVTXOBinding
 	9,  // 2: arkchannelrpc.SyncFundingRequest.install_backing:type_name -> arkchannelrpc.ChannelBacking
-	22, // 3: arkchannelrpc.SyncFundingRequest.install_recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
+	23, // 3: arkchannelrpc.SyncFundingRequest.install_recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
 	10, // 4: arkchannelrpc.SyncFundingRequest.apply_event:type_name -> arkchannelrpc.ChannelEvent
-	23, // 5: arkchannelrpc.SyncFundingResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	24, // 5: arkchannelrpc.SyncFundingResponse.channel:type_name -> arkchannelrpc.ArkChannel
 	0,  // 6: arkchannelrpc.ChannelEvent.event_type:type_name -> arkchannelrpc.ChannelEventType
 	12, // 7: arkchannelrpc.CooperativeCloseRPCRequest.sign:type_name -> arkchannelrpc.CooperativeCloseSign
-	23, // 8: arkchannelrpc.AbortCooperativeCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	24, // 8: arkchannelrpc.AbortCooperativeCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
 	17, // 9: arkchannelrpc.PreparePaymentRequest.outgoing:type_name -> arkchannelrpc.PrepareOutgoingPayment
 	18, // 10: arkchannelrpc.PreparePaymentRequest.incoming:type_name -> arkchannelrpc.RegisterIncomingPayment
 	1,  // 11: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:input_type -> arkchannelrpc.GetPeerInfoRequest
@@ -1898,7 +1961,7 @@ func file_ark_channel_peer_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ark_channel_peer_proto_rawDesc), len(file_ark_channel_peer_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   21,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
