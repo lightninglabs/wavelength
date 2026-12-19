@@ -2,6 +2,7 @@ package lnruntime
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -9,12 +10,14 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	clientdb "github.com/lightninglabs/wavelength/db"
+	"github.com/lightningnetwork/lnd/channeldb"
 	"github.com/lightningnetwork/lnd/chanstate"
 	"github.com/lightningnetwork/lnd/contractcourt"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lnpeer"
 	"github.com/lightningnetwork/lnd/lntest/mock"
 	"github.com/lightningnetwork/lnd/lntypes"
+	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 	paymentsdb "github.com/lightningnetwork/lnd/payments/db"
 	"github.com/stretchr/testify/require"
@@ -237,4 +240,87 @@ func groupTestNodeConfig(t *testing.T, key *btcec.PrivateKey) NativeNodeConfig {
 		Intents:          &staticIntentSource{},
 		ChannelLifecycle: &groupTestLifecycle{},
 	}
+}
+
+// TestNativeNodeGroupQuarantinesUnrestoredPeer verifies that a pending channel
+// whose peer the host could not restore blocks the shared start until the host
+// quarantines that peer, and that quarantine leaves the channel untouched in
+// the database and out of lnd's funding recovery.
+func TestNativeNodeGroupQuarantinesUnrestoredPeer(t *testing.T) {
+	t.Parallel()
+
+	db, err := clientdb.OpenChannelDB(t.TempDir())
+	require.NoError(t, err)
+
+	// Persist a pending channel whose remote identity no node in the group
+	// will ever register.
+	orphan, _, err := lnwallet.CreateTestChannels(
+		t, channeldb.SingleFunderTweaklessBit,
+	)
+	require.NoError(t, err)
+	state := orphan.State()
+	state.Db = db.ChannelStateDB()
+	state.IsPending = true
+	require.NoError(
+		t,
+		state.SyncPending(
+			&net.TCPAddr{
+				IP:   net.ParseIP("127.0.0.1"),
+				Port: 18556,
+			},
+			101,
+		),
+	)
+	var orphanKey [33]byte
+	copy(orphanKey[:], state.IdentityPub.SerializeCompressed())
+
+	group, err := NewNativeNodeGroup(
+		db, (&staticIntentSource{}).FindByPendingChannelID,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, group.Stop()) })
+	healthy, err := group.NewNode(groupTestNodeConfig(t, testIntentKey(t)))
+	require.NoError(t, err)
+
+	// Without quarantine the unowned pending channel keeps the whole
+	// engine down, so it is never served by or timed out under a peer
+	// that does not own it.
+	require.ErrorContains(t, healthy.Start(), "ownership")
+	require.False(t, group.started)
+
+	// A registered peer cannot be quarantined, and the host cannot
+	// register a peer it withheld.
+	require.ErrorContains(
+		t,
+		group.Quarantine(
+			healthy.peer.PubKey(),
+		),
+		"registered",
+	)
+	require.NoError(t, group.Quarantine(orphanKey))
+	cfg := groupTestNodeConfig(t, testIntentKey(t))
+	cfg.RemoteNodeKey = state.IdentityPub
+	_, err = group.NewNode(cfg)
+	require.ErrorContains(t, err, "quarantined")
+
+	// The healthy peer now starts, and the quarantined channel stays
+	// pending in the database but is invisible to funding recovery.
+	require.NoError(t, healthy.Start())
+	require.True(t, group.started)
+	stored, err := db.ChannelStateDB().FetchAllChannels()
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.True(t, stored[0].IsPending)
+	visible, err := (&quarantineStore{
+		Store: db.ChannelStateDB(), group: group,
+	}).FetchAllChannels()
+	require.NoError(t, err)
+	require.Empty(t, visible)
+	require.ErrorContains(
+		t,
+		group.Quarantine(
+			[33]byte{2},
+		),
+		"already started",
+	)
 }

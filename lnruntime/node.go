@@ -288,8 +288,12 @@ func newNativeRuntime(cfg NativeNodeConfig, shared *NativeNodeGroup,
 	}
 	intents := cfg.Intents
 	lifecycle := cfg.ChannelLifecycle
+	var channelStore chanstate.Store
 	if shared != nil {
 		intents, lifecycle = shared, shared
+		channelStore = &quarantineStore{
+			Store: cfg.DB.ChannelStateDB(), group: shared,
+		}
 	}
 	acceptor, err := NewIntentAcceptor(cfg.Party, intents)
 	if err != nil {
@@ -317,6 +321,7 @@ func newNativeRuntime(cfg NativeNodeConfig, shared *NativeNodeGroup,
 				MinHTLCOut:    1,
 				TimeLockDelta: 18,
 			},
+			ChannelStore:     channelStore,
 			NotifyWhenOnline: notifyOnline,
 			WatchNewChannel: func(*chanstate.OpenChannel,
 				*btcec.PublicKey) error {
