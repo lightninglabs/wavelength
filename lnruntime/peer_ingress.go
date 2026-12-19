@@ -13,7 +13,6 @@ import (
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/tlv"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -53,6 +52,7 @@ type PeerMessageIngress struct {
 type peerMessageIngressMsg struct {
 	actor.BaseMessage
 
+	// Payload is one serialized PeerMessageEnvelope.
 	Payload []byte
 	Lane    string
 }
@@ -118,7 +118,7 @@ func (b *peerMessageIngressBehavior) Receive(ctx context.Context,
 	msg *peerMessageIngressMsg,
 	ax actor.Exec[struct{}]) fn.Result[struct{}] {
 
-	message, err := UnmarshalPeerMessage(msg.Payload)
+	message, err := UnmarshalPeerEnvelope(msg.Payload)
 	if err != nil {
 		return fn.Err[struct{}](
 			fmt.Errorf("decode durable lnd peer message: %w", err),
@@ -224,17 +224,13 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 		if i == nil || i.durable == nil {
 			return fmt.Errorf("lnd peer ingress is not initialized")
 		}
-		if env == nil || env.Body == nil {
+		if env == nil {
 			return fmt.Errorf("lnd peer event body is required")
 		}
 
-		body := &wrapperspb.BytesValue{}
-		if err := env.Body.UnmarshalTo(body); err != nil {
-			return fmt.Errorf("decode lnd peer event body: %w", err)
-		}
-		message, err := UnmarshalPeerMessage(body.Value)
+		message, err := DecodePeerMessageBody(env.Body)
 		if err != nil {
-			return fmt.Errorf("decode lnd peer message: %w", err)
+			return err
 		}
 		lane, supported := peerMessageLane(i.actorID, message)
 		if !supported {
@@ -252,7 +248,7 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 		}
 
 		return i.durable.Ref().Tell(ctx, &peerMessageIngressMsg{
-			Payload: append([]byte(nil), body.Value...),
+			Payload: append([]byte(nil), env.Body.GetValue()...),
 			Lane:    lane,
 		})
 	}

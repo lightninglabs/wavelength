@@ -18,7 +18,6 @@ import (
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // TestPeerMessageIngressDefersLNDUntilCommit proves mailbox ingress only
@@ -66,7 +65,7 @@ func TestPeerMessageIngressDefersLNDUntilCommit(t *testing.T) {
 	})
 	payload, err := MarshalPeerMessage(lnwire.NewPing(11))
 	require.NoError(t, err)
-	body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+	body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 	require.NoError(t, err)
 	envelope := &mailboxpb.Envelope{Body: body}
 
@@ -205,7 +204,7 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 	} {
 		payload, err := MarshalPeerMessage(message)
 		require.NoError(t, err)
-		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+		body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 		require.NoError(t, err)
 		err = store.ExecTx(
 			t.Context(), false,
@@ -312,7 +311,7 @@ func TestPeerMessageIngressIsolatesChannelLanes(t *testing.T) {
 			ChanID: channelID, FeePerKw: fee,
 		})
 		require.NoError(t, err)
-		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+		body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 		require.NoError(t, err)
 		require.NoError(
 			t,
