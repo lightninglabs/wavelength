@@ -11,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/rpc/restclient"
 	"github.com/lightninglabs/wavelength/swaprpc"
 	"github.com/lightningnetwork/lnd/lntypes"
@@ -212,6 +213,148 @@ func (g *GRPCSwapServerConn) requestChannelID(ctx context.Context,
 		DustLimitSat:       resp.GetDustLimitSat(),
 		SettlementType:     settlementType,
 	}, nil
+}
+
+// RequestAssetChannelID registers an in-Ark-only Taproot Asset receive intent
+// on the swap server without allocating a Lightning virtual channel route.
+func (g *GRPCSwapServerConn) RequestAssetChannelID(ctx context.Context,
+	vhtlcPubkey *btcec.PublicKey, paymentHash lntypes.Hash, assetRef string,
+	assetAmount uint64, expirySeconds uint32,
+	ownerProof *swaprpc.SwapOwnerProof, preimageRecoveryParams []byte) (
+	*OutSwapQuote, error) {
+
+	if vhtlcPubkey == nil {
+		return nil, fmt.Errorf("vHTLC pubkey must be provided")
+	}
+	parsedRef, err := tapsdk.ParseAssetRef(assetRef)
+	if err != nil {
+		return nil, fmt.Errorf("invalid asset ref: %w", err)
+	}
+	if assetAmount == 0 || assetAmount > maxInt64Uint {
+		return nil, fmt.Errorf("asset amount must be a positive int64")
+	}
+
+	req := &swaprpc.RequestChannelIdRequest{
+		ExpirySeconds: expirySeconds,
+		ClientVhtlcPubkey: vhtlcPubkey.
+			SerializeCompressed(),
+		PaymentHash: append(
+			[]byte(nil), paymentHash[:]...,
+		),
+		AmountSat:           0,
+		SupportsInArkCredit: false,
+		OwnerProof:          ownerProof,
+		PreimageRecoveryParams: append(
+			[]byte(nil), preimageRecoveryParams...,
+		),
+		AssetRef:    parsedRef.String(),
+		AssetAmount: assetAmount,
+	}
+	if ownerProof != nil || len(preimageRecoveryParams) != 0 {
+		supported, err := g.supportsRecoveryMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !supported {
+			req.OwnerProof = nil
+			req.PreimageRecoveryParams = nil
+		}
+	}
+	if err := g.authorizeCreditAccountRequest(ctx, req); err != nil {
+		return nil, err
+	}
+
+	resp, err := g.client.RequestChannelId(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("RequestChannelId RPC: %w", err)
+	}
+
+	settlementType, err := settlementTypeFromProto(resp.GetSettlementType())
+	if err != nil {
+		return nil, err
+	}
+	if settlementType != SettlementTypeInArk {
+		return nil, fmt.Errorf("asset receive intent must return "+
+			"in_ark settlement, got %q", settlementType)
+	}
+
+	respRef, err := tapsdk.ParseAssetRef(resp.GetAssetRef())
+	if err != nil {
+		return nil, fmt.Errorf("invalid response asset ref: %w", err)
+	}
+	if respRef != parsedRef {
+		return nil, fmt.Errorf("response asset ref %q does not match "+
+			"requested %q", respRef.String(), parsedRef.String())
+	}
+	if resp.GetAssetAmount() != assetAmount {
+		return nil, fmt.Errorf("response asset amount %d does not "+
+			"match requested %d", resp.GetAssetAmount(),
+			assetAmount)
+	}
+
+	var hintPaths [][]*RouteHint
+	if len(resp.GetRouteHintPaths()) > 0 {
+		hintPaths, err = routeHintPathsFromProto(
+			resp.GetRouteHintPaths(),
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &OutSwapQuote{
+		RouteHintPaths: hintPaths,
+		PayerFeeMsat:   resp.GetPayerFeeMsat(),
+		SettlementType: settlementType,
+		AssetRef:       respRef.String(),
+		AssetAmount:    resp.GetAssetAmount(),
+	}, nil
+}
+
+// PublishInArkHTLC delivers post-funding composed asset vHTLC metadata to the
+// receiver's mailbox via the swap server.
+func (g *GRPCSwapServerConn) PublishInArkHTLC(ctx context.Context,
+	paymentHash lntypes.Hash, clientVhtlcPubkey *btcec.PublicKey,
+	ownerProof *swaprpc.SwapOwnerProof, vhtlcOutpoint string,
+	vhtlcAmountSat uint64, taprootAssetRoot []byte) error {
+
+	if clientVhtlcPubkey == nil {
+		return fmt.Errorf("client vHTLC pubkey must be provided")
+	}
+	if ownerProof == nil {
+		return fmt.Errorf("owner proof must be provided")
+	}
+	if vhtlcOutpoint == "" {
+		return fmt.Errorf("vHTLC outpoint must be provided")
+	}
+	if vhtlcAmountSat == 0 {
+		return fmt.Errorf("vHTLC amount must be positive")
+	}
+	if !isNonZeroAssetRoot(taprootAssetRoot) {
+		return fmt.Errorf("taproot asset root must be 32 non-zero " +
+			"bytes")
+	}
+
+	_, err := g.client.PublishInArkHtlc(
+		ctx, &swaprpc.PublishInArkHtlcRequest{
+			PaymentHash: append(
+				[]byte(nil), paymentHash[:]...,
+			),
+			ClientVhtlcPubkey: clientVhtlcPubkey.
+				SerializeCompressed(),
+			OwnerProof:     ownerProof,
+			VhtlcOutpoint:  vhtlcOutpoint,
+			VhtlcAmountSat: vhtlcAmountSat,
+			TaprootAssetRoot: append(
+				[]byte(nil), taprootAssetRoot...,
+			),
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("PublishInArkHtlc RPC: %w", err)
+	}
+
+	return nil
 }
 
 // AcknowledgeOutSwapHTLC tells the swap server this receiver validated and
@@ -913,6 +1056,26 @@ func inArkHtlcEventFromProto(event *swaprpc.InArkHtlcEvent) (*InArkHtlcEvent,
 		return nil, err
 	}
 
+	assetRef := event.GetAssetRef()
+	assetAmount := event.GetAssetAmount()
+	assetRoot := append([]byte(nil), event.GetTaprootAssetRoot()...)
+	if assetRef != "" || assetAmount != 0 || len(assetRoot) != 0 {
+		parsedRef, err := tapsdk.ParseAssetRef(assetRef)
+		if err != nil {
+			return nil, fmt.Errorf("in-ark event invalid "+
+				"asset ref: %w", err)
+		}
+		if assetAmount == 0 || assetAmount > maxInt64Uint {
+			return nil, fmt.Errorf("in-ark event asset amount " +
+				"must be a positive int64")
+		}
+		if !isNonZeroAssetRoot(assetRoot) {
+			return nil, fmt.Errorf("in-ark event taproot asset " +
+				"root must be 32 non-zero bytes")
+		}
+		assetRef = parsedRef.String()
+	}
+
 	return &InArkHtlcEvent{
 		PaymentHash:        paymentHash,
 		AmountSat:          int64(event.GetAmountSat()),
@@ -922,6 +1085,9 @@ func inArkHtlcEventFromProto(event *swaprpc.InArkHtlcEvent) (*InArkHtlcEvent,
 		VHTLCAmountSat:     int64(event.GetVhtlcAmountSat()),
 		RequestedAmountSat: event.GetRequestedAmountSat(),
 		AttachedCreditSat:  event.GetAttachedCreditSat(),
+		AssetRef:           assetRef,
+		AssetAmount:        assetAmount,
+		TaprootAssetRoot:   assetRoot,
 	}, nil
 }
 
@@ -1151,7 +1317,27 @@ func inSwapConfigFromProto(resp *swaprpc.CreateInSwapResponse) (*InSwapConfig,
 		}, nil
 	}
 
-	if resp.GetAmountSat() == 0 {
+	assetRef := resp.GetAssetRef()
+	assetAmount := resp.GetAssetAmount()
+	isAsset := assetRef != "" || assetAmount != 0
+	if isAsset {
+		if settlementType != SettlementTypeInArk {
+			return nil, fmt.Errorf("asset in-swap response must "+
+				"use in_ark settlement, got %q", settlementType)
+		}
+		parsedRef, err := tapsdk.ParseAssetRef(assetRef)
+		if err != nil {
+			return nil, fmt.Errorf("in-swap response invalid "+
+				"asset ref: %w", err)
+		}
+		if assetAmount == 0 || assetAmount > maxInt64Uint {
+			return nil, fmt.Errorf("in-swap response asset " +
+				"amount must be a positive int64")
+		}
+		assetRef = parsedRef.String()
+	}
+
+	if !isAsset && resp.GetAmountSat() == 0 {
 		return nil, fmt.Errorf("in-swap response amount must be " +
 			"positive")
 	}
@@ -1182,6 +1368,8 @@ func inSwapConfigFromProto(resp *swaprpc.CreateInSwapResponse) (*InSwapConfig,
 		Expiry:         expiryTime,
 		SettlementType: settlementType,
 		CreditQuote:    creditQuote,
+		AssetRef:       assetRef,
+		AssetAmount:    assetAmount,
 	}, nil
 }
 
@@ -1200,7 +1388,11 @@ func inSwapQuoteFromProto(resp *swaprpc.QuoteInSwapResponse) (*InSwapQuote,
 			"%d bytes", lntypes.HashSize)
 	}
 
-	if resp.GetInvoiceAmountSat() == 0 {
+	assetRef := resp.GetAssetRef()
+	assetAmount := resp.GetAssetAmount()
+	isAsset := assetRef != "" || assetAmount != 0
+
+	if !isAsset && resp.GetInvoiceAmountSat() == 0 {
 		return nil, fmt.Errorf("in-swap quote invoice amount must be " +
 			"positive")
 	}
@@ -1231,37 +1423,18 @@ func inSwapQuoteFromProto(resp *swaprpc.QuoteInSwapResponse) (*InSwapQuote,
 	}
 
 	creditQuote := creditQuoteFromProto(resp.GetCreditQuote())
-	switch settlementType {
-	case SettlementTypeCredit:
-		if resp.GetAmountSat() != 0 {
-			return nil, fmt.Errorf("credit in-swap quote amount " +
-				"must be zero")
+	if isAsset {
+		canonicalRef, err := validateAssetInSwapQuoteProto(
+			resp, settlementType, assetRef, assetAmount,
+		)
+		if err != nil {
+			return nil, err
 		}
-
-	case SettlementTypeMixed:
-		if creditQuote == nil {
-			return nil, fmt.Errorf("mixed in-swap quote missing " +
-				"credit quote")
-		}
-		if resp.GetAmountSat() != creditQuote.ArkFundingSat {
-			return nil, fmt.Errorf("mixed in-swap quote amount %d "+
-				"does not equal ark funding %d",
-				resp.GetAmountSat(), creditQuote.ArkFundingSat)
-		}
-
-	default:
-		if resp.GetAmountSat() == 0 {
-			return nil, fmt.Errorf("in-swap quote amount must be " +
-				"positive")
-		}
-
-		expectedAmount := resp.GetInvoiceAmountSat() + resp.GetFeeSat()
-		if resp.GetAmountSat() != expectedAmount {
-			return nil, fmt.Errorf("in-swap quote amount %d does "+
-				"not equal invoice amount %d plus fee %d",
-				resp.GetAmountSat(), resp.GetInvoiceAmountSat(),
-				resp.GetFeeSat())
-		}
+		assetRef = canonicalRef
+	} else if err := validateBitcoinInSwapQuoteProto(
+		resp, settlementType, creditQuote,
+	); err != nil {
+		return nil, err
 	}
 
 	var paymentHash lntypes.Hash
@@ -1276,7 +1449,76 @@ func inSwapQuoteFromProto(resp *swaprpc.QuoteInSwapResponse) (*InSwapQuote,
 		SettlementType:   settlementType,
 		ExceedsMaxFee:    resp.GetExceedsMaxFee(),
 		CreditQuote:      creditQuote,
+		AssetRef:         assetRef,
+		AssetAmount:      assetAmount,
 	}, nil
+}
+
+// validateAssetInSwapQuoteProto validates asset-specific quote fields and
+// returns the canonical asset reference string.
+func validateAssetInSwapQuoteProto(resp *swaprpc.QuoteInSwapResponse,
+	settlementType SettlementType, assetRef string,
+	assetAmount uint64) (string, error) {
+
+	if settlementType != SettlementTypeInArk {
+		return "", fmt.Errorf("asset in-swap quote must use in_ark "+
+			"settlement, got %q", settlementType)
+	}
+	parsedRef, err := tapsdk.ParseAssetRef(assetRef)
+	if err != nil {
+		return "", fmt.Errorf("in-swap quote invalid asset ref: %w",
+			err)
+	}
+	if assetAmount == 0 || assetAmount > maxInt64Uint {
+		return "", fmt.Errorf("in-swap quote asset amount must be a " +
+			"positive int64")
+	}
+	if resp.GetFeeSat() != 0 {
+		return "", fmt.Errorf("in-ark asset quote fee must be zero")
+	}
+
+	return parsedRef.String(), nil
+}
+
+// validateBitcoinInSwapQuoteProto validates sat-denominated quote totals for
+// plain Bitcoin settlements.
+func validateBitcoinInSwapQuoteProto(resp *swaprpc.QuoteInSwapResponse,
+	settlementType SettlementType, creditQuote *CreditQuote) error {
+
+	switch settlementType {
+	case SettlementTypeCredit:
+		if resp.GetAmountSat() != 0 {
+			return fmt.Errorf("credit in-swap quote amount must " +
+				"be zero")
+		}
+
+	case SettlementTypeMixed:
+		if creditQuote == nil {
+			return fmt.Errorf("mixed in-swap quote missing " +
+				"credit quote")
+		}
+		if resp.GetAmountSat() != creditQuote.ArkFundingSat {
+			return fmt.Errorf("mixed in-swap quote amount %d does "+
+				"not equal ark funding %d", resp.GetAmountSat(),
+				creditQuote.ArkFundingSat)
+		}
+
+	default:
+		if resp.GetAmountSat() == 0 {
+			return fmt.Errorf("in-swap quote amount must be " +
+				"positive")
+		}
+
+		expectedAmount := resp.GetInvoiceAmountSat() + resp.GetFeeSat()
+		if resp.GetAmountSat() != expectedAmount {
+			return fmt.Errorf("in-swap quote amount %d does not "+
+				"equal invoice amount %d plus fee %d",
+				resp.GetAmountSat(), resp.GetInvoiceAmountSat(),
+				resp.GetFeeSat())
+		}
+	}
+
+	return nil
 }
 
 func creditFundingSourceToProto(source CreditFundingSource) (
@@ -1491,5 +1733,20 @@ func settlementTypeFromProto(wireType swaprpc.SettlementType) (SettlementType,
 	}
 }
 
-// Ensure GRPCSwapServerConn satisfies the SwapServerConn interface.
-var _ SwapServerConn = (*GRPCSwapServerConn)(nil)
+// isNonZeroAssetRoot reports whether raw is a 32-byte non-zero Taproot Asset
+// commitment sibling root.
+func isNonZeroAssetRoot(raw []byte) bool {
+	if len(raw) != 32 {
+		return false
+	}
+	var zero [32]byte
+
+	return !bytes.Equal(raw, zero[:])
+}
+
+// Ensure GRPCSwapServerConn satisfies the SwapServerConn and
+// AssetSwapServerConn interfaces.
+var (
+	_ SwapServerConn      = (*GRPCSwapServerConn)(nil)
+	_ AssetSwapServerConn = (*GRPCSwapServerConn)(nil)
+)
