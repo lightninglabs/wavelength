@@ -106,6 +106,16 @@ type Runtime struct {
 	linkChanges  chan struct{}
 	fundingMsgMu sync.Mutex
 
+	// afterReestablishSnapshot is a test hook that runs between the
+	// ownership read and the old link's removal in
+	// HandleChannelReestablish.
+	afterReestablishSnapshot func()
+
+	// beforeExternalCloseRemoveLink is a test hook that runs between the
+	// channel read and the link's removal in
+	// FinalizeExternalCooperativeClose.
+	beforeExternalCloseRemoveLink func()
+
 	reestablishMu       sync.Mutex
 	awaitingReestablish map[lnwire.ChannelID]struct{}
 
@@ -642,7 +652,7 @@ func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
 	if configSource == nil {
 		return fmt.Errorf("link config source is required")
 	}
-	state, err := r.openChannelByID(peer, message.ChanID)
+	_, err := r.openChannelByID(peer, message.ChanID)
 	if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
 		closed, closedErr := r.closedPeerChannel(peer, message.ChanID)
 		if closedErr == nil && closed {
@@ -652,12 +662,30 @@ func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
 	if err != nil {
 		return err
 	}
+	if r.afterReestablishSnapshot != nil {
+		r.afterReestablishSnapshot()
+	}
 	expected, err := r.takePeerHandshake(peer, message.ChanID, true)
 	if err != nil {
 		return err
 	}
 	if expected {
 		return r.handleChannelMessage(message.ChanID, message, peer)
+	}
+
+	// The old link may have processed queued updates and signed a new
+	// commitment before it stopped. The snapshot above only established
+	// ownership, so rebuild from the state the stopped link left durable,
+	// as reconnectLink does. A stale snapshot would make the new link
+	// accept a retransmitted revocation and rewrite a forwarding package.
+	state, err := r.openChannelByID(peer, message.ChanID)
+	if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
+
+		// The channel closed while the old link stopped.
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	linkConfig, err := configSource(state)
 	if err != nil {
