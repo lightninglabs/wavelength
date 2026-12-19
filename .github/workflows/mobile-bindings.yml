@@ -269,9 +269,27 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build .xcframework
+        env:
+          RELEASE_SHA: ${{ needs.release-source.outputs.sha }}
         run: |
           gomobile init
-          make mobile-ios
+          # Older tags (such as v0.3.0-rc1) pass a combined -target=ios,iossimulator
+          # to gomobile, which compiles all three slices concurrently and thrashes
+          # swap past the 6-hour limit on 7 GB macos-latest runners. When recovering
+          # such a tag via workflow_dispatch, run the workflow ref's sequential
+          # gen_bindings.sh against the checked-out tag source.
+          if [[ "${GITHUB_SHA}" != "${RELEASE_SHA}" ]] && \
+             grep -Eq '^[[:space:]]*-target=ios,iossimulator([[:space:]]|\\|$)' \
+               sdk/wavewalletdk/mobile/gen_bindings.sh; then
+            git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+            git show "${GITHUB_SHA}:sdk/wavewalletdk/mobile/gen_bindings.sh" \
+              > "${RUNNER_TEMP}/gen_bindings.sh"
+            chmod +x "${RUNNER_TEMP}/gen_bindings.sh"
+            BUILD_DIR="${PWD}/sdk/wavewalletdk/mobile/build" \
+              "${RUNNER_TEMP}/gen_bindings.sh" ios
+          else
+            make mobile-ios
+          fi
 
       - name: Package .xcframework
         run: |
