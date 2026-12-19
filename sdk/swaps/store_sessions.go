@@ -396,6 +396,10 @@ func paySummaryFromRow(row swapsqlc.PaySwap) (SwapSummary, error) {
 	if err != nil {
 		return SwapSummary{}, err
 	}
+	if row.AssetAmount < 0 {
+		return SwapSummary{}, fmt.Errorf("invalid pay asset amount %d",
+			row.AssetAmount)
+	}
 
 	return SwapSummary{
 		CreditQuote:      creditQuote,
@@ -418,6 +422,8 @@ func paySummaryFromRow(row swapsqlc.PaySwap) (SwapSummary, error) {
 		UpdatedAt:        time.Unix(row.UpdatedAtUnix, 0),
 		Deadline:         time.Unix(row.ExpiryUnix, 0),
 		RefundLocktime:   uint32(row.RefundLocktime),
+		AssetRef:         row.AssetRef,
+		AssetAmount:      uint64(row.AssetAmount),
 	}, nil
 }
 
@@ -446,6 +452,11 @@ func receiveSummaryFromRow(row swapsqlc.ReceiveSwap) (SwapSummary, error) {
 	)
 	if err != nil {
 		return SwapSummary{}, err
+	}
+
+	if row.AssetAmount < 0 {
+		return SwapSummary{}, fmt.Errorf("invalid receive asset "+
+			"amount %d", row.AssetAmount)
 	}
 
 	requestedAmountSat := uint64(row.RequestedAmountSat)
@@ -478,6 +489,8 @@ func receiveSummaryFromRow(row swapsqlc.ReceiveSwap) (SwapSummary, error) {
 		UpdatedAt:          time.Unix(row.UpdatedAtUnix, 0),
 		Deadline:           time.Unix(row.DeadlineUnix, 0),
 		RefundLocktime:     uint32(row.RefundLocktime),
+		AssetRef:           row.AssetRef,
+		AssetAmount:        uint64(row.AssetAmount),
 	}, nil
 }
 
@@ -593,6 +606,10 @@ func (s *ReceiveSession) persistSnapshot(ctx context.Context,
 		return fmt.Errorf("payer fee %d msat overflows int64",
 			s.payerFeeMsat)
 	}
+	if s.assetAmount > math.MaxInt64 {
+		return fmt.Errorf("receive asset amount %d overflows int64",
+			s.assetAmount)
+	}
 
 	params := swapsqlc.UpsertReceiveSwapParams{
 		PaymentHash:  append([]byte(nil), s.PaymentHash[:]...),
@@ -646,7 +663,10 @@ func (s *ReceiveSession) persistSnapshot(ctx context.Context,
 			String: s.requestID,
 			Valid:  s.requestID != "",
 		},
-		Memo: s.memo,
+		Memo:             s.memo,
+		AssetRef:         s.assetRef,
+		AssetAmount:      int64(s.assetAmount),
+		TaprootAssetRoot: cloneBytesOrEmpty(s.taprootAssetRoot),
 	}
 
 	if s.createdAt.IsZero() {
@@ -759,6 +779,30 @@ func (s *paySession) persistFundingResult(ctx context.Context, fundingSessionID,
 	return nil
 }
 
+// persistAssetFundingResult stores the accepted asset funding session metadata
+// without rolling back in-memory fields on persistence failure.
+func (s *paySession) persistAssetFundingResult(ctx context.Context,
+	fundingSessionID, vhtlcOutpoint string, taprootAssetRoot,
+	vhtlcPkScript []byte) error {
+
+	s.fundingSessionID = fundingSessionID
+	if vhtlcOutpoint != "" {
+		s.vhtlcOutpoint = vhtlcOutpoint
+	}
+	if len(taprootAssetRoot) > 0 {
+		s.taprootAssetRoot = append([]byte(nil), taprootAssetRoot...)
+	}
+	if len(vhtlcPkScript) > 0 {
+		s.vhtlcPkScript = append([]byte(nil), vhtlcPkScript...)
+	}
+
+	if err := s.persist(ctx); err != nil {
+		return fmt.Errorf("persist pay asset funding result: %w", err)
+	}
+
+	return nil
+}
+
 // persistRefundSessionID stores the accepted refund session id without
 // rolling back the in-memory id on persistence failure. Custom-input OOR
 // submission is a daemon-side side effect, so retries must remember that an
@@ -811,6 +855,10 @@ func (s *paySession) persistSnapshot(ctx context.Context,
 	}
 
 	now := s.client.currentTime().Unix()
+	if s.assetAmount > math.MaxInt64 {
+		return fmt.Errorf("pay asset amount %d overflows int64",
+			s.assetAmount)
+	}
 
 	params := swapsqlc.UpsertPaySwapParams{
 		PaymentHash: append([]byte(nil), s.cfg.PaymentHash[:]...),
@@ -852,6 +900,10 @@ func (s *paySession) persistSnapshot(ctx context.Context,
 		InterventionReason:    s.interventionReason,
 		CreatedAtUnix:         s.createdAt.Unix(),
 		UpdatedAtUnix:         now,
+		AssetRef:              s.assetRef,
+		AssetAmount:           int64(s.assetAmount),
+		TaprootAssetRoot:      cloneBytesOrEmpty(s.taprootAssetRoot),
+		HtlcPublished:         s.htlcPublished,
 	}
 	if s.cfg.CreditQuote != nil {
 		raw, err := json.Marshal(
@@ -909,6 +961,14 @@ func receiveSessionFromRow(c *SwapClient,
 	}
 	if len(row.ChannelID) != 0 && len(row.ChannelID) != 32 {
 		return nil, fmt.Errorf("invalid receive channel ID")
+	}
+	if row.AssetAmount < 0 {
+		return nil, fmt.Errorf("invalid receive asset amount %d",
+			row.AssetAmount)
+	}
+	if len(row.TaprootAssetRoot) != 0 && len(row.TaprootAssetRoot) != 32 {
+		return nil, fmt.Errorf("invalid receive taproot asset root "+
+			"length %d", len(row.TaprootAssetRoot))
 	}
 
 	clientKey, err := btcec.ParsePubKey(row.ClientPubkey)
@@ -978,8 +1038,13 @@ func receiveSessionFromRow(c *SwapClient,
 		PaymentHash: paymentHash,
 		client:      c,
 		amountSat:   btcutil.Amount(row.AmountSat),
-		memo:        row.Memo,
-		requestID:   row.RequestID.String,
+		assetRef:    row.AssetRef,
+		assetAmount: uint64(row.AssetAmount),
+		taprootAssetRoot: append(
+			[]byte(nil), row.TaprootAssetRoot...,
+		),
+		memo:      row.Memo,
+		requestID: row.RequestID.String,
 		payerFeeMsat: uint64(
 			row.PayerFeeMsat,
 		),
@@ -1082,6 +1147,14 @@ func paySessionFromRow(ctx context.Context, c *SwapClient,
 	if err != nil {
 		return nil, err
 	}
+	if row.AssetAmount < 0 {
+		return nil, fmt.Errorf("invalid pay asset amount %d",
+			row.AssetAmount)
+	}
+	if len(row.TaprootAssetRoot) != 0 && len(row.TaprootAssetRoot) != 32 {
+		return nil, fmt.Errorf("invalid pay taproot asset root "+
+			"length %d", len(row.TaprootAssetRoot))
+	}
 
 	clientKey, err := btcec.ParsePubKey(row.ClientPubkey)
 	if err != nil {
@@ -1142,7 +1215,9 @@ func paySessionFromRow(ctx context.Context, c *SwapClient,
 			row.UnilateralRefundWithoutReceiverDelay,
 			row.ServerPubkey,
 		),
-		Expiry: time.Unix(row.ExpiryUnix, 0),
+		Expiry:      time.Unix(row.ExpiryUnix, 0),
+		AssetRef:    row.AssetRef,
+		AssetAmount: uint64(row.AssetAmount),
 	}
 
 	cfg.CreditQuote, err = decodePayCreditQuote(row.CreditQuote)
@@ -1166,11 +1241,17 @@ func paySessionFromRow(ctx context.Context, c *SwapClient,
 	}
 
 	session := &paySession{
-		client:        c,
-		invoice:       row.Invoice,
-		maxFeeSat:     uint64(row.MaxFeeSat),
-		maxCreditSat:  maxCreditSat,
-		amountSat:     amountSat,
+		client:       c,
+		invoice:      row.Invoice,
+		maxFeeSat:    uint64(row.MaxFeeSat),
+		maxCreditSat: maxCreditSat,
+		amountSat:    amountSat,
+		assetRef:     row.AssetRef,
+		assetAmount:  uint64(row.AssetAmount),
+		taprootAssetRoot: append(
+			[]byte(nil), row.TaprootAssetRoot...,
+		),
+		htlcPublished: row.HtlcPublished,
 		state:         state,
 		cfg:           cfg,
 		vhtlcPolicy:   policy,

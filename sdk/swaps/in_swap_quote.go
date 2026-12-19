@@ -3,8 +3,10 @@ package swaps
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/rpc/swapclientrpc"
 	"github.com/lightninglabs/wavelength/sdk/bolt11"
 	"github.com/lightningnetwork/lnd/lntypes"
@@ -137,6 +139,170 @@ func (c *SwapClient) QuotePayViaLightningWithAmount(ctx context.Context,
 	return quote, nil
 }
 
+// QuotePayInArkAsset previews a same-Ark Taproot Asset BOLT-11 payment without
+// creating durable swap state or notifying the receiver.
+func (c *SwapClient) QuotePayInArkAsset(ctx context.Context, invoice string) (
+	*InSwapQuote, error) {
+
+	if c == nil || c.server == nil {
+		return nil, fmt.Errorf("swap server is required")
+	}
+
+	decoded, err := decodePayInvoice(invoice, c.chainParams)
+	if err != nil {
+		return nil, err
+	}
+	if decoded.PaymentHash == nil {
+		return nil, fmt.Errorf("invoice payment hash is required")
+	}
+	if decoded.MilliSat != nil {
+		return nil, fmt.Errorf("in-Ark asset invoice must be " +
+			"amountless")
+	}
+
+	quote, err := c.server.QuoteInSwap(ctx, invoice, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateInArkAssetPreview(
+		invoice, quote, c.chainParams,
+	); err != nil {
+		return nil, err
+	}
+
+	return quote, nil
+}
+
+// validateInArkAssetPreview verifies that a server quote for an amountless
+// in-Ark asset invoice settles in_ark with zero fee and valid asset terms.
+func validateInArkAssetPreview(invoice string, quote *InSwapQuote,
+	chainParams *chaincfg.Params) error {
+
+	if quote == nil {
+		return fmt.Errorf("in-swap quote is required")
+	}
+
+	decoded, err := decodePayInvoice(invoice, chainParams)
+	if err != nil {
+		return err
+	}
+	if decoded.PaymentHash == nil {
+		return fmt.Errorf("invoice payment hash is required")
+	}
+	if decoded.MilliSat != nil {
+		return fmt.Errorf("in-Ark asset invoice must be amountless")
+	}
+
+	invoiceHash := lntypes.Hash(*decoded.PaymentHash)
+	if invoiceHash != quote.PaymentHash {
+		return fmt.Errorf("in-swap quote payment hash does not match " +
+			"invoice")
+	}
+	if quote.SettlementType != SettlementTypeInArk {
+		return fmt.Errorf("in-Ark asset quote must settle "+
+			"in_ark, got %q", quote.SettlementType)
+	}
+	if quote.FeeSat != 0 {
+		return fmt.Errorf("in-Ark asset quote fee %d must be zero",
+			quote.FeeSat)
+	}
+	if quote.InvoiceAmountSat != 0 {
+		return fmt.Errorf("in-Ark asset quote invoice sat amount %d "+
+			"must be zero", quote.InvoiceAmountSat)
+	}
+	if quote.CreditQuote != nil && (quote.CreditQuote.MustUseCredit ||
+		quote.CreditQuote.CreditAppliedSat != 0 ||
+		quote.CreditQuote.CreditShortfallSat != 0 ||
+		quote.CreditQuote.CreditTopupSat != 0) {
+		return fmt.Errorf("in-Ark asset quote cannot use credits")
+	}
+
+	parsedRef, err := tapsdk.ParseAssetRef(quote.AssetRef)
+	if err != nil {
+		return fmt.Errorf("in-Ark asset quote invalid asset ref: %w",
+			err)
+	}
+	if quote.AssetAmount == 0 || quote.AssetAmount > math.MaxInt64 {
+		return fmt.Errorf("in-Ark asset quote amount must be a " +
+			"positive int64")
+	}
+	quote.AssetRef = parsedRef.String()
+
+	return nil
+}
+
+// validateInArkAssetSwapConfig verifies that a server CreateInSwapResponse for
+// an in-Ark asset payment matches the amountless invoice and the caller's
+// explicitly confirmed asset ref and amount.
+func validateInArkAssetSwapConfig(invoice, expectedAssetRef string,
+	expectedAssetAmount uint64, cfg *InSwapConfig,
+	chainParams *chaincfg.Params) error {
+
+	if cfg == nil {
+		return fmt.Errorf("in-swap config is required")
+	}
+
+	decoded, err := decodePayInvoice(invoice, chainParams)
+	if err != nil {
+		return err
+	}
+	if decoded.PaymentHash == nil {
+		return fmt.Errorf("invoice payment hash is required")
+	}
+	if decoded.MilliSat != nil {
+		return fmt.Errorf("in-Ark asset invoice must be amountless")
+	}
+
+	invoiceHash := lntypes.Hash(*decoded.PaymentHash)
+	if invoiceHash != cfg.PaymentHash {
+		return fmt.Errorf("in-swap payment hash does not match invoice")
+	}
+	if cfg.SettlementType != SettlementTypeInArk {
+		return fmt.Errorf("in-Ark asset swap must settle "+
+			"in_ark, got %q", cfg.SettlementType)
+	}
+	if cfg.FeeSat != 0 {
+		return fmt.Errorf("in-Ark asset swap fee %d must be zero",
+			cfg.FeeSat)
+	}
+	if cfg.ServerPubkey == nil {
+		return fmt.Errorf("in-Ark asset swap missing receiver pubkey")
+	}
+	if cfg.CreditQuote != nil && (cfg.CreditQuote.MustUseCredit ||
+		cfg.CreditQuote.CreditAppliedSat != 0 ||
+		cfg.CreditQuote.CreditShortfallSat != 0 ||
+		cfg.CreditQuote.CreditTopupSat != 0) {
+		return fmt.Errorf("in-Ark asset swap cannot use credits")
+	}
+
+	parsedExpectedRef, err := tapsdk.ParseAssetRef(expectedAssetRef)
+	if err != nil {
+		return fmt.Errorf("invalid expected asset ref: %w", err)
+	}
+	parsedRespRef, err := tapsdk.ParseAssetRef(cfg.AssetRef)
+	if err != nil {
+		return fmt.Errorf("in-Ark asset swap invalid asset ref: %w",
+			err)
+	}
+	if parsedRespRef != parsedExpectedRef {
+		return fmt.Errorf("in-Ark asset swap ref %q does not match "+
+			"expected %q", parsedRespRef.String(),
+			parsedExpectedRef.String())
+	}
+	if cfg.AssetAmount == 0 || cfg.AssetAmount > math.MaxInt64 {
+		return fmt.Errorf("in-Ark asset swap amount must be a " +
+			"positive int64")
+	}
+	if cfg.AssetAmount != expectedAssetAmount {
+		return fmt.Errorf("in-Ark asset swap amount %d does not match "+
+			"expected %d", cfg.AssetAmount, expectedAssetAmount)
+	}
+	cfg.AssetRef = parsedRespRef.String()
+
+	return nil
+}
+
 // validateInSwapPreview verifies that a server quote is bound to the caller's
 // invoice and credit cap before the wallet renders a user-visible preview.
 func validateInSwapPreview(invoice string, quote *InSwapQuote,
@@ -145,6 +311,10 @@ func validateInSwapPreview(invoice string, quote *InSwapQuote,
 
 	if quote == nil {
 		return fmt.Errorf("in-swap quote is required")
+	}
+	if quote.AssetRef != "" || quote.AssetAmount != 0 {
+		return fmt.Errorf("asset invoice must be quoted with " +
+			"QuotePayInArkAsset")
 	}
 	if quote.InvoiceAmountSat == 0 {
 		return fmt.Errorf("in-swap quote invoice amount must be " +
@@ -234,6 +404,10 @@ func validateInSwapQuote(invoice string, maxFeeSat, maxCreditSat uint64,
 
 	if cfg == nil {
 		return fmt.Errorf("in-swap config is required")
+	}
+	if cfg.AssetRef != "" || cfg.AssetAmount != 0 {
+		return fmt.Errorf("asset invoice must be paid with " +
+			"StartPayInArkAsset")
 	}
 	if cfg.AmountSat <= 0 && cfg.SettlementType != SettlementTypeCredit {
 		return fmt.Errorf("in-swap amount must be positive")

@@ -180,11 +180,17 @@ func (m *payLoopFSM) handleFundingInitiated(ctx context.Context,
 }
 
 // handleVHTLCFunded records that the client should now wait for the server's
-// claim preimage.
+// claim preimage. For in-Ark asset swaps, it publishes the composed vHTLC
+// metadata to the receiver before advancing to WaitingForClaim.
 func (m *payLoopFSM) handleVHTLCFunded(ctx context.Context,
 	_ loopfsm.EventContext) loopfsm.EventType {
 
 	prev := m.session.state
+	if m.session.isAsset() && !m.session.htlcPublished {
+		if err := m.session.ensureInArkHTLCPublished(ctx); err != nil {
+			return m.fail(ctx, err)
+		}
+	}
 	if err := m.session.mutateAndPersist(ctx, func() error {
 		return m.session.transition(payEventWaitForClaim)
 	}); err != nil {

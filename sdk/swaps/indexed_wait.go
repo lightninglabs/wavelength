@@ -70,6 +70,10 @@ func (c *SwapClient) indexedWaitBudget(expiry time.Time) time.Duration {
 func (s *paySession) waitForIndexedClaim(ctx context.Context) (
 	*lntypes.Preimage, *VTXOInfo, bool, error) {
 
+	if s.isAsset() {
+		return s.waitForIndexedAssetClaim(ctx)
+	}
+
 	waited := false
 	firstLookup := true
 	preimage, spent, err := s.client.waitForClaimObservation(
@@ -90,6 +94,56 @@ func (s *paySession) waitForIndexedClaim(ctx context.Context) (
 
 			return info, err
 		},
+		s.client.daemon.GetIndexedOORSession,
+	)
+
+	return preimage, spent, waited, err
+}
+
+// waitForIndexedAssetClaim waits for a composed asset vHTLC spend and fetches
+// its finalized checkpoints using the composed policy scope.
+func (s *paySession) waitForIndexedAssetClaim(ctx context.Context) (
+	*lntypes.Preimage, *VTXOInfo, bool, error) {
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return nil, nil, false, nil
+	}
+
+	waited := false
+	firstLookup := true
+	spentStatus := waverpc.VTXOStatus_VTXO_STATUS_SPENT
+
+	lookupSpent := func(ctx context.Context) (*VTXOInfo, error) {
+		wait := time.Duration(0)
+		if firstLookup {
+			firstLookup = false
+			wait = s.client.indexedWaitBudget(s.cfg.Expiry)
+		}
+		info, supported, err := assetDaemon.
+			WaitIndexedVTXOWithAssetRoot(
+				ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate,
+				s.taprootAssetRoot, spentStatus, wait,
+			)
+		if wait > 0 {
+			waited = supported && err == nil && info == nil
+		}
+
+		return info, err
+	}
+
+	lookupSession := func(ctx context.Context, pkScript []byte,
+		txid string) (*OORPackageInfo, error) {
+
+		return assetDaemon.GetIndexedOORSessionWithPolicy(
+			ctx, pkScript, s.vhtlcPolicyTemplate,
+			s.taprootAssetRoot, txid,
+		)
+	}
+
+	preimage, spent, err := s.client.waitForClaimObservation(
+		ctx, s.cfg.PaymentHash, s.vhtlcPkScript, lookupSpent,
+		lookupSession,
 	)
 
 	return preimage, spent, waited, err

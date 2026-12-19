@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btclog/v2"
 	loopfsm "github.com/lightninglabs/loop/fsm"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/swaprpc"
@@ -281,6 +284,11 @@ type ReceiveSession struct {
 
 	client                *SwapClient
 	amountSat             btcutil.Amount
+	assetRef              string
+	assetAmount           uint64
+	expiry                time.Duration
+	taprootAssetRoot      []byte
+	assetSealedPackage    []byte
 	memo                  string
 	requestID             string
 	payerFeeMsat          uint64
@@ -332,6 +340,52 @@ func (s *ReceiveSession) State() ReceiveState {
 	}
 
 	return s.state
+}
+
+// AssetRef returns the canonical Taproot Asset reference for an in-Ark asset
+// receive session, or an empty string for plain Bitcoin receives.
+func (s *ReceiveSession) AssetRef() string {
+	if s == nil {
+		return ""
+	}
+
+	return s.assetRef
+}
+
+// AssetAmount returns the requested Taproot Asset unit count for an in-Ark
+// asset receive session, or zero for plain Bitcoin receives.
+func (s *ReceiveSession) AssetAmount() uint64 {
+	if s == nil {
+		return 0
+	}
+
+	return s.assetAmount
+}
+
+// isAsset reports whether this receive session settles a Taproot Asset inside
+// Ark rather than plain Bitcoin.
+func (s *ReceiveSession) isAsset() bool {
+	return s != nil && (s.assetRef != "" || s.assetAmount > 0)
+}
+
+// composedVHTLCPolicy composes the session's vHTLC policy with its accepted
+// 32-byte Taproot Asset commitment sibling root.
+func (s *ReceiveSession) composedVHTLCPolicy() (*arkscript.ComposedVHTLCPolicy,
+	error) {
+
+	if s == nil || s.vhtlcPolicy == nil {
+		return nil, fmt.Errorf("receive vHTLC policy is not " +
+			"initialized")
+	}
+	if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+		return nil, fmt.Errorf("receive taproot asset root must be " +
+			"32 non-zero bytes")
+	}
+
+	var root chainhash.Hash
+	copy(root[:], s.taprootAssetRoot)
+
+	return s.vhtlcPolicy.ComposeWithSiblingRoot(root)
 }
 
 // InterventionReason returns the durable operator-facing reason for a
@@ -523,6 +577,99 @@ func (c *SwapClient) StartReceiveViaArkChannel(ctx context.Context,
 	)
 }
 
+// ReceiveAssetInArk performs a complete same-Ark Taproot Asset BOLT-11 receive
+// in a single blocking call.
+func (c *SwapClient) ReceiveAssetInArk(ctx context.Context, assetRef string,
+	assetAmount uint64, memo string, expiry time.Duration) (*ReceiveResult,
+	error) {
+
+	session, err := c.StartReceiveAssetInArk(
+		ctx, assetRef, assetAmount, memo, expiry,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return session.Wait(ctx)
+}
+
+// StartReceiveAssetInArk registers an in-Ark-only Taproot Asset receive intent
+// on the swap server and creates an amountless, route-hint-free BOLT-11
+// invoice payable by a same-Ark sender via a composed asset vHTLC.
+func (c *SwapClient) StartReceiveAssetInArk(ctx context.Context,
+	assetRef string, assetAmount uint64, memo string,
+	expiry time.Duration) (*ReceiveSession, error) {
+
+	if c == nil || c.server == nil {
+		return nil, fmt.Errorf("swap server is required")
+	}
+	if _, ok := c.server.(AssetSwapServerConn); !ok {
+		return nil, fmt.Errorf("swap server transport does not " +
+			"support in-Ark asset receives")
+	}
+	if c.daemon == nil {
+		return nil, fmt.Errorf("daemon connection is required")
+	}
+	if _, ok := c.daemon.(AssetDaemonConn); !ok {
+		return nil, fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+	if _, ok := c.invoiceGen.(InArkAssetInvoiceCreator); !ok {
+		return nil, fmt.Errorf("invoice creator does not support " +
+			"in-Ark asset invoices")
+	}
+
+	parsedRef, err := tapsdk.ParseAssetRef(assetRef)
+	if err != nil {
+		return nil, fmt.Errorf("invalid asset ref: %w", err)
+	}
+	if assetAmount == 0 || assetAmount > math.MaxInt64 {
+		return nil, fmt.Errorf("asset amount must be a positive int64")
+	}
+	if expiry < 0 {
+		return nil, fmt.Errorf("receive expiry must be non-negative")
+	}
+	if expiry == 0 {
+		expiry = time.Duration(defaultReceiveExpirySeconds) *
+			time.Second
+	}
+	if expiry < time.Second || uint64(expiry.Seconds()) > math.MaxUint32 {
+		return nil, fmt.Errorf("receive expiry %s is out of range",
+			expiry)
+	}
+
+	session := &ReceiveSession{
+		client:             c,
+		assetRef:           parsedRef.String(),
+		assetAmount:        assetAmount,
+		memo:               memo,
+		expiry:             expiry,
+		settlementType:     SettlementTypeInArk,
+		state:              ReceiveStateCreated,
+		forfeitBindingGate: newReceiveForfeitBindingGate(),
+	}
+
+	if err := session.runUntil(
+		ctx, ReceiveStateInvoiceCreated,
+	); err != nil {
+
+		existing, err := c.resumeReceiveAdmission(ctx, err)
+		if err != nil {
+			return nil, err
+		}
+		if !existing.isAsset() ||
+			existing.assetRef != parsedRef.String() ||
+			existing.assetAmount != assetAmount {
+			return nil, fmt.Errorf("existing receive uses a " +
+				"different rail or asset terms")
+		}
+
+		return existing, nil
+	}
+
+	return session, nil
+}
+
 // startReceive fixes the rail before allocating the invoice hash.
 func (c *SwapClient) startReceive(ctx context.Context, amountSat btcutil.Amount,
 	activeChannel bool, memo, requestID string) (*ReceiveSession, error) {
@@ -599,6 +746,8 @@ func (s *ReceiveSession) Wait(ctx context.Context) (*ReceiveResult, error) {
 		AmountSat:      amount,
 		ChannelID:      s.channelID,
 		SettlementType: s.settlementType,
+		AssetRef:       s.assetRef,
+		AssetAmount:    s.assetAmount,
 	}, nil
 }
 
@@ -641,6 +790,10 @@ func (s *ReceiveSession) Claim(ctx context.Context, outpoint string,
 	}
 
 	if s.state == ReceiveStateHTLCEventAccepted {
+		if s.isAsset() {
+			return nil, fmt.Errorf("asset receive funding must " +
+				"be verified via Wait or WaitForFunding")
+		}
 		err := s.validateReceiveFunding(ctx, &VTXOInfo{
 			Outpoint:  outpoint,
 			AmountSat: amount,
@@ -699,6 +852,8 @@ func (s *ReceiveSession) Claim(ctx context.Context, outpoint string,
 		AmountSat:      s.vhtlcAmount,
 		ChannelID:      s.channelID,
 		SettlementType: s.settlementType,
+		AssetRef:       s.assetRef,
+		AssetAmount:    s.assetAmount,
 	}, nil
 }
 
@@ -713,7 +868,20 @@ func (s *ReceiveSession) VHTLCInfo() (*ReceiveVHTLCInfo, error) {
 			"accepted yet")
 	}
 
-	claimPath, err := s.vhtlcPolicy.ClaimPath(s.Preimage)
+	var (
+		claimPath *arkscript.SpendPath
+		err       error
+	)
+	if s.isAsset() {
+		var composed *arkscript.ComposedVHTLCPolicy
+		composed, err = s.composedVHTLCPolicy()
+		if err != nil {
+			return nil, fmt.Errorf("compose vHTLC policy: %w", err)
+		}
+		claimPath, err = composed.ClaimPath(s.Preimage)
+	} else {
+		claimPath, err = s.vhtlcPolicy.ClaimPath(s.Preimage)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("build claim path: %w", err)
 	}
@@ -820,6 +988,16 @@ func receiveRouteChannel(paths [][]*RouteHint) (uint64, error) {
 // prepareInvoice requests route metadata from the swap server and constructs
 // the invoice plus expected vHTLC policy.
 func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
+	if s.isAsset() {
+		return s.prepareAssetInvoice(ctx)
+	}
+
+	return s.prepareBitcoinInvoice(ctx)
+}
+
+// prepareBitcoinInvoice requests Lightning/Ark route metadata from the swap
+// server and constructs a plain Bitcoin receive invoice.
+func (s *ReceiveSession) prepareBitcoinInvoice(ctx context.Context) error {
 	if s.client.invoiceGen == nil {
 		return fmt.Errorf("invoice generator required for " +
 			"ReceiveViaLightning")
@@ -1041,6 +1219,130 @@ func (s *ReceiveSession) prepareInvoice(ctx context.Context) error {
 	return nil
 }
 
+// prepareAssetInvoice registers an in-Ark Taproot Asset receive intent on the
+// swap server and builds an amountless, route-hint-free BOLT-11 invoice.
+func (s *ReceiveSession) prepareAssetInvoice(ctx context.Context) error {
+	assetCreator, ok := s.client.invoiceGen.(InArkAssetInvoiceCreator)
+	if !ok {
+		return fmt.Errorf("invoice creator does not support in-Ark " +
+			"asset invoices")
+	}
+	assetServer, ok := s.client.server.(AssetSwapServerConn)
+	if !ok {
+		return fmt.Errorf("swap server transport does not support " +
+			"in-Ark asset receives")
+	}
+
+	clientKey, err := s.client.daemon.IdentityPubKey(ctx)
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("get client pubkey: %w", err),
+		)
+	}
+
+	operatorKey, err := s.client.daemon.OperatorPubKey(ctx)
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("get operator pubkey: %w", err),
+		)
+	}
+
+	preimage, preimageRecoveryParams, err := newOutSwapPreimage(
+		ctx, s.client.daemon,
+	)
+	if err != nil {
+		return fmt.Errorf("derive preimage: %w", err)
+	}
+	paymentHash := preimage.Hash()
+
+	authKey, err := s.client.receiveAuthKey(ctx, paymentHash)
+	if err != nil {
+		return fmt.Errorf("get receive auth key: %w", err)
+	}
+
+	expiry := s.expiry
+	if expiry == 0 {
+		expiry = time.Duration(defaultReceiveExpirySeconds) *
+			time.Second
+	}
+	expirySeconds := uint32(expiry.Seconds())
+
+	paramsHash := sha256.Sum256(preimageRecoveryParams)
+	ownerProof, err := newSwapOwnerProof(
+		ctx, s.client.daemon, clientKey, swapRecoveryAuthRequestChannel,
+		s.client.currentTime().Unix(), clientKey.SerializeCompressed(),
+		paymentHash[:], recoveryUint64Field(0),
+		recoveryUint64Field(
+			uint64(expirySeconds),
+		),
+		paramsHash[:],
+	)
+	if err != nil {
+		return fmt.Errorf("create owner proof: %w", err)
+	}
+
+	quote, err := assetServer.RequestAssetChannelID(
+		ctx, clientKey, paymentHash, s.assetRef, s.assetAmount,
+		expirySeconds, ownerProof, preimageRecoveryParams,
+	)
+	if err != nil {
+		return fmt.Errorf("request asset channel ID: %w", err)
+	}
+	if quote == nil {
+		return fmt.Errorf("asset route quote must be provided")
+	}
+	if quote.SettlementType != SettlementTypeInArk {
+		return fmt.Errorf("asset receive intent must settle "+
+			"in_ark, got %q", quote.SettlementType)
+	}
+	parsedRespRef, err := tapsdk.ParseAssetRef(quote.AssetRef)
+	if err != nil || parsedRespRef.String() != s.assetRef {
+		return fmt.Errorf("asset route quote ref %q does not match "+
+			"requested %q", quote.AssetRef, s.assetRef)
+	}
+	if quote.AssetAmount != s.assetAmount {
+		return fmt.Errorf("asset route quote amount %d does not match "+
+			"requested %d", quote.AssetAmount, s.assetAmount)
+	}
+	if quote.AttachedCreditSat != 0 {
+		return fmt.Errorf("in-Ark asset receive cannot attach credits")
+	}
+
+	inv, hash, err := assetCreator.CreateInArkAssetInvoiceWithKey(
+		ctx, s.memo, expiry, authKey, &preimage,
+	)
+	if err != nil {
+		return fmt.Errorf("create in-Ark asset invoice: %w", err)
+	}
+	if hash != paymentHash {
+		return fmt.Errorf("invoice hash does not match route hash")
+	}
+
+	deadline := s.client.currentTime().Add(expiry)
+	s.client.log.InfoS(ctx, "In-Ark asset invoice created",
+		btclog.Hex("hash", hash[:]),
+		slog.String("asset_ref", s.assetRef),
+		slog.Uint64("asset_amount", s.assetAmount),
+		slog.Time("deadline", deadline),
+	)
+
+	return s.mutateAndPersist(ctx, func() error {
+		s.Invoice = string(inv.PaymentRequest)
+		s.Preimage = preimage
+		s.PaymentHash = hash
+		s.settlementType = SettlementTypeInArk
+		s.deadline = deadline
+		if s.createdAt.IsZero() {
+			s.createdAt = s.client.currentTime()
+		}
+		s.clientPubKey = clientKey
+		s.operatorPubKey = operatorKey
+		s.paymentAddr = inv.Terms.PaymentAddr
+
+		return s.transition(receiveEventInvoiceCreated)
+	})
+}
+
 // prepareArkChannelReceive binds this invoice to an existing channel.
 func (s *ReceiveSession) prepareArkChannelReceive(ctx context.Context,
 	preimage lntypes.Preimage, hash lntypes.Hash, reservedSCID uint64,
@@ -1201,9 +1503,13 @@ func (s *ReceiveSession) waitForHTLCEvent(ctx context.Context) error {
 		return fmt.Errorf("out-swap event receiver is not configured")
 	}
 
-	authKey, err := s.receiveOnionKey(ctx)
-	if err != nil {
-		return fmt.Errorf("get receive auth key: %w", err)
+	var authKey ReceiveAuthKey
+	if !s.isAsset() {
+		var err error
+		authKey, err = s.receiveOnionKey(ctx)
+		if err != nil {
+			return fmt.Errorf("get receive auth key: %w", err)
+		}
 	}
 
 	waitCtx, cancel := s.invoiceDeadlineContext(ctx)
@@ -1391,6 +1697,10 @@ func (s *ReceiveSession) waitForFunding(ctx context.Context) error {
 			"yet")
 	}
 
+	if s.isAsset() {
+		return s.waitForAssetFunding(ctx)
+	}
+
 	// Once the HTLC event is accepted, the server may already have funded
 	// the vHTLC. Do not add a wall-clock deadline here: the refund-locktime
 	// guard below is the durable boundary, and backend/indexer outages
@@ -1517,6 +1827,12 @@ func (s *ReceiveSession) acceptOutSwapHtlcEvent(ctx context.Context,
 
 	if event == nil {
 		return fmt.Errorf("out-swap HTLC event must be provided")
+	}
+	if s.isAsset() {
+		return s.failTerminal(
+			ctx, "asset receive session rejected Lightning "+
+				"out-swap HTLC event", nil, nil,
+		)
 	}
 	if authKey == nil {
 		return fmt.Errorf("receive auth key must be provided")
@@ -1797,6 +2113,24 @@ func (s *ReceiveSession) acceptInArkHtlcEvent(ctx context.Context,
 		)
 	}
 
+	eventIsAsset := event.AssetRef != "" || event.AssetAmount > 0 ||
+		len(event.TaprootAssetRoot) > 0
+	if s.isAsset() && !eventIsAsset {
+		return s.failTerminal(
+			ctx, "asset receive session rejected plain Bitcoin "+
+				"in-ark HTLC event", nil, nil,
+		)
+	}
+	if !s.isAsset() && eventIsAsset {
+		return s.failTerminal(
+			ctx, "plain Bitcoin receive session rejected asset "+
+				"in-ark HTLC event", nil, nil,
+		)
+	}
+	if s.isAsset() {
+		return s.acceptAssetInArkHtlcEvent(ctx, event, ackCursor)
+	}
+
 	creditShaped := event.RequestedAmountSat > 0 ||
 		event.AttachedCreditSat > 0
 	if creditShaped {
@@ -1936,6 +2270,255 @@ func (s *ReceiveSession) acceptInArkHtlcEvent(ctx context.Context,
 
 		return s.transition(receiveEventHTLCEventAccepted)
 	})
+}
+
+// acceptAssetInArkHtlcEvent validates a same-Ark Taproot Asset vHTLC
+// notification, composes the vHTLC policy with the sender's Taproot Asset root,
+// and persists the accepted composed output script.
+func (s *ReceiveSession) acceptAssetInArkHtlcEvent(ctx context.Context,
+	event *InArkHtlcEvent, ackCursor uint64) error {
+
+	if event.AttachedCreditSat != 0 || event.RequestedAmountSat != 0 {
+		return s.failTerminal(
+			ctx, "in-ark asset HTLC event cannot attach credits",
+			nil, nil,
+		)
+	}
+
+	parsedRef, err := tapsdk.ParseAssetRef(event.AssetRef)
+	if err != nil {
+		return s.failTerminal(
+			ctx, fmt.Sprintf("in-ark asset HTLC invalid "+
+				"asset ref: %v", err),
+			err,
+			nil,
+		)
+	}
+	if parsedRef.String() != s.assetRef {
+		return s.failTerminal(
+			ctx,
+			fmt.Sprintf(
+				"in-ark asset HTLC asset ref %q does not "+
+					"match expected %q", parsedRef.String(),
+				s.assetRef,
+			),
+			nil,
+			nil,
+		)
+	}
+	if event.AssetAmount != s.assetAmount {
+		return s.failTerminal(
+			ctx, fmt.Sprintf("in-ark asset HTLC amount %d does "+
+				"not match expected %d", event.AssetAmount,
+				s.assetAmount),
+			nil,
+			nil,
+		)
+	}
+	if !isNonZeroAssetRoot(event.TaprootAssetRoot) {
+		return s.failTerminal(
+			ctx, "in-ark asset HTLC taproot asset root must be "+
+				"32 non-zero bytes", nil, nil,
+		)
+	}
+	if event.SenderPubkey == nil {
+		return fmt.Errorf("in-ark HTLC sender pubkey is required")
+	}
+
+	cfg := event.VHTLCConfig
+	cfgSenderKey, err := btcec.ParsePubKey(cfg.SwapServerPubkey)
+	if err != nil {
+		return fmt.Errorf("parse in-ark vHTLC sender pubkey: %w", err)
+	}
+	if !cfgSenderKey.IsEqual(event.SenderPubkey) {
+		return s.failTerminal(
+			ctx, "in-ark HTLC sender pubkey mismatch", nil, nil,
+		)
+	}
+
+	// The sender already funded the composed asset vHTLC before
+	// PublishInArkHtlc delivered this event, so warn rather than reject on
+	// a tight recovery window while still allowing cooperative claims.
+	timingErr := s.validateReceiveClaimWindow(ctx, cfg)
+	if timingErr != nil {
+		var retryable *retryableActionError
+		if errors.As(timingErr, &retryable) {
+			s.client.log.DebugS(
+				ctx,
+				"Unable to evaluate receive asset vHTLC "+
+					"recovery window",
+				slog.String("err", timingErr.Error()),
+				btclog.Hex("hash", s.PaymentHash[:]),
+			)
+		} else {
+			s.client.log.WarnS(
+				ctx,
+				"Receive vHTLC has limited recovery window",
+				timingErr,
+				btclog.Hex("hash", s.PaymentHash[:]),
+			)
+		}
+	}
+
+	refundNoReceiverDelay := cfg.UnilateralRefundWithoutReceiverDelay
+	policy, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender:                               event.SenderPubkey,
+		Receiver:                             s.clientPubKey,
+		Server:                               s.operatorPubKey,
+		PreimageHash:                         s.PaymentHash,
+		RefundLocktime:                       cfg.RefundLocktime,
+		UnilateralClaimDelay:                 cfg.UnilateralClaimDelay,
+		UnilateralRefundDelay:                cfg.UnilateralRefundDelay,
+		UnilateralRefundWithoutReceiverDelay: refundNoReceiverDelay,
+	})
+	if err != nil {
+		return fmt.Errorf("build in-ark asset vHTLC policy: %w", err)
+	}
+
+	var assetRoot chainhash.Hash
+	copy(assetRoot[:], event.TaprootAssetRoot)
+
+	composedPolicy, err := policy.ComposeWithSiblingRoot(assetRoot)
+	if err != nil {
+		return fmt.Errorf("compose in-ark asset vHTLC policy: %w", err)
+	}
+
+	composedPkScript, err := composedPolicy.PkScript()
+	if err != nil {
+		return fmt.Errorf("get composed in-ark asset vHTLC "+
+			"pkScript: %w", err)
+	}
+
+	policyTemplate, err := encodeVHTLCPolicyTemplate(policy)
+	if err != nil {
+		return fmt.Errorf("encode in-ark asset vHTLC policy: %w", err)
+	}
+
+	return s.mutateAndPersist(ctx, func() error {
+		s.swapServerPubKey = event.SenderPubkey
+		s.settlementType = SettlementTypeInArk
+		s.vhtlcConfig = event.VHTLCConfig
+		s.vhtlcPolicy = policy
+		s.vhtlcPolicyTemplate = policyTemplate
+		s.vhtlcPkScript = composedPkScript
+		s.taprootAssetRoot = append([]byte(nil), assetRoot[:]...)
+		s.pendingHTLCAckCursor = ackCursor
+
+		return s.transition(receiveEventHTLCEventAccepted)
+	})
+}
+
+// isAssetVerificationTerminalErr reports non-retryable asset verification or
+// capability errors returned by WaitIndexedAssetVTXO.
+func isAssetVerificationTerminalErr(err error) bool {
+	switch status.Code(err) {
+	case codes.DataLoss, codes.InvalidArgument, codes.FailedPrecondition,
+		codes.Unimplemented:
+		return true
+
+	default:
+		return false
+	}
+}
+
+// waitForAssetFunding waits until the composed asset vHTLC is indexed as live
+// and cryptographically verified by the daemon against (assetRef, assetAmount,
+// taprootAssetRoot). It never accepts funding or releases the preimage without
+// a verified sealed Ark asset package.
+func (s *ReceiveSession) waitForAssetFunding(ctx context.Context) error {
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+	if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+		return fmt.Errorf("receive taproot asset root must be 32 " +
+			"non-zero bytes")
+	}
+
+	pkScriptHex := hex.EncodeToString(s.vhtlcPkScript)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		queryStart := time.Now()
+		verified, waited, err := assetDaemon.WaitIndexedAssetVTXO(
+			ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate,
+			s.taprootAssetRoot, s.assetRef, s.assetAmount,
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+			s.client.waitPollInterval,
+		)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if isAssetVerificationTerminalErr(err) {
+				return s.failTerminal(
+					ctx, fmt.Sprintf("indexed asset "+
+						"vHTLC verification "+
+						"failed: %v", err),
+					err,
+					nil,
+				)
+			}
+
+			s.client.log.DebugS(
+				ctx,
+				"Unable to query indexed asset vHTLC",
+				slog.String("err", err.Error()),
+				slog.String("pk_script", pkScriptHex),
+			)
+		}
+		if verified != nil && verified.VTXO != nil {
+			if len(verified.SealedPackage) == 0 {
+				return s.failTerminal(
+					ctx, "verified indexed asset vHTLC "+
+						"missing sealed package", nil,
+					nil,
+				)
+			}
+			if err := s.validateReceiveFunding(
+				ctx, verified.VTXO,
+			); err != nil {
+				return err
+			}
+
+			err = s.mutateAndPersist(ctx, func() error {
+				s.vhtlcOutpoint = verified.VTXO.Outpoint
+				s.vhtlcAmount = verified.VTXO.AmountSat
+				s.assetSealedPackage = append(
+					[]byte(nil), verified.SealedPackage...,
+				)
+
+				return s.transition(receiveEventVHTLCFunded)
+			})
+			if err != nil {
+				return err
+			}
+
+			return s.ensureReceiveClaimRecoveryArmed(ctx)
+		}
+
+		if err := s.ensureReceiveFundingStillPossible(ctx); err != nil {
+			return err
+		}
+
+		if waited && err == nil {
+			continue
+		}
+
+		wait := s.client.waitPollInterval
+		if err != nil {
+			wait = max(0, wait-time.Since(queryStart))
+			if wait == 0 {
+				continue
+			}
+		}
+		if err := waitForFixedPoll(ctx, wait); err != nil {
+			return err
+		}
+	}
 }
 
 // validateOnionPayload decodes the final-hop onion of every payment part with
@@ -2086,19 +2669,32 @@ func (s *ReceiveSession) validateReceiveFunding(ctx context.Context,
 		return fmt.Errorf("funded vHTLC metadata is required")
 	}
 
-	expectedAmountSat := s.expectedVHTLCSat
-	if expectedAmountSat == 0 {
-		expectedAmountSat = uint64(s.amountSat)
-	}
+	if s.isAsset() {
+		if funding.AmountSat <= 0 {
+			return s.failTerminal(ctx, fmt.Sprintf(
+				"funded asset vHTLC carrier "+
+					"amount %d must be positive",
+				funding.AmountSat), nil, func() {
+				s.vhtlcOutpoint = funding.Outpoint
+				s.vhtlcAmount = funding.AmountSat
+			})
+		}
+	} else {
+		expectedAmountSat := s.expectedVHTLCSat
+		if expectedAmountSat == 0 {
+			expectedAmountSat = uint64(s.amountSat)
+		}
 
-	if funding.AmountSat != int64(expectedAmountSat) {
-		return s.failTerminal(ctx, fmt.Sprintf("funded "+
-			"vHTLC amount %d does not match "+
-			"expected vHTLC amount %d",
-			funding.AmountSat, expectedAmountSat), nil, func() {
-			s.vhtlcOutpoint = funding.Outpoint
-			s.vhtlcAmount = funding.AmountSat
-		})
+		if funding.AmountSat != int64(expectedAmountSat) {
+			return s.failTerminal(ctx, fmt.Sprintf("funded "+
+				"vHTLC amount %d does not match "+
+				"expected vHTLC amount %d",
+				funding.AmountSat, expectedAmountSat), nil,
+				func() {
+					s.vhtlcOutpoint = funding.Outpoint
+					s.vhtlcAmount = funding.AmountSat
+				})
+		}
 	}
 
 	height, err := s.client.daemon.BlockHeight(ctx)
@@ -2189,9 +2785,7 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		// may have submitted before restart but failed to persist the
 		// returned session ID, so reconcile fully before deciding to
 		// retry.
-		claimed, err := s.client.receiveClaimAlreadyIndexed(
-			ctx, s.PaymentHash, s.vhtlcPkScript,
-		)
+		claimed, err := s.receiveClaimAlreadyIndexed(ctx)
 		if err != nil {
 
 			// The daemon and the indexer are the only sources for
@@ -2209,9 +2803,7 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		// A fresh in-process claim only gets a bounded spend check. A
 		// slow indexer must not consume the caller's context before the
 		// claim submission below.
-		claimed, err := s.client.receiveClaimAlreadyIndexedBounded(
-			ctx, s.PaymentHash, s.vhtlcPkScript,
-		)
+		claimed, err := s.receiveClaimAlreadyIndexedBounded(ctx)
 		if err != nil {
 			return newRetryableLookupError(err)
 		}
@@ -2266,11 +2858,16 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		return err
 	}
 
-	claimSessionID, err := s.client.claimReceiveVHTLC(
-		ctx, s.PaymentHash, s.Preimage, s.vhtlcPolicy,
-		s.vhtlcPolicyTemplate, s.vhtlcPkScript, s.vhtlcOutpoint,
-		s.vhtlcAmount, s.claimReceivePubKey,
-	)
+	var claimSessionID string
+	if s.isAsset() {
+		claimSessionID, err = s.claimAssetReceiveVHTLC(ctx)
+	} else {
+		claimSessionID, err = s.client.claimReceiveVHTLC(
+			ctx, s.PaymentHash, s.Preimage, s.vhtlcPolicy,
+			s.vhtlcPolicyTemplate, s.vhtlcPkScript, s.vhtlcOutpoint,
+			s.vhtlcAmount, s.claimReceivePubKey,
+		)
+	}
 	if errors.Is(err, errReceiveClaimAlreadyIndexed) {
 
 		// Spent-without-preimage is terminal for retry purposes inside
@@ -2282,7 +2879,7 @@ func (s *ReceiveSession) claimFundedVHTLC(ctx context.Context) error {
 		// A classification the error already carries, such as a vHTLC
 		// spent without the claim preimage, has to reach the FSM so the
 		// swap parks for operator attention instead of polling.
-		if interventionReason(err) != "" {
+		if interventionReason(err) != "" || failureReason(err) != "" {
 			return err
 		}
 
@@ -2423,9 +3020,7 @@ func (s *ReceiveSession) handleFailedClaimSession(ctx context.Context,
 		// The operator may already have finalized the claim with only
 		// the local mark-spent step failing, so the indexer decides
 		// whether the vHTLC was in fact claimed.
-		claimed, err := s.client.receiveClaimAlreadyIndexed(
-			ctx, s.PaymentHash, s.vhtlcPkScript,
-		)
+		claimed, err := s.receiveClaimAlreadyIndexed(ctx)
 		if err != nil {
 			return newRetryableLookupError(err)
 		}
@@ -2618,6 +3213,261 @@ func (s *ReceiveSession) waitForClaimResumeGrace(ctx context.Context) error {
 	}
 }
 
+// receiveClaimAlreadyIndexed checks whether this session's vHTLC has already
+// been spent with its claim preimage, using composed-policy asset lookups for
+// asset receives.
+func (s *ReceiveSession) receiveClaimAlreadyIndexed(ctx context.Context) (bool,
+	error) {
+
+	if !s.isAsset() {
+		return s.client.receiveClaimAlreadyIndexed(
+			ctx, s.PaymentHash, s.vhtlcPkScript,
+		)
+	}
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return false, fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+
+	vtxo, _, err := assetDaemon.WaitIndexedVTXOWithAssetRoot(
+		ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate, s.taprootAssetRoot,
+		waverpc.VTXOStatus_VTXO_STATUS_SPENT, 0,
+	)
+	if err != nil || vtxo == nil {
+		return false, err
+	}
+
+	preimage, err := findMatchingPreimageInVTXO(vtxo, s.PaymentHash)
+	if err != nil {
+		return false, err
+	}
+	if preimageMatchesHash(preimage, s.PaymentHash) {
+		return true, nil
+	}
+	if vtxo.SpentByTxID == "" {
+		return false, nil
+	}
+
+	pkg, err := assetDaemon.GetIndexedOORSessionWithPolicy(
+		ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate, s.taprootAssetRoot,
+		vtxo.SpentByTxID,
+	)
+	if err != nil {
+		return false, err
+	}
+
+	preimage, err = findMatchingPreimageInCheckpoints(pkg, s.PaymentHash)
+	if err != nil {
+		return false, err
+	}
+	if !preimageMatchesHash(preimage, s.PaymentHash) {
+		return false, newInterventionError(
+			interventionReasonVHTLCSpentWithoutPreimage,
+			errReceiveVHTLCSpentWithoutPreimage,
+		)
+	}
+
+	return true, nil
+}
+
+// receiveClaimAlreadyIndexedBounded performs best-effort reconciliation before
+// a freshly initiated claim without letting an absent spent record consume the
+// caller's whole claim context.
+func (s *ReceiveSession) receiveClaimAlreadyIndexedBounded(
+	ctx context.Context) (bool, error) {
+
+	reconcileCtx, cancel := context.WithTimeout(
+		ctx, s.client.waitPollInterval,
+	)
+	defer cancel()
+
+	claimed, err := s.receiveClaimAlreadyIndexed(reconcileCtx)
+	if err != nil {
+		boundedTimedOut := reconcileCtx.Err() != nil &&
+			ctx.Err() == nil
+		if boundedTimedOut || isDeadlineExceededErr(err) {
+			s.client.log.DebugS(
+				ctx,
+				"Timed out checking indexed receive claim",
+				slog.String("err", err.Error()),
+				btclog.Hex("hash", s.PaymentHash[:]),
+			)
+
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return claimed, nil
+}
+
+// ensureReceiveAssetSealedPackage ensures the verified sealed Ark asset
+// package is available in memory before submitting an asset claim (re-fetching
+// from the daemon after a restart).
+func (s *ReceiveSession) ensureReceiveAssetSealedPackage(ctx context.Context) (
+	[]byte, error) {
+
+	if len(s.assetSealedPackage) > 0 {
+		return s.assetSealedPackage, nil
+	}
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return nil, fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+
+	verified, _, err := assetDaemon.WaitIndexedAssetVTXO(
+		ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate, s.taprootAssetRoot,
+		s.assetRef, s.assetAmount, waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+		0,
+	)
+	if err != nil {
+		if isAssetVerificationTerminalErr(err) {
+			return nil, newFailureError(
+				fmt.Sprintf("indexed asset vHTLC "+
+					"verification failed: %v", err),
+				err,
+			)
+		}
+
+		return nil, newRetryableActionError(
+			fmt.Errorf("verify indexed asset vHTLC before "+
+				"claim: %w", err),
+		)
+	}
+	if verified == nil || verified.VTXO == nil ||
+		len(verified.SealedPackage) == 0 {
+		return nil, newRetryableActionError(
+			fmt.Errorf("verified indexed asset vHTLC not yet " +
+				"available for claim"),
+		)
+	}
+
+	s.assetSealedPackage = append([]byte(nil), verified.SealedPackage...)
+	if err := s.rememberReceiveFunding(
+		ctx, verified.VTXO.Outpoint, verified.VTXO.AmountSat,
+	); err != nil {
+		return nil, newRetryableActionError(err)
+	}
+
+	return s.assetSealedPackage, nil
+}
+
+// claimAssetReceiveVHTLC claims one funded composed asset vHTLC using the
+// composed ClaimPath(preimage) and verified sealed Ark asset package.
+func (s *ReceiveSession) claimAssetReceiveVHTLC(ctx context.Context) (string,
+	error) {
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return "", fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+	if len(s.claimReceivePubKey) == 0 {
+		return "", fmt.Errorf("claim receive pubkey is required")
+	}
+
+	sealedPackage, err := s.ensureReceiveAssetSealedPackage(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	composedPolicy, err := s.composedVHTLCPolicy()
+	if err != nil {
+		return "", fmt.Errorf("compose asset claim vHTLC policy: %w",
+			err)
+	}
+
+	claimPath, err := composedPolicy.ClaimPath(s.Preimage)
+	if err != nil {
+		return "", fmt.Errorf("build composed asset claim path: %w",
+			err)
+	}
+
+	spendPath, err := claimPath.Encode()
+	if err != nil {
+		return "", fmt.Errorf("encode composed asset claim path: %w",
+			err)
+	}
+
+	s.client.log.InfoS(ctx, "Asset vHTLC verified, claiming",
+		btclog.Hex("hash", s.PaymentHash[:]),
+		slog.String("asset_ref", s.assetRef),
+		slog.Uint64("asset_amount", s.assetAmount),
+		slog.String("outpoint", s.vhtlcOutpoint),
+		slog.Int64("carrier_sat", s.vhtlcAmount),
+	)
+
+	claimIdempotencyKey := fmt.Sprintf("in-ark-asset-claim:%s",
+		s.PaymentHash.String())
+
+	var lastSendErr error
+	for attempt := 1; attempt <= s.client.claimMaxAttempts; attempt++ {
+		claimSessionID, err := assetDaemon.SendAssetOORWithCustomInputs(
+			ctx, s.assetRef, s.assetAmount, s.claimReceivePubKey,
+			[]CustomInput{{
+				Outpoint:           s.vhtlcOutpoint,
+				VTXOPolicyTemplate: s.vhtlcPolicyTemplate,
+				SpendPath:          spendPath,
+				AmountSat:          s.vhtlcAmount,
+				PkScript:           s.vhtlcPkScript,
+				TaprootAssetRoot: append(
+					[]byte(nil), s.taprootAssetRoot...,
+				),
+				TaprootAssetRef:    s.assetRef,
+				TaprootAssetAmount: s.assetAmount,
+				TaprootAssetSealedPackage: append(
+					[]byte(nil), sealedPackage...,
+				),
+			}},
+			claimIdempotencyKey,
+		)
+		if err == nil {
+			s.client.log.InfoS(ctx, "Asset vHTLC claimed",
+				btclog.Hex("hash", s.PaymentHash[:]),
+			)
+
+			return claimSessionID, nil
+		}
+		lastSendErr = err
+
+		claimed, reconcileErr := s.receiveClaimAlreadyIndexed(ctx)
+		if reconcileErr != nil {
+			return "", reconcileErr
+		}
+		if claimed {
+			return "", errReceiveClaimAlreadyIndexed
+		}
+
+		if attempt == s.client.claimMaxAttempts {
+			break
+		}
+
+		s.client.log.DebugS(ctx, "Asset vHTLC claim retry scheduled",
+			btclog.Hex("hash", s.PaymentHash[:]),
+			slog.Int("attempt", attempt),
+			slog.String("reason", err.Error()),
+		)
+
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+
+		case <-time.After(s.client.claimRetryDelay):
+		}
+	}
+
+	if lastSendErr == nil {
+		return "", fmt.Errorf("claim asset vHTLC: no send attempt made")
+	}
+
+	return "", fmt.Errorf("claim asset vHTLC: %w", lastSendErr)
+}
+
 // receiveClaimAlreadyIndexed reports whether the expected vHTLC has already
 // been spent with the receive preimage.
 func (c *SwapClient) receiveClaimAlreadyIndexed(ctx context.Context,
@@ -2659,43 +3509,6 @@ func (c *SwapClient) receiveClaimAlreadyIndexed(ctx context.Context,
 	}
 
 	return true, nil
-}
-
-// receiveClaimAlreadyIndexedBounded performs best-effort reconciliation before
-// a freshly initiated claim without letting an absent spent record consume the
-// caller's whole claim context.
-func (c *SwapClient) receiveClaimAlreadyIndexedBounded(ctx context.Context,
-	paymentHash lntypes.Hash, pkScript []byte) (bool, error) {
-
-	reconcileCtx, cancel := context.WithTimeout(ctx, c.waitPollInterval)
-	defer cancel()
-
-	claimed, err := c.receiveClaimAlreadyIndexed(
-		reconcileCtx, paymentHash, pkScript,
-	)
-	if err != nil {
-		// Swallow the bounded reconcile timeout however the
-		// transport encoded it. gRPC wraps a tripped client
-		// deadline as a status error that does not unwrap to
-		// context.DeadlineExceeded, so check the inner ctx and the
-		// gRPC status code in addition to errors.Is.
-		boundedTimedOut := reconcileCtx.Err() != nil &&
-			ctx.Err() == nil
-		if boundedTimedOut || isDeadlineExceededErr(err) {
-			c.log.DebugS(
-				ctx,
-				"Timed out checking indexed receive claim",
-				slog.String("err", err.Error()),
-				btclog.Hex("hash", paymentHash[:]),
-			)
-
-			return false, nil
-		}
-
-		return false, err
-	}
-
-	return claimed, nil
 }
 
 // claimReceiveVHTLC claims one funded vHTLC with the session preimage into the
@@ -2791,6 +3604,52 @@ func (s *ReceiveSession) reconcileLiveReceiveFunding(
 
 	if s == nil || s.client == nil || len(s.vhtlcPkScript) == 0 {
 		return nil
+	}
+
+	if s.isAsset() {
+		assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+		if !ok {
+			return nil
+		}
+		verified, _, err := assetDaemon.WaitIndexedAssetVTXO(
+			ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate,
+			s.taprootAssetRoot, s.assetRef, s.assetAmount,
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE, 0,
+		)
+		if err != nil {
+			if isAssetVerificationTerminalErr(err) {
+				return s.failTerminal(
+					ctx, fmt.Sprintf("indexed asset "+
+						"vHTLC verification "+
+						"failed: %v", err),
+					err,
+					nil,
+				)
+			}
+			s.client.log.DebugS(
+				ctx,
+				"Unable to refresh receive asset vHTLC "+
+					"outpoint",
+				slog.String("err", err.Error()),
+				btclog.Hex("hash", s.PaymentHash[:]),
+				slog.String("outpoint", s.vhtlcOutpoint),
+			)
+
+			return nil
+		}
+		if verified == nil || verified.VTXO == nil ||
+			verified.VTXO.Outpoint == "" {
+			return nil
+		}
+		if len(verified.SealedPackage) > 0 {
+			s.assetSealedPackage = append(
+				[]byte(nil), verified.SealedPackage...,
+			)
+		}
+
+		return s.rememberReceiveFunding(
+			ctx, verified.VTXO.Outpoint, verified.VTXO.AmountSat,
+		)
 	}
 
 	vtxo, err := s.client.daemon.FindLiveVTXOByPkScript(

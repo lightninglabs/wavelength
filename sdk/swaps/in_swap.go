@@ -1,17 +1,21 @@
 package swaps
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btclog/v2"
 	loopfsm "github.com/lightninglabs/loop/fsm"
+	tapsdk "github.com/lightninglabs/tap-sdk"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/sdk/bolt11"
 	"github.com/lightninglabs/wavelength/swaprpc"
@@ -256,13 +260,21 @@ var payTransitions = map[PayState]map[payEvent]PayState{
 type paySession struct {
 	client *SwapClient
 
-	invoice      string
-	amountSat    uint64
-	maxFeeSat    uint64
-	maxCreditSat uint64
-	state        PayState
-	createdAt    time.Time
-	updatedAt    time.Time
+	invoice          string
+	amountSat        uint64
+	assetRef         string
+	assetAmount      uint64
+	taprootAssetRoot []byte
+	htlcPublished    bool
+	// assetSealedPackage caches the verified sealed Ark asset package in
+	// memory for custom-input timeout refunds; it is re-fetched from the
+	// daemon on restart rather than persisted in SQLite.
+	assetSealedPackage []byte
+	maxFeeSat          uint64
+	maxCreditSat       uint64
+	state              PayState
+	createdAt          time.Time
+	updatedAt          time.Time
 
 	cfg                 *InSwapConfig
 	vhtlcPolicy         *arkscript.VHTLCPolicy
@@ -299,6 +311,51 @@ func (s *paySession) State() PayState {
 	}
 
 	return s.state
+}
+
+// AssetRef returns the canonical Taproot Asset reference for an in-Ark asset
+// pay session, or an empty string for plain Bitcoin payments.
+func (s *paySession) AssetRef() string {
+	if s == nil {
+		return ""
+	}
+
+	return s.assetRef
+}
+
+// AssetAmount returns the Taproot Asset unit count for an in-Ark asset pay
+// session, or zero for plain Bitcoin payments.
+func (s *paySession) AssetAmount() uint64 {
+	if s == nil {
+		return 0
+	}
+
+	return s.assetAmount
+}
+
+// isAsset reports whether this pay session settles a Taproot Asset inside Ark
+// rather than plain Bitcoin.
+func (s *paySession) isAsset() bool {
+	return s != nil && (s.assetRef != "" || s.assetAmount > 0)
+}
+
+// composedVHTLCPolicy composes the session's vHTLC policy with its 32-byte
+// Taproot Asset commitment sibling root returned by SendAssetOOR.
+func (s *paySession) composedVHTLCPolicy() (*arkscript.ComposedVHTLCPolicy,
+	error) {
+
+	if s == nil || s.vhtlcPolicy == nil {
+		return nil, fmt.Errorf("pay vHTLC policy is not initialized")
+	}
+	if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+		return nil, fmt.Errorf("pay taproot asset root must be 32 " +
+			"non-zero bytes")
+	}
+
+	var root chainhash.Hash
+	copy(root[:], s.taprootAssetRoot)
+
+	return s.vhtlcPolicy.ComposeWithSiblingRoot(root)
 }
 
 // PaymentHash returns the Lightning payment hash for this pay session.
@@ -581,6 +638,124 @@ func (c *SwapClient) StartPayViaLightningWithAmount(ctx context.Context,
 	return session, nil
 }
 
+// PayInArkAsset performs a complete same-Ark Taproot Asset BOLT-11 payment in
+// a single blocking call. The caller must explicitly confirm expectedAssetRef
+// and expectedAssetAmount (typically obtained from QuotePayInArkAsset).
+func (c *SwapClient) PayInArkAsset(ctx context.Context, invoice string,
+	expectedAssetRef string, expectedAssetAmount uint64) (*PayResult,
+	error) {
+
+	session, err := c.StartPayInArkAsset(
+		ctx, invoice, expectedAssetRef, expectedAssetAmount,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return session.Wait(ctx)
+}
+
+// StartPayInArkAsset creates a same-Ark Taproot Asset pay session for an
+// amountless BOLT-11 invoice after verifying the server's returned asset ref
+// and amount match the caller's explicitly confirmed terms.
+func (c *SwapClient) StartPayInArkAsset(ctx context.Context, invoice string,
+	expectedAssetRef string, expectedAssetAmount uint64) (*PaySession,
+	error) {
+
+	if c == nil || c.server == nil {
+		return nil, fmt.Errorf("swap server is required")
+	}
+	if _, ok := c.server.(AssetSwapServerConn); !ok {
+		return nil, fmt.Errorf("swap server transport does not " +
+			"support in-Ark asset payments")
+	}
+	if c.daemon == nil {
+		return nil, fmt.Errorf("daemon connection is required")
+	}
+	if _, ok := c.daemon.(AssetDaemonConn); !ok {
+		return nil, fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+
+	parsedExpectedRef, err := tapsdk.ParseAssetRef(expectedAssetRef)
+	if err != nil {
+		return nil, fmt.Errorf("invalid expected asset ref: %w", err)
+	}
+	if expectedAssetAmount == 0 || expectedAssetAmount > math.MaxInt64 {
+		return nil, fmt.Errorf("expected asset amount must be a " +
+			"positive int64")
+	}
+
+	decoded, err := decodePayInvoice(invoice, c.chainParams)
+	if err != nil {
+		return nil, err
+	}
+	if decoded.PaymentHash == nil {
+		return nil, fmt.Errorf("invoice payment hash is required")
+	}
+	if decoded.MilliSat != nil {
+		return nil, fmt.Errorf("in-Ark asset invoice must be " +
+			"amountless")
+	}
+
+	key, err := c.daemon.IdentityPubKey(ctx)
+	if err != nil {
+		return nil, newRetryableActionError(
+			fmt.Errorf("get client pubkey: %w", err),
+		)
+	}
+
+	if c.store != nil {
+		row, err := c.store.queries.GetPaySwap(
+			ctx, decoded.PaymentHash[:],
+		)
+		if err == nil {
+			expectedRef := parsedExpectedRef.String()
+			sameAmt := uint64(row.AssetAmount) ==
+				expectedAssetAmount
+			if row.Invoice != invoice ||
+				row.AssetRef != expectedRef ||
+				!sameAmt ||
+				!bytes.Equal(
+					row.ClientPubkey,
+					key.SerializeCompressed(),
+				) {
+				return nil, ErrPayAuthorizationMismatch
+			}
+
+			return paySessionFromRow(ctx, c, row)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	session := &paySession{
+		client:      c,
+		invoice:     invoice,
+		assetRef:    parsedExpectedRef.String(),
+		assetAmount: expectedAssetAmount,
+		state:       PayStateCreated,
+	}
+
+	if err := session.runUntil(ctx, PayStateSwapCreated); err != nil {
+		existing, resumeErr := c.resumePayAdmission(ctx, err)
+		if resumeErr != nil {
+			return nil, resumeErr
+		}
+		if !existing.isAsset() ||
+			existing.invoice != invoice ||
+			existing.assetRef != parsedExpectedRef.String() ||
+			existing.assetAmount != expectedAssetAmount {
+			return nil, ErrPayAuthorizationMismatch
+		}
+
+		return existing, nil
+	}
+
+	return session, nil
+}
+
 // Wait blocks until the server either claims the funded vHTLC with the
 // expected preimage or the pay session reaches a terminal error state.
 func (s *paySession) Wait(ctx context.Context) (*PayResult, error) {
@@ -597,6 +772,8 @@ func (s *paySession) Wait(ctx context.Context) (*PayResult, error) {
 		Preimage:         *s.preimage,
 		FundingSessionID: s.fundingSessionID,
 		FeeSat:           s.cfg.FeeSat,
+		AssetRef:         s.assetRef,
+		AssetAmount:      s.assetAmount,
 	}, nil
 }
 
@@ -638,6 +815,9 @@ func (s *paySession) transition(event payEvent) error {
 // createSwap requests in-swap parameters from the server and derives the
 // exact vHTLC script the client must fund.
 func (s *paySession) createSwap(ctx context.Context) error {
+	if s.isAsset() {
+		return s.createAssetSwap(ctx)
+	}
 	clientKey, err := s.client.daemon.IdentityPubKey(ctx)
 	if err != nil {
 		return newRetryableActionError(
@@ -820,6 +1000,102 @@ func (s *paySession) createSwap(ctx context.Context) error {
 	})
 }
 
+// createAssetSwap claims an in-Ark Taproot Asset receive intent on the swap
+// server and derives the uncomposed vHTLC policy template that SendAssetOOR
+// will compose with the transfer's Taproot Asset commitment root.
+func (s *paySession) createAssetSwap(ctx context.Context) error {
+	clientKey, err := s.client.daemon.IdentityPubKey(ctx)
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("get client pubkey: %w", err),
+		)
+	}
+
+	ownerFields := [][]byte{
+		clientKey.SerializeCompressed(),
+		[]byte(s.invoice),
+		recoveryUint64Field(0),
+	}
+	ownerProof, err := newSwapOwnerProof(
+		ctx, s.client.daemon, clientKey, swapRecoveryAuthCreateIn,
+		s.client.currentTime().Unix(), ownerFields...,
+	)
+	if err != nil {
+		return fmt.Errorf("create owner proof: %w", err)
+	}
+
+	cfg, err := s.client.server.CreateInSwap(
+		ctx, s.invoice, 0, clientKey, ownerProof,
+	)
+	if err != nil {
+		return fmt.Errorf("create in-ark asset swap: %w", err)
+	}
+	if err := validateInArkAssetSwapConfig(
+		s.invoice, s.assetRef, s.assetAmount, cfg, s.client.chainParams,
+	); err != nil {
+		return fmt.Errorf("validate in-ark asset swap: %w", err)
+	}
+
+	if err := vhtlcTiming(cfg.VHTLCConfig).ValidateOrder(); err != nil {
+		return fmt.Errorf("validate in-swap vHTLC timing: %w", err)
+	}
+
+	operatorKey, err := s.client.daemon.OperatorPubKey(ctx)
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("get operator pubkey: %w", err),
+		)
+	}
+
+	policy, err := arkscript.NewVHTLCPolicy(arkscript.VHTLCOpts{
+		Sender:       clientKey,
+		Receiver:     cfg.ServerPubkey,
+		Server:       operatorKey,
+		PreimageHash: cfg.PaymentHash,
+		RefundLocktime: cfg.VHTLCConfig.
+			RefundLocktime,
+		UnilateralClaimDelay: cfg.VHTLCConfig.
+			UnilateralClaimDelay,
+		UnilateralRefundDelay: cfg.VHTLCConfig.
+			UnilateralRefundDelay,
+		UnilateralRefundWithoutReceiverDelay: cfg.
+			VHTLCConfig.
+			UnilateralRefundWithoutReceiverDelay,
+	})
+	if err != nil {
+		return fmt.Errorf("build asset vHTLC policy: %w", err)
+	}
+
+	policyTemplate, err := encodeVHTLCPolicyTemplate(policy)
+	if err != nil {
+		return fmt.Errorf("encode asset vHTLC policy: %w", err)
+	}
+
+	s.client.log.InfoS(ctx, "In-Ark asset swap created",
+		btclog.Hex("hash", cfg.PaymentHash[:]),
+		slog.String("asset_ref", s.assetRef),
+		slog.Uint64("asset_amount", s.assetAmount),
+		slog.Time("deadline", cfg.Expiry),
+	)
+
+	// Keep vhtlcPkScript empty until SendAssetOOR returns the composed
+	// Taproot Asset root so no lookup can query an uncomposed script.
+	return s.mutateAndPersist(ctx, func() error {
+		if s.createdAt.IsZero() {
+			s.createdAt = s.client.currentTime()
+		}
+		s.cfg = cfg
+		s.vhtlcPolicy = policy
+		s.vhtlcPkScript = nil
+		s.vhtlcPolicyTemplate = policyTemplate
+		s.clientPubKey = clientKey
+		s.operatorPubKey = operatorKey
+		s.serverPubKey = cfg.ServerPubkey
+
+		return s.transition(payEventSwapCreated)
+	})
+}
+
 // ensureFundingStillSafe refuses fresh funding once the local wall-clock
 // deadline is exhausted or the sender-only refund timing is unsafe.
 // Already-initiated funding remains eligible for keyed reconciliation.
@@ -891,36 +1167,40 @@ func (s *paySession) fundingAdmissionClosed() bool {
 // fundOrAdoptVHTLC reconciles already-indexed state before submitting funding,
 // then records funding intent once the daemon accepts the OOR transfer.
 func (s *paySession) fundOrAdoptVHTLC(ctx context.Context) error {
-	funded, err := s.observeLiveVHTLC(ctx)
-	switch {
-	// A fresh in-swap has not funded its vHTLC yet, so the script is not
-	// registered with the authoritative indexer and the pre-funding adopt
-	// query is expected to be rejected on the first pass. Log it at debug
-	// so it is not mistaken for the genuine receive-side registration loop
-	// tracked in #538; only real query failures warrant a warning.
-	case err != nil && isUnregisteredScriptErr(err):
-		s.client.log.DebugS(
-			ctx,
-			"In-swap vHTLC not yet registered before funding",
-			slog.String("err", err.Error()),
-			btclog.Hex("hash", s.cfg.PaymentHash[:]),
-		)
+	if !s.isAsset() || isNonZeroAssetRoot(s.taprootAssetRoot) {
+		funded, err := s.observeLiveVHTLC(ctx)
+		switch {
+		// A fresh in-swap has not funded its vHTLC yet, so the script
+		// is not registered with the authoritative indexer and the
+		// pre-funding adopt query is expected to be rejected on the
+		// first pass. Log it at debug so it is not mistaken for the
+		// genuine receive-side registration loop tracked in #538; only
+		// real query failures warrant a warning.
+		case err != nil && isUnregisteredScriptErr(err):
+			s.client.log.DebugS(
+				ctx,
+				"In-swap vHTLC not yet registered before "+
+					"funding",
+				slog.String("err", err.Error()),
+				btclog.Hex("hash", s.cfg.PaymentHash[:]),
+			)
 
-	case err != nil:
-		s.client.log.WarnS(
-			ctx,
-			"Unable to query in-swap vHTLC before funding",
-			err,
-			btclog.Hex("hash", s.cfg.PaymentHash[:]),
-		)
-	}
-	if s.state == PayStateRefundInitiated {
-		return nil
-	}
-	if funded {
-		return s.mutateAndPersist(ctx, func() error {
-			return s.transition(payEventVHTLCFunded)
-		})
+		case err != nil:
+			s.client.log.WarnS(
+				ctx,
+				"Unable to query in-swap vHTLC before funding",
+				err,
+				btclog.Hex("hash", s.cfg.PaymentHash[:]),
+			)
+		}
+		if s.state == PayStateRefundInitiated {
+			return nil
+		}
+		if funded {
+			return s.mutateAndPersist(ctx, func() error {
+				return s.transition(payEventVHTLCFunded)
+			})
+		}
 	}
 
 	if err := s.ensureFundingStillSafe(ctx); err != nil {
@@ -953,61 +1233,16 @@ func (s *paySession) waitForFundedVHTLC(ctx context.Context) error {
 			return err
 		}
 
-		preimage, spentVHTLC, err :=
-			s.client.waitForInSwapClaimObservation(
-				ctx, s.cfg.PaymentHash, s.vhtlcPkScript,
-			)
-		if err != nil {
-			s.client.log.DebugS(
-				ctx,
-				"Unable to query in-swap claim preimage",
-				slog.String("err", err.Error()),
-				btclog.Hex("hash", s.cfg.PaymentHash[:]),
-			)
-		}
-		if preimage != nil {
-			if err := cancelVHTLCRecovery(
-				ctx, s.client.daemon, s.refundRecoveryID,
-				recoveryReasonServerClaimObserved, "",
-			); err != nil {
-				return newRetryableActionError(err)
+		if !s.isAsset() || (isNonZeroAssetRoot(s.taprootAssetRoot) &&
+			len(s.vhtlcPkScript) > 0) {
+
+			done, err := s.pollFundedOrClaimedVHTLC(ctx)
+			if err != nil {
+				return err
 			}
-
-			return s.mutateAndPersist(ctx, func() error {
-				s.preimage = preimage
-
-				return s.transition(payEventCompleted)
-			})
-		}
-		if spentVHTLC != nil {
-			reason := "funded vHTLC spent without claim preimage"
-			if spentVHTLC.SpentByTxID != "" {
-				reason = fmt.Sprintf("%s (spender %s)", reason,
-					spentVHTLC.SpentByTxID)
+			if done {
+				return nil
 			}
-
-			return s.needsIntervention(ctx, reason, nil, func() {
-				s.vhtlcOutpoint = spentVHTLC.Outpoint
-				s.vhtlcAmount = spentVHTLC.AmountSat
-			})
-		}
-
-		funded, err := s.observeLiveVHTLC(ctx)
-		if err != nil {
-			s.client.log.DebugS(
-				ctx,
-				"Unable to query in-swap vHTLC",
-				slog.String("err", err.Error()),
-				btclog.Hex("hash", s.cfg.PaymentHash[:]),
-			)
-		}
-		if s.state == PayStateRefundInitiated {
-			return nil
-		}
-		if funded {
-			return s.mutateAndPersist(ctx, func() error {
-				return s.transition(payEventVHTLCFunded)
-			})
 		}
 
 		// Once admission closes, a FundingInitiated session is
@@ -1065,6 +1300,10 @@ func (s *paySession) waitForFundedVHTLC(ctx context.Context) error {
 // immediately after restart.
 func (s *paySession) ensureFundingSubmitted(ctx context.Context,
 	allowImmediate bool) error {
+
+	if s.isAsset() {
+		return s.ensureAssetFundingSubmitted(ctx, allowImmediate)
+	}
 
 	if s.fundingSessionID != "" {
 		if s.vhtlcOutpoint != "" && s.vhtlcAmount > 0 {
@@ -1238,6 +1477,264 @@ func (s *paySession) ensureFundingSubmitted(ctx context.Context,
 	}
 
 	return s.markVHTLCFundedFromLocalMetadata(ctx)
+}
+
+// ensureAssetFundingSubmitted records or reconciles the sender-side
+// SendAssetOOR transfer that funds a composed Taproot Asset vHTLC. Once the
+// daemon returns TaprootAssetRoot and RecipientPkScript, the session verifies
+// the composed script locally, persists the root/outpoint, and probes the
+// live indexed VTXO to capture the exact carrier satoshi amount before arming
+// recovery and transitioning to VHTLCFunded.
+func (s *paySession) ensureAssetFundingSubmitted(ctx context.Context,
+	allowImmediate bool) error {
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+
+	if s.fundingSessionID != "" {
+		if s.vhtlcOutpoint != "" && s.vhtlcAmount > 0 &&
+			isNonZeroAssetRoot(s.taprootAssetRoot) &&
+			len(s.vhtlcPkScript) > 0 {
+			return s.markVHTLCFundedFromLocalMetadata(ctx)
+		}
+
+		return nil
+	}
+
+	if !allowImmediate {
+		grace := s.client.fundingResumeGracePeriod
+		lastUpdate := s.updatedAt
+		if grace > 0 && !lastUpdate.IsZero() &&
+			s.client.currentTime().Before(lastUpdate.Add(grace)) {
+			return nil
+		}
+	}
+
+	admissionClosed := s.fundingAdmissionClosed()
+	existingOnly := admissionClosed
+	if !existingOnly {
+		height, err := s.client.daemon.BlockHeight(ctx)
+		if err != nil {
+			return newRetryableActionError(
+				fmt.Errorf("get block height: %w", err),
+			)
+		}
+
+		timing := vhtlcTiming(s.cfg.VHTLCConfig)
+		existingOnly = timing.ValidateRefundWindow(
+			height, maxPayRefundWindowBlocks,
+		) != nil
+	}
+
+	sendOpts := OORSendOptions{
+		IdempotencyKey: inSwapFundingIdempotencyKey(
+			s.cfg.PaymentHash,
+		),
+		AdmissionDeadline: s.fundingAdmissionDeadline(),
+		ExistingOnly:      existingOnly,
+	}
+	result, err := assetDaemon.SendAssetOORWithPolicyOptionsDetails(
+		ctx, s.assetRef, s.assetAmount, s.vhtlcPolicyTemplate, sendOpts,
+	)
+	if err != nil {
+		if existingOnly && status.Code(err) == codes.NotFound {
+			if !admissionClosed {
+				return nil
+			}
+
+			return s.markExpired(
+				ctx, "funding admission closed with no "+
+					"accepted asset OOR transfer",
+			)
+		}
+
+		if !isFundingAdmissionRejected(err) {
+			return newRetryableActionError(
+				fmt.Errorf("fund asset vHTLC: %w", err),
+			)
+		}
+
+		probeOpts := sendOpts
+		probeOpts.ExistingOnly = true
+		probed, probeErr := assetDaemon.
+			SendAssetOORWithPolicyOptionsDetails(
+				ctx, s.assetRef, s.assetAmount,
+				s.vhtlcPolicyTemplate, probeOpts,
+			)
+		switch {
+		case probeErr == nil:
+			result = probed
+
+		case status.Code(probeErr) == codes.NotFound:
+			return s.failTerminal(
+				ctx, fmt.Sprintf("fund asset vHTLC: %v", err),
+				err, nil,
+			)
+
+		default:
+			return newRetryableActionError(
+				fmt.Errorf("fund asset vHTLC: %w", err),
+			)
+		}
+	}
+	if result == nil || result.SessionID == "" {
+		return newRetryableActionError(
+			fmt.Errorf("fund asset vHTLC: daemon returned empty " +
+				"OOR session id"),
+		)
+	}
+	if result.Failed {
+		return s.handleFailedFundingReplay(ctx, &OORSendResult{
+			SessionID:        result.SessionID,
+			Failed:           result.Failed,
+			FailedBeforePONR: result.FailedBeforePONR,
+		})
+	}
+	if result.RecipientOutpoint == "" {
+		return newRetryableActionError(
+			fmt.Errorf("fund asset vHTLC: daemon returned empty " +
+				"recipient outpoint"),
+		)
+	}
+	if !isNonZeroAssetRoot(result.TaprootAssetRoot) {
+		return newRetryableActionError(
+			fmt.Errorf("fund asset vHTLC: daemon returned empty " +
+				"or invalid taproot asset root"),
+		)
+	}
+
+	var assetRoot chainhash.Hash
+	copy(assetRoot[:], result.TaprootAssetRoot)
+
+	composedPolicy, err := s.vhtlcPolicy.ComposeWithSiblingRoot(assetRoot)
+	if err != nil {
+		return fmt.Errorf("compose funded asset vHTLC policy: %w", err)
+	}
+	composedPkScript, err := composedPolicy.PkScript()
+	if err != nil {
+		return fmt.Errorf("derive composed asset vHTLC pkScript: %w",
+			err)
+	}
+	if !bytes.Equal(composedPkScript, result.RecipientPkScript) {
+		return s.needsIntervention(
+			ctx, "funded asset vHTLC script does not match "+
+				"composed policy", nil, func() {
+				s.fundingSessionID = result.SessionID
+				s.vhtlcOutpoint = result.RecipientOutpoint
+				s.taprootAssetRoot = append(
+					[]byte(nil), assetRoot[:]...,
+				)
+			},
+		)
+	}
+
+	s.client.log.InfoS(ctx, "In-Ark asset vHTLC funding submitted",
+		btclog.Hex("hash", s.cfg.PaymentHash[:]),
+		slog.String("asset_ref", s.assetRef),
+		slog.Uint64("asset_amount", s.assetAmount),
+		slog.String("txid", result.SessionID),
+		slog.String("outpoint", result.RecipientOutpoint),
+	)
+
+	if err := s.persistAssetFundingResult(
+		ctx, result.SessionID, result.RecipientOutpoint, assetRoot[:],
+		composedPkScript,
+	); err != nil {
+		return newRetryableActionError(err)
+	}
+
+	funded, err := s.observeLiveVHTLC(ctx)
+	if err != nil {
+		s.client.log.DebugS(
+			ctx,
+			"Funded asset vHTLC not yet indexed after submit",
+			slog.String("err", err.Error()),
+			btclog.Hex("hash", s.cfg.PaymentHash[:]),
+		)
+
+		return nil
+	}
+	if s.state == PayStateRefundInitiated {
+		return nil
+	}
+	if funded {
+		return s.mutateAndPersist(ctx, func() error {
+			return s.transition(payEventVHTLCFunded)
+		})
+	}
+
+	return nil
+}
+
+// ensureInArkHTLCPublished notifies the swap server (and through it the
+// receiver's mailbox) of the funded composed asset vHTLC metadata and records
+// durable publication progress so restarts retry until published.
+func (s *paySession) ensureInArkHTLCPublished(ctx context.Context) error {
+	if !s.isAsset() || s.htlcPublished {
+		return nil
+	}
+	assetServer, ok := s.client.server.(AssetSwapServerConn)
+	if !ok {
+		return fmt.Errorf("swap server transport does not support " +
+			"PublishInArkHtlc")
+	}
+	if s.vhtlcOutpoint == "" || s.vhtlcAmount <= 0 {
+		return newRetryableActionError(
+			fmt.Errorf("funded asset vHTLC outpoint and carrier " +
+				"amount are required before PublishInArkHtlc"),
+		)
+	}
+	if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+		return newRetryableActionError(
+			fmt.Errorf("taproot asset root is required before " +
+				"PublishInArkHtlc"),
+		)
+	}
+
+	var assetRoot [32]byte
+	copy(assetRoot[:], s.taprootAssetRoot)
+
+	ownerProof, err := newPublishInArkHtlcOwnerProof(
+		ctx, s.client.daemon, s.clientPubKey, s.cfg.PaymentHash,
+		s.vhtlcOutpoint, uint64(s.vhtlcAmount), assetRoot,
+		s.client.currentTime().Unix(),
+	)
+	if err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("sign publish-in-ark-htlc owner proof: %w",
+				err),
+		)
+	}
+
+	if err := assetServer.PublishInArkHTLC(
+		ctx, s.cfg.PaymentHash, s.clientPubKey, ownerProof,
+		s.vhtlcOutpoint, uint64(s.vhtlcAmount), assetRoot[:],
+	); err != nil {
+		return newRetryableActionError(
+			fmt.Errorf("publish in-ark asset HTLC: %w", err),
+		)
+	}
+
+	s.client.log.InfoS(ctx, "Published in-Ark asset vHTLC to receiver",
+		btclog.Hex("hash", s.cfg.PaymentHash[:]),
+		slog.String("asset_ref", s.assetRef),
+		slog.Uint64("asset_amount", s.assetAmount),
+		slog.String("outpoint", s.vhtlcOutpoint),
+		slog.Int64("carrier_sat", s.vhtlcAmount),
+	)
+
+	if err := s.mutateAndPersist(ctx, func() error {
+		s.htlcPublished = true
+
+		return nil
+	}); err != nil {
+		return newRetryableActionError(err)
+	}
+
+	return nil
 }
 
 // handleFailedFundingReplay resolves a keyed funding replay that reports the
@@ -1432,6 +1929,12 @@ func (s *paySession) waitForClaimPreimage(ctx context.Context) error {
 			return err
 		}
 
+		if s.isAsset() && !s.htlcPublished {
+			if err := s.ensureInArkHTLCPublished(ctx); err != nil {
+				return err
+			}
+		}
+
 		queryStart := time.Now()
 		preimage, spentVHTLC, waited, err := s.waitForIndexedClaim(ctx)
 		retryElapsed := time.Duration(0)
@@ -1549,9 +2052,7 @@ func (s *paySession) waitForClaimPreimage(ctx context.Context) error {
 // completeRefund reconciles or submits the sender-side timeout refund for a
 // funded pay-side vHTLC.
 func (s *paySession) completeRefund(ctx context.Context) error {
-	preimage, spentVHTLC, err := s.client.waitForInSwapClaimObservation(
-		ctx, s.cfg.PaymentHash, s.vhtlcPkScript,
-	)
+	preimage, spentVHTLC, err := s.waitForInSwapClaimObservation(ctx)
 	if err != nil {
 		return newRetryableActionError(
 			fmt.Errorf("query in-swap claim before refund: %w",
@@ -1662,26 +2163,12 @@ func (s *paySession) completeRefund(ctx context.Context) error {
 		return err
 	}
 
-	refundPath, err := s.vhtlcPolicy.RefundWithoutReceiverPath()
-	if err != nil {
-		return fmt.Errorf("build refund path: %w", err)
-	}
-
-	spendPath, err := refundPath.Encode()
-	if err != nil {
-		return fmt.Errorf("encode refund path: %w", err)
-	}
-
-	refundSessionID, err := s.client.daemon.SendOORWithCustomInputs(
-		ctx, refundPubKey, s.vhtlcAmount, []CustomInput{{
-			Outpoint:           s.vhtlcOutpoint,
-			VTXOPolicyTemplate: s.vhtlcPolicyTemplate,
-			SpendPath:          spendPath,
-			AmountSat:          s.vhtlcAmount,
-			PkScript:           s.vhtlcPkScript,
-		}},
-	)
-	if err != nil {
+	refundSessionID, sendErr := s.submitTimeoutRefund(ctx, refundPubKey)
+	if sendErr != nil {
+		var retryable *retryableActionError
+		if errors.As(sendErr, &retryable) {
+			return sendErr
+		}
 		if armErr := s.ensurePayRefundRecoveryArmed(
 			ctx,
 		); armErr != nil {
@@ -1689,7 +2176,7 @@ func (s *paySession) completeRefund(ctx context.Context) error {
 		}
 
 		if escalateErr := s.maybeEscalatePayRefundRecovery(
-			ctx, err,
+			ctx, sendErr,
 		); escalateErr != nil {
 			return newRetryableActionError(escalateErr)
 		}
@@ -1713,6 +2200,153 @@ func (s *paySession) completeRefund(ctx context.Context) error {
 	)
 
 	return waitForFixedPoll(ctx, s.client.waitPollInterval)
+}
+
+// submitTimeoutRefund builds and submits the sender-only timeout refund spend
+// for either a composed asset vHTLC or a plain Bitcoin vHTLC.
+func (s *paySession) submitTimeoutRefund(ctx context.Context,
+	refundPubKey []byte) (string, error) {
+
+	if s.isAsset() {
+		return s.submitAssetTimeoutRefund(ctx, refundPubKey)
+	}
+
+	refundPath, err := s.vhtlcPolicy.RefundWithoutReceiverPath()
+	if err != nil {
+		return "", fmt.Errorf("build refund path: %w", err)
+	}
+
+	spendPath, err := refundPath.Encode()
+	if err != nil {
+		return "", fmt.Errorf("encode refund path: %w", err)
+	}
+
+	return s.client.daemon.SendOORWithCustomInputs(
+		ctx, refundPubKey, s.vhtlcAmount, []CustomInput{{
+			Outpoint:           s.vhtlcOutpoint,
+			VTXOPolicyTemplate: s.vhtlcPolicyTemplate,
+			SpendPath:          spendPath,
+			AmountSat:          s.vhtlcAmount,
+			PkScript:           s.vhtlcPkScript,
+		}},
+	)
+}
+
+// submitAssetTimeoutRefund builds and submits the composed sender-only timeout
+// refund for an in-Ark Taproot Asset vHTLC.
+func (s *paySession) submitAssetTimeoutRefund(ctx context.Context,
+	refundPubKey []byte) (string, error) {
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return "", fmt.Errorf("daemon connection does not support " +
+			"Taproot Asset swaps")
+	}
+	if len(s.assetSealedPackage) == 0 {
+		return "", newRetryableActionError(
+			fmt.Errorf("verified asset sealed package is " +
+				"required before timeout refund"),
+		)
+	}
+
+	composedPolicy, err := s.composedVHTLCPolicy()
+	if err != nil {
+		return "", fmt.Errorf("compose asset refund vHTLC policy: %w",
+			err)
+	}
+	refundPath, err := composedPolicy.RefundWithoutReceiverPath()
+	if err != nil {
+		return "", fmt.Errorf("build composed asset refund path: %w",
+			err)
+	}
+	spendPath, err := refundPath.Encode()
+	if err != nil {
+		return "", fmt.Errorf("encode composed asset refund path: %w",
+			err)
+	}
+
+	refundIdempotencyKey := fmt.Sprintf("in-ark-asset-refund:%s",
+		s.cfg.PaymentHash.String())
+
+	return assetDaemon.SendAssetOORWithCustomInputs(
+		ctx, s.assetRef, s.assetAmount, refundPubKey, []CustomInput{{
+			Outpoint:           s.vhtlcOutpoint,
+			VTXOPolicyTemplate: s.vhtlcPolicyTemplate,
+			SpendPath:          spendPath,
+			AmountSat:          s.vhtlcAmount,
+			PkScript:           s.vhtlcPkScript,
+			TaprootAssetRoot: append(
+				[]byte(nil), s.taprootAssetRoot...,
+			),
+			TaprootAssetRef:    s.assetRef,
+			TaprootAssetAmount: s.assetAmount,
+			TaprootAssetSealedPackage: append(
+				[]byte(nil), s.assetSealedPackage...,
+			),
+		}},
+		refundIdempotencyKey,
+	)
+}
+
+// pollFundedOrClaimedVHTLC performs one claim-or-live funding poll during
+// FundingInitiated and returns true when the session advanced out of
+// FundingInitiated.
+func (s *paySession) pollFundedOrClaimedVHTLC(ctx context.Context) (bool,
+	error) {
+
+	preimage, spentVHTLC, err := s.waitForInSwapClaimObservation(ctx)
+	if err != nil {
+		s.client.log.DebugS(
+			ctx,
+			"Unable to query in-swap claim preimage",
+			slog.String("err", err.Error()),
+			btclog.Hex("hash", s.cfg.PaymentHash[:]),
+		)
+	}
+	if preimage != nil {
+		if err := cancelVHTLCRecovery(
+			ctx, s.client.daemon, s.refundRecoveryID,
+			recoveryReasonServerClaimObserved, "",
+		); err != nil {
+			return false, newRetryableActionError(err)
+		}
+
+		return true, s.mutateAndPersist(ctx, func() error {
+			s.preimage = preimage
+
+			return s.transition(payEventCompleted)
+		})
+	}
+	if spentVHTLC != nil {
+		reason := "funded vHTLC spent without claim preimage"
+		if spentVHTLC.SpentByTxID != "" {
+			reason = fmt.Sprintf("%s (spender %s)", reason,
+				spentVHTLC.SpentByTxID)
+		}
+
+		return true, s.needsIntervention(ctx, reason, nil, func() {
+			s.vhtlcOutpoint = spentVHTLC.Outpoint
+			s.vhtlcAmount = spentVHTLC.AmountSat
+		})
+	}
+
+	funded, err := s.observeLiveVHTLC(ctx)
+	if err != nil {
+		s.client.log.DebugS(ctx, "Unable to query in-swap vHTLC",
+			slog.String("err", err.Error()),
+			btclog.Hex("hash", s.cfg.PaymentHash[:]),
+		)
+	}
+	if s.state == PayStateRefundInitiated {
+		return true, nil
+	}
+	if funded {
+		return true, s.mutateAndPersist(ctx, func() error {
+			return s.transition(payEventVHTLCFunded)
+		})
+	}
+
+	return false, nil
 }
 
 // refundLocktimePollInterval returns a slower timeout-refund poll interval when
@@ -2048,6 +2682,49 @@ func (s *paySession) observeRefundOutput(ctx context.Context) (*VTXOInfo,
 // observeRefundableVHTLC records the live vHTLC while deliberately skipping
 // the pre-refund-locktime safety check used before funding and claim waiting.
 func (s *paySession) observeRefundableVHTLC(ctx context.Context) (bool, error) {
+	if s.isAsset() {
+		assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+		if !ok {
+			return false, fmt.Errorf("daemon connection does not " +
+				"support Taproot Asset swaps")
+		}
+		if !isNonZeroAssetRoot(s.taprootAssetRoot) ||
+			len(s.vhtlcPkScript) == 0 {
+			return false, nil
+		}
+
+		verified, _, err := assetDaemon.WaitIndexedAssetVTXO(
+			ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate,
+			s.taprootAssetRoot, s.assetRef, s.assetAmount,
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE, 0,
+		)
+		if err != nil || verified == nil || verified.VTXO == nil {
+			return false, err
+		}
+		if len(verified.SealedPackage) == 0 {
+			return false, fmt.Errorf("verified asset vHTLC " +
+				"missing sealed package")
+		}
+
+		s.assetSealedPackage = append(
+			[]byte(nil), verified.SealedPackage...,
+		)
+		err = s.mutateAndPersist(ctx, func() error {
+			s.vhtlcOutpoint = verified.VTXO.Outpoint
+			s.vhtlcAmount = verified.VTXO.AmountSat
+
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		if err := s.ensurePayRefundRecoveryArmed(ctx); err != nil {
+			return false, err
+		}
+
+		return true, nil
+	}
+
 	vtxo, err := s.client.daemon.FindLiveVTXOByPkScript(
 		ctx, s.vhtlcPkScript,
 	)
@@ -2288,25 +2965,63 @@ func (s *paySession) refundPubKey(ctx context.Context) ([]byte, error) {
 // observeLiveVHTLC records the live vHTLC outpoint when the authoritative
 // indexer has indexed the expected script.
 func (s *paySession) observeLiveVHTLC(ctx context.Context) (bool, error) {
-	vtxo, err := s.client.daemon.FindLiveVTXOByPkScript(
-		ctx, s.vhtlcPkScript,
+	var (
+		vtxo *VTXOInfo
+		err  error
 	)
+	if s.isAsset() {
+		assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+		if !ok {
+			return false, fmt.Errorf("daemon connection does not " +
+				"support Taproot Asset swaps")
+		}
+		if !isNonZeroAssetRoot(s.taprootAssetRoot) ||
+			len(s.vhtlcPkScript) == 0 {
+			return false, nil
+		}
+
+		vtxo, _, err = assetDaemon.WaitIndexedVTXOWithAssetRoot(
+			ctx, s.vhtlcPkScript, s.vhtlcPolicyTemplate,
+			s.taprootAssetRoot, waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+			s.client.indexedWaitBudget(s.cfg.Expiry),
+		)
+	} else {
+		vtxo, err = s.client.daemon.FindLiveVTXOByPkScript(
+			ctx, s.vhtlcPkScript,
+		)
+	}
 	if err != nil || vtxo == nil {
 		return false, err
 	}
 
-	expectedAmount := s.cfg.AmountSat
-	if vtxo.AmountSat != expectedAmount {
-		reason := fmt.Sprintf("funded vHTLC amount %d does not match "+
-			"quote %d", vtxo.AmountSat, expectedAmount)
+	if s.isAsset() {
+		if vtxo.AmountSat <= 0 {
+			reason := fmt.Sprintf("funded asset vHTLC carrier "+
+				"amount %d must be positive", vtxo.AmountSat)
 
-		return false, s.mutateAndPersist(ctx, func() error {
-			s.vhtlcOutpoint = vtxo.Outpoint
-			s.vhtlcAmount = vtxo.AmountSat
-			s.interventionReason = reason
+			return false, s.mutateAndPersist(ctx, func() error {
+				s.vhtlcOutpoint = vtxo.Outpoint
+				s.vhtlcAmount = vtxo.AmountSat
+				s.interventionReason = reason
 
-			return s.transition(payEventRefundInitiated)
-		})
+				return s.transition(payEventRefundInitiated)
+			})
+		}
+	} else {
+		expectedAmount := s.cfg.AmountSat
+		if vtxo.AmountSat != expectedAmount {
+			reason := fmt.Sprintf("funded vHTLC amount %d does "+
+				"not match quote %d", vtxo.AmountSat,
+				expectedAmount)
+
+			return false, s.mutateAndPersist(ctx, func() error {
+				s.vhtlcOutpoint = vtxo.Outpoint
+				s.vhtlcAmount = vtxo.AmountSat
+				s.interventionReason = reason
+
+				return s.transition(payEventRefundInitiated)
+			})
+		}
 	}
 
 	height, err := s.client.daemon.BlockHeight(ctx)
@@ -2400,6 +3115,47 @@ func (s *paySession) waitForNextPollAfter(ctx context.Context,
 	}
 }
 
+// waitForInSwapClaimObservation checks whether this session's vHTLC has been
+// spent, using composed-policy asset lookups for asset swaps.
+func (s *paySession) waitForInSwapClaimObservation(ctx context.Context) (
+	*lntypes.Preimage, *VTXOInfo, error) {
+
+	if !s.isAsset() {
+		return s.client.waitForInSwapClaimObservation(
+			ctx, s.cfg.PaymentHash, s.vhtlcPkScript,
+		)
+	}
+
+	assetDaemon, ok := s.client.daemon.(AssetDaemonConn)
+	if !ok {
+		return nil, nil, fmt.Errorf("daemon connection does not " +
+			"support Taproot Asset swaps")
+	}
+
+	return s.client.waitForClaimObservation(
+		ctx, s.cfg.PaymentHash, s.vhtlcPkScript,
+		func(ctx context.Context) (*VTXOInfo, error) {
+			info, _, err := assetDaemon.
+				WaitIndexedVTXOWithAssetRoot(
+					ctx, s.vhtlcPkScript,
+					s.vhtlcPolicyTemplate,
+					s.taprootAssetRoot,
+					waverpc.VTXOStatus_VTXO_STATUS_SPENT, 0,
+				)
+
+			return info, err
+		},
+		func(ctx context.Context, pkScript []byte, txid string) (
+			*OORPackageInfo, error) {
+
+			return assetDaemon.GetIndexedOORSessionWithPolicy(
+				ctx, pkScript, s.vhtlcPolicyTemplate,
+				s.taprootAssetRoot, txid,
+			)
+		},
+	)
+}
+
 // waitForInSwapClaimObservation gives indexed claim-spend metadata a short
 // chance to catch up before treating a preimage-less spend as anomalous.
 func (c *SwapClient) waitForInSwapClaimObservation(ctx context.Context,
@@ -2410,6 +3166,7 @@ func (c *SwapClient) waitForInSwapClaimObservation(ctx context.Context,
 		func(ctx context.Context) (*VTXOInfo, error) {
 			return c.daemon.FindSpentVTXOByPkScript(ctx, pkScript)
 		},
+		c.daemon.GetIndexedOORSession,
 	)
 }
 
@@ -2417,8 +3174,9 @@ func (c *SwapClient) waitForInSwapClaimObservation(ctx context.Context,
 // allowing the first remote read to wait for a committed spend.
 func (c *SwapClient) waitForClaimObservation(ctx context.Context,
 	paymentHash lntypes.Hash, pkScript []byte,
-	lookup func(context.Context) (*VTXOInfo, error)) (*lntypes.Preimage,
-	*VTXOInfo, error) {
+	lookup func(context.Context) (*VTXOInfo, error),
+	lookupSession func(context.Context, []byte, string) (*OORPackageInfo,
+		error)) (*lntypes.Preimage, *VTXOInfo, error) {
 
 	var (
 		spentVHTLC  *VTXOInfo
@@ -2426,7 +3184,7 @@ func (c *SwapClient) waitForClaimObservation(ctx context.Context,
 	)
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		preimage, spent, err := c.findInSwapClaimObservationWithLookup(
-			ctx, paymentHash, pkScript, lookup,
+			ctx, paymentHash, pkScript, lookup, lookupSession,
 		)
 		if err != nil || preimage != nil || spent == nil {
 			return preimage, spent, err
@@ -2463,6 +3221,7 @@ func (c *SwapClient) findInSwapClaimObservation(ctx context.Context,
 		func(ctx context.Context) (*VTXOInfo, error) {
 			return c.daemon.FindSpentVTXOByPkScript(ctx, pkScript)
 		},
+		c.daemon.GetIndexedOORSession,
 	)
 }
 
@@ -2470,8 +3229,13 @@ func (c *SwapClient) findInSwapClaimObservation(ctx context.Context,
 // claim evidence regardless of whether the remote read waited for a match.
 func (c *SwapClient) findInSwapClaimObservationWithLookup(ctx context.Context,
 	paymentHash lntypes.Hash, pkScript []byte,
-	lookup func(context.Context) (*VTXOInfo, error)) (*lntypes.Preimage,
-	*VTXOInfo, error) {
+	lookup func(context.Context) (*VTXOInfo, error),
+	lookupSession func(context.Context, []byte, string) (*OORPackageInfo,
+		error)) (*lntypes.Preimage, *VTXOInfo, error) {
+
+	if lookupSession == nil {
+		lookupSession = c.daemon.GetIndexedOORSession
+	}
 
 	pkScriptHex := hex.EncodeToString(pkScript)
 
@@ -2508,7 +3272,7 @@ func (c *SwapClient) findInSwapClaimObservationWithLookup(ctx context.Context,
 		}
 
 		if vtxo.SpentByTxID != "" {
-			pkg, err := c.daemon.GetIndexedOORSession(
+			pkg, err := lookupSession(
 				ctx, pkScript, vtxo.SpentByTxID,
 			)
 			if err != nil {
