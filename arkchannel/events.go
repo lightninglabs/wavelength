@@ -276,8 +276,11 @@ type AbortOOR struct {
 func (*AbortOOR) actionSealed() {}
 
 // ActivateChannel asks the virtual notifier to confirm the backing to lnd.
+// The funder also replays the activation barrier with its peer, so
+// activation never depends on the call that committed the OOR.
 type ActivateChannel struct {
 	Terms   Terms
+	Source  VTXOBinding
 	Backing Backing
 }
 
