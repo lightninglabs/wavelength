@@ -14,7 +14,7 @@ import (
 // package is built with the swapruntime tag.
 //
 // The build-tag split exists so default wavewalletdk builds do not pull in the
-// swap executor's dependency graph (sdk/swaps, swap store, swapdk-server
+// swap executor's dependency graph (sdk/swaps, swap store, swap server
 // transport). Hosts that ship Lightning swap support opt in via -tags
 // swapruntime; the stub file in swapruntime_stub.go is the negative half of
 // the same contract and keeps the public Client method set identical across

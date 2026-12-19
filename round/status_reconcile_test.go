@@ -195,8 +195,8 @@ func TestDeadStatusFailsAndReleases(t *testing.T) {
 	require.Equal(t, TimeoutPhaseStatusReconcile, cancel.Phase)
 }
 
-// TestDeadStatusWithoutParkedFailureSynthesizesReason covers the lumos#618
-// silence door: the round died with no failure notification at all (server
+// TestDeadStatusWithoutParkedFailureSynthesizesReason covers the operator
+// silence case: the round died with no failure notification at all (server
 // crash), so the dead answer itself must carry the round into a
 // recoverable failure with the release.
 func TestDeadStatusWithoutParkedFailureSynthesizesReason(t *testing.T) {
@@ -306,7 +306,7 @@ func TestMismatchedReportIgnored(t *testing.T) {
 }
 
 // TestReconcileTimeoutReprobes pins the retry loop that covers both the
-// lost-answer case and the lumos#618 silence door: every expiry of the
+// lost-answer case and the operator silence case: every expiry of the
 // reconcile window re-emits the probe and re-arms the window, and never
 // fails the round by itself.
 func TestReconcileTimeoutReprobes(t *testing.T) {

@@ -33,8 +33,8 @@ const (
 	// armed on entry to InputSigSentState — for every checkpointed round,
 	// including a boarding-only one that submits no forfeit signatures
 	// (wavelength#1051) — and re-armed on every reconcile probe, so both a
-	// received round failure and total operator silence (the lumos#618
-	// crash door) eventually drive a QueryRoundStatus. The reservation is
+	// received round failure and total operator silence (an operator
+	// crash) eventually drive a QueryRoundStatus. The reservation is
 	// released only on an authoritative dead answer, never on the timeout
 	// alone.
 	TimeoutPhaseStatusReconcile TimeoutPhase = "status-reconcile"

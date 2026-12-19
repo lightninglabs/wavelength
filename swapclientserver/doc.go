@@ -8,5 +8,5 @@
 // daemon-local worker registry, and resumes persisted pending swaps when the
 // daemon starts. It deliberately does not implement swap FSM transitions,
 // mailbox receive-event handling, or swap server protocol behavior; those
-// responsibilities stay in sdk/swaps and swapdk-server.
+// responsibilities stay in sdk/swaps and the swap server.
 package swapclientserver

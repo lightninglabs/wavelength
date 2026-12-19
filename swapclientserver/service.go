@@ -177,7 +177,7 @@ type swapClientService struct {
 
 	// chainParams decodes BOLT-11 pay invoices for local amount preflight
 	// and duplicate in-flight checks before swap creation mutates remote
-	// swapdk-server state.
+	// swap server state.
 	chainParams *chaincfg.Params
 
 	// workerRetryDelay is the pause between daemon-owned attempts to resume
@@ -373,7 +373,7 @@ type swapRuntimeClient interface {
 	// to swaps that sdk/swaps still considers pending.
 	ListSwapSummaries(context.Context, bool) ([]swaps.SwapSummary, error)
 
-	// RecoverSwapserverVHTLCs discovers swapserver-owned recoverable vHTLC
+	// RecoverSwapserverVHTLCs discovers swap-server-owned recoverable vHTLC
 	// rows and arms daemon-owned recovery jobs.
 	RecoverSwapserverVHTLCs(context.Context) (
 		*swaps.SwapserverRecoveryResult, error)
@@ -421,7 +421,7 @@ type swapClientAdapter struct {
 }
 
 // swapServerClients holds all outbound clients backed by one configured
-// swapdk-server transport.
+// swap server transport.
 type swapServerClients struct {
 	notification mailboxpb.NotificationServiceClient
 	feed         mailboxpb.WakeFeedServiceClient
@@ -450,7 +450,7 @@ type receiveSessionAdapter struct {
 // the separate swapclientrpc subserver on the existing daemon listener, and
 // resumes all persisted pending swap sessions before returning. The returned
 // cleanup function stops background workers and closes the swap store and
-// swapdk-server connection during daemon shutdown.
+// the swap server connection during daemon shutdown.
 //
 // When cfg.Swap.SuppressResume is true, the synchronous resumePending sweep is
 // skipped so a higher layer (the wavewalletrpc subserver) can own the unified
@@ -553,7 +553,7 @@ func (s *swapClientService) ResumeReceive(ctx context.Context,
 	return nil
 }
 
-// RecoverVHTLCs discovers swapserver-owned recoverable vHTLC rows and arms
+// RecoverVHTLCs discovers swap-server-owned recoverable vHTLC rows and arms
 // daemon-owned recovery jobs. The method satisfies waved.SwapBackend.
 func (s *swapClientService) RecoverVHTLCs(ctx context.Context) (
 	*waved.SwapRecoveryResult, error) {
@@ -590,13 +590,13 @@ func RegisterGateway(ctx context.Context, mux *runtime.ServeMux,
 // newSwapClientService builds the daemon-owned swap executor from waved
 // runtime dependencies.
 //
-// The constructor opens the daemon swap store, dials swapdk-server, creates an
-// in-process Ark SDK facade over waved's existing DaemonService, and wires
+// The constructor opens the daemon swap store, dials the swap server, creates
+// an in-process Ark SDK facade over waved's existing DaemonService, and wires
 // the sdk/swaps client. Receive-auth signing and ECDH are delegated back to the
 // daemon through the Ark SDK facade, so the swapruntime layer does not persist
 // its own receive-auth key material. It also returns a cleanup function that
 // must be called during daemon shutdown so the root worker context is canceled
-// before the Ark, swapdk-server, and store resources are closed.
+// before the Ark, swap server, and store resources are closed.
 //
 //nolint:contextcheck,funlen // Startup owns reverse-order cleanup.
 func newSwapClientService(ctx context.Context, rpcServer *waved.RPCServer,
@@ -906,7 +906,7 @@ func installVTXOForfeitParticipantSigner(rpcServer *waved.RPCServer,
 	)
 }
 
-// newSwapServerClients builds the swapdk-server clients for the configured
+// newSwapServerClients builds the swap server clients for the configured
 // daemon-owned outbound transport.
 func newSwapServerClients(cfg *waved.SwapConfig, swapAddr string,
 	sign serverconn.MailboxAuthSigner,
@@ -1249,7 +1249,7 @@ func (d *daemonAuthOnlyInvoiceCreator) CreateInvoiceWithKeyRouteHintPaths(
 
 // swapServerKeepaliveParams bounds how long the swap-server connection can
 // sit on a network path that silently drops packets (a stale conntrack entry
-// after swapdk-server restarts, a NAT timeout, etc.) before gRPC notices and
+// after the swap server restarts, a NAT timeout, etc.) before gRPC notices and
 // re-dials. Without an explicit keepalive, grpc-go never pings an idle
 // connection, so a peer that vanishes without sending a TCP RST can leave the
 // channel reporting READY indefinitely while every RPC on it hangs.
@@ -1260,7 +1260,7 @@ var swapServerKeepaliveParams = keepalive.ClientParameters{
 }
 
 // swapServerDialOptions maps daemon swap config into gRPC transport options
-// for swapdk-server.
+// for the swap server.
 func swapServerDialOptions(cfg *waved.SwapConfig, addr string,
 	clientCerts clientTLSCertProvider) ([]grpc.DialOption, error) {
 
@@ -1356,7 +1356,7 @@ func swapServerOperationWaitsForReady(method string) bool {
 	}
 }
 
-// swapServerRESTOptions maps the swapdk-server TLS config into the shared REST
+// swapServerRESTOptions maps the swap server TLS config into the shared REST
 // transport.
 func swapServerRESTOptions(cfg *waved.SwapConfig,
 	clientCerts clientTLSCertProvider) ([]restclient.Option, error) {
@@ -1447,7 +1447,7 @@ func cloneDefaultHTTPTransport() *http.Transport {
 	return transport.Clone()
 }
 
-// swapServerRESTBaseURL returns the base URL used for swapdk-server
+// swapServerRESTBaseURL returns the base URL used for the swap server
 // grpc-gateway calls.
 func swapServerRESTBaseURL(cfg *waved.SwapConfig, addr string) string {
 	if strings.HasPrefix(addr, "http://") ||
@@ -1465,7 +1465,7 @@ func swapServerRESTBaseURL(cfg *waved.SwapConfig, addr string) string {
 	return "https://" + addr
 }
 
-// useInsecureSwapServerTransport reports whether the swapserver connection
+// useInsecureSwapServerTransport reports whether the swap server connection
 // should use plaintext transport. Explicit TLS certificate pinning always wins;
 // otherwise local loopback endpoints keep the historical regtest default.
 func useInsecureSwapServerTransport(cfg *waved.SwapConfig, addr string) bool {
@@ -1473,7 +1473,7 @@ func useInsecureSwapServerTransport(cfg *waved.SwapConfig, addr string) bool {
 		(cfg.ServerInsecure || isLocalSwapServerAddr(addr))
 }
 
-// isLocalSwapServerAddr reports whether a configured swapdk-server address is
+// isLocalSwapServerAddr reports whether a configured swap server address is
 // scoped to the local machine. Local endpoints are treated as development
 // endpoints and may be dialed with plaintext credentials by default.
 func isLocalSwapServerAddr(addr string) bool {

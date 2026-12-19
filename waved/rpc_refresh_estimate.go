@@ -334,7 +334,7 @@ func refreshQuoteSane(quote *arkrpc.EstimateFeeResponse) bool {
 // lifetimes, free-window membership) instead of failing the preview —
 // dry_run must keep working as a validity probe in degraded mode.
 //
-// The free-refresh waiver (lumos#675) is applied here rather than by the
+// The free-refresh waiver is applied here rather than by the
 // operator: the operator's EstimateFee prices every refresh as paid, so
 // quoting a free late refresh through it alone would over-quote. The
 // daemon knows the advertised window (cached operator terms), each

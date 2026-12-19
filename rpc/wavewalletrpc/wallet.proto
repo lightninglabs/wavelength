@@ -235,7 +235,7 @@ enum SendRail {
     SEND_RAIL_UNSPECIFIED = 0;
 
     // SEND_RAIL_OFFCHAIN_UNKNOWN is used when the wallet can parse the
-    // invoice locally but the swapserver has not supplied a quote that
+    // invoice locally but the swap server has not supplied a quote that
     // distinguishes same-Ark settlement from Lightning settlement.
     SEND_RAIL_OFFCHAIN_UNKNOWN = 1;
 
@@ -357,7 +357,7 @@ message CreateResponse {
     // recovered_oor_events is the number of OOR recipient events processed
     // during recovery.
     uint32 recovered_oor_events = 8;
-    // Recovery counts for validated swapserver rows and daemon jobs.
+    // Recovery counts for validated swap server rows and daemon jobs.
     uint32 recovered_vhtlcs = 9;
     uint32 recovered_vhtlc_refunds = 10;
     uint32 recovered_vhtlc_claims = 11;

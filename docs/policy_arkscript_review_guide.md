@@ -184,7 +184,7 @@ local CSV delay *and* the invoice/vHTLC CLTV. Reviewers should reject any
 out-of-tree change that drops the CLTV gate: without it, a sender can race
 an in-flight Lightning payment by exiting on chain before the receiver's
 HTLC has expired, double-spending funds the receiver has already accepted
-off-chain. This matches the swapdk-server expectation that the sender's
+off-chain. This matches the swap server's expectation that the sender's
 unilateral refund leaf is reachable only after the invoice expiry.
 
 ---
