@@ -34,7 +34,7 @@ type PeerConfig struct {
 	OnDisconnect   func(error)
 }
 
-// Peer adapts an authenticated swapdk connection to lnd's existing peer
+// Peer adapts an authenticated swap server connection to lnd's existing peer
 // interface. It deliberately owns no socket, handshake, channel state, or
 // message journal.
 type Peer struct {

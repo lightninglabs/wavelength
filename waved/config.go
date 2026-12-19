@@ -738,22 +738,22 @@ func (c *Config) OORReceiveLimits() oor.ReceiveLimits {
 // the fields are only consumed when the daemon is compiled with swapruntime and
 // registers SwapClientService.
 type SwapConfig struct {
-	// ServerAddress is the swapdk-server endpoint used by the daemon
+	// ServerAddress is the swap server endpoint used by the daemon
 	// executor. Its meaning follows ServerTransport: host:port for gRPC,
 	// or an HTTP gateway base URL for REST. Empty selects the configured
 	// network+transport default.
 	ServerAddress string `mapstructure:"serveraddress"`
 
-	// ServerTransport selects the daemon-owned swapdk-server transport.
+	// ServerTransport selects the daemon-owned swap server transport.
 	// Empty values default to gRPC.
 	ServerTransport string `mapstructure:"servertransport"`
 
 	// ServerTLSCertPath is an optional TLS certificate path for the
-	// swapdk-server connection. When set, the daemon uses the certificate
+	// swap server connection. When set, the daemon uses the certificate
 	// instead of system roots or insecure local credentials.
 	ServerTLSCertPath string `mapstructure:"servertlscertpath"`
 
-	// ServerInsecure disables TLS for the swapdk-server connection. This
+	// ServerInsecure disables TLS for the swap server connection. This
 	// should only be used for explicit regtest/dev deployments.
 	ServerInsecure bool `mapstructure:"serverinsecure"`
 
@@ -834,7 +834,7 @@ type SwapConfig struct {
 	// the credit subsystem; set programmatically, never from config files.
 	CreditEarmarkSetter func(credit.EarmarkFunc) `mapstructure:"-"`
 
-	// ArkChannelMailbox is the authenticated swapdk-server mailbox edge
+	// ArkChannelMailbox is the authenticated swap server mailbox edge
 	// published by swapclientserver for the channel control runtime. It is
 	// process wiring, never user configuration.
 	ArkChannelMailbox mailboxpb.MailboxServiceClient `mapstructure:"-"`
@@ -927,7 +927,7 @@ func (c SwapVHTLCRecoveryConfig) WithDefaults() SwapVHTLCRecoveryConfig {
 // SwapRecoveryResult summarizes vHTLC recovery work performed by the optional
 // swap runtime during seed restore.
 type SwapRecoveryResult struct {
-	// RecoveredVHTLCs counts recoverable rows returned by the swapserver
+	// RecoveredVHTLCs counts recoverable rows returned by the swap server
 	// that had vHTLC metadata the runtime could validate.
 	RecoveredVHTLCs uint32
 
@@ -953,7 +953,7 @@ type SwapBackend interface {
 	// workers.
 	ResumePending(ctx context.Context)
 
-	// RecoverVHTLCs asks the swap runtime to discover swapserver-owned
+	// RecoverVHTLCs asks the swap runtime to discover swap-server-owned
 	// recoverable vHTLC rows and arm daemon-owned recovery jobs.
 	RecoverVHTLCs(ctx context.Context) (*SwapRecoveryResult, error)
 }

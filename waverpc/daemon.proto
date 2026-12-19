@@ -578,7 +578,7 @@ message InitWalletResponse {
     // during recovery.
     uint32 recovered_oor_events = 7;
 
-    // recovered_vhtlcs is the number of swapserver recoverable vHTLC rows
+    // recovered_vhtlcs is the number of swap server recoverable vHTLC rows
     // validated during recovery.
     uint32 recovered_vhtlcs = 8;
 

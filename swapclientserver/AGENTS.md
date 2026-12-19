@@ -7,7 +7,7 @@ build tag. Translates `swapclientrpc` control-plane RPC calls into
 `sdk/swaps` operations, owns the process-local worker registry for pay and
 receive sessions, and resumes all persisted pending swaps when the daemon
 starts. Swap FSM transitions, mailbox receive-event handling, and swap server
-protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
+protocol behavior remain entirely inside `sdk/swaps` and the swap server.
 
 ## Key Types
 
@@ -45,7 +45,7 @@ protocol behavior remain entirely inside `sdk/swaps` and `swapdk-server`.
   refresh, not the daemon's bootstrap `GetInfo` snapshot.
 - `Register(ctx, grpcServer, rpcServer, cfg)` — Top-level entry point called
   by a `swapruntime`-tagged `waved` binary. Opens the daemon-owned SQLite
-  swap store, dials `swapdk-server`, creates an in-process Ark SDK facade over
+  swap store, dials the swap server, creates an in-process Ark SDK facade over
   `waved.RPCServer`, wires `swaps.NewSwapClientWithStore`, installs a
   `MailboxOutSwapEventReceiver` (empty mailbox ID — receiver derives the
   per-swap mailbox from client identity + payment hash) on the

@@ -57,7 +57,7 @@ const (
 	// PartyClient is the Wavelength endpoint.
 	PartyClient Party = iota + 1
 
-	// PartyHub is the swapdk-server endpoint.
+	// PartyHub is the swap server endpoint.
 	PartyHub
 )
 

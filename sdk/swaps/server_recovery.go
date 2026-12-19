@@ -50,7 +50,7 @@ func isMalformedRecoverableSwap(err error) bool {
 }
 
 // SwapserverRecoveryResult summarizes vHTLC recovery rows restored from the
-// swapserver-owned discovery API.
+// swap-server-owned discovery API.
 type SwapserverRecoveryResult struct {
 	// RecoveredVHTLCs counts durable live swap sessions whose recovery was
 	// armed or reused successfully. Pending rows also survive arm errors
@@ -66,10 +66,11 @@ type SwapserverRecoveryResult struct {
 	RecoveredVHTLCClaims uint32
 }
 
-// RecoverSwapserverVHTLCs discovers swapserver-owned recoverable vHTLC rows and
-// restores durable sessions for live outputs. The caller must resume pending
-// sessions under its service lifetime; the daemon runtime schedules this from
-// its recovery backend without extending the restore request deadline.
+// RecoverSwapserverVHTLCs discovers swap-server-owned recoverable vHTLC rows
+// and restores durable sessions for live outputs. The caller must resume
+// pending sessions under its service lifetime; the daemon runtime schedules
+// this from its recovery backend without extending the restore request
+// deadline.
 func (c *SwapClient) RecoverSwapserverVHTLCs(ctx context.Context) (
 	*SwapserverRecoveryResult, error) {
 
@@ -322,7 +323,7 @@ func (c *SwapClient) recoverSwapserverVHTLC(ctx context.Context,
 	}
 }
 
-// recoveredArmParams turns a swapserver row into the daemon arm request shape
+// recoveredArmParams turns a swap server row into the daemon arm request shape
 // after checking that server uint32 script parameters fit the daemon int32 API.
 func recoveredArmParams(row *swaprpc.RecoverableSwap, paymentHash lntypes.Hash,
 	live *VTXOInfo, direction waverpc.VHTLCRecoveryDirection,
@@ -520,7 +521,7 @@ func (c *SwapClient) armRecoveredOutSwapClaim(ctx context.Context,
 }
 
 // recoverableSwapPolicy rebuilds the script policy advertised by the
-// swapserver and returns the pkScript that must match indexer state.
+// swap server and returns the pkScript that must match indexer state.
 func recoverableSwapPolicy(row *swaprpc.RecoverableSwap) (lntypes.Hash,
 	*arkscript.VHTLCPolicy, []byte, error) {
 

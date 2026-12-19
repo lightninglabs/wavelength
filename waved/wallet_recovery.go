@@ -182,7 +182,7 @@ func (r *RPCServer) recoverWalletState(ctx context.Context, window uint32) (
 	return &result, nil
 }
 
-// recoverSwapVHTLCs delegates swapserver-owned vHTLC discovery to the
+// recoverSwapVHTLCs delegates swap-server-owned vHTLC discovery to the
 // configured swap runtime after the wallet seed is available for signing.
 // This optional phase preserves core and partial results on backend failure.
 func (r *RPCServer) recoverSwapVHTLCs(ctx context.Context,
