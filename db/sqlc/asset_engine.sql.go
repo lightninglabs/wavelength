@@ -32,6 +32,26 @@ func (q *Queries) DeleteAssetEngineProof(ctx context.Context, arg DeleteAssetEng
 	return err
 }
 
+const DeleteAssetEngineTransferInState = `-- name: DeleteAssetEngineTransferInState :execrows
+DELETE FROM asset_engine_transfers
+WHERE anchor_txid = $1 AND state = $2
+`
+
+type DeleteAssetEngineTransferInStateParams struct {
+	AnchorTxid []byte
+	State      int32
+}
+
+// DeleteAssetEngineTransferInState removes a recorded transfer that is still
+// in the given state. A transfer in any other state is left alone.
+func (q *Queries) DeleteAssetEngineTransferInState(ctx context.Context, arg DeleteAssetEngineTransferInStateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, DeleteAssetEngineTransferInState, arg.AnchorTxid, arg.State)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const GetAssetEngineKey = `-- name: GetAssetEngineKey :one
 SELECT pubkey, key_family, key_index FROM asset_engine_keys WHERE pubkey = $1
 `
