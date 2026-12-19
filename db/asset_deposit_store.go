@@ -417,18 +417,7 @@ func (s *AssetDepositStore) MarkAssetDepositConfirmed(ctx context.Context,
 func (s *AssetDepositStore) MarkAssetDepositConfirmedLeaves(ctx context.Context,
 	requestID string, leaves []AssetDepositLeaf, height uint32) error {
 
-	if len(leaves) == 0 || height == 0 || height > math.MaxInt32 {
-		return fmt.Errorf("confirmed asset deposit needs leaf proofs " +
-			"and a height")
-	}
-	for idx, leaf := range leaves {
-		if len(leaf.ScriptKey) != 33 || len(leaf.OPTrueWitness) == 0 ||
-			len(leaf.ProofFile) == 0 || leaf.Amount == 0 {
-			return fmt.Errorf("confirmed asset deposit leaf %d is "+
-				"incomplete", idx)
-		}
-	}
-	encodedLeaves, err := encodeAssetDepositLeaves(leaves)
+	encodedLeaves, err := encodeConfirmedLeaves(leaves, height)
 	if err != nil {
 		return err
 	}
@@ -455,6 +444,62 @@ func (s *AssetDepositStore) MarkAssetDepositConfirmedLeaves(ctx context.Context,
 			!bytes.Equal(row.Leaves, encodedLeaves) {
 			return fmt.Errorf("%w: %s is %s",
 				ErrAssetDepositMismatch, requestID, row.Status)
+		}
+
+		return nil
+	})
+}
+
+// encodeConfirmedLeaves checks that a confirmed deposit's leaves are complete
+// and its height fits the column, and encodes the leaves.
+func encodeConfirmedLeaves(leaves []AssetDepositLeaf,
+	height uint32) ([]byte, error) {
+
+	if len(leaves) == 0 || height == 0 || height > math.MaxInt32 {
+		return nil, fmt.Errorf("confirmed asset deposit needs leaf " +
+			"proofs and a height")
+	}
+	for idx, leaf := range leaves {
+		if len(leaf.ScriptKey) != 33 || len(leaf.OPTrueWitness) == 0 ||
+			len(leaf.ProofFile) == 0 || leaf.Amount == 0 {
+			return nil, fmt.Errorf("confirmed asset deposit leaf "+
+				"%d is incomplete", idx)
+		}
+	}
+
+	return encodeAssetDepositLeaves(leaves)
+}
+
+// RefreshAssetDepositProofs replaces a confirmed deposit's leaf proofs and
+// confirmation height. A reorganization that moves the deposit to another
+// block leaves the proofs stored at confirmation pointing at the old block,
+// so a caller about to hand them to the operator stores the backend's current
+// ones first. It fails with ErrAssetDepositMismatch unless the deposit is
+// confirmed.
+func (s *AssetDepositStore) RefreshAssetDepositProofs(ctx context.Context,
+	requestID string, leaves []AssetDepositLeaf, height uint32) error {
+
+	encodedLeaves, err := encodeConfirmedLeaves(leaves, height)
+	if err != nil {
+		return err
+	}
+
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		moved, err := q.RefreshAssetDepositProofs(
+			ctx, sqlc.RefreshAssetDepositProofsParams{
+				RequestID:       requestID,
+				ProofFile:       leaves[0].ProofFile,
+				ConfirmedHeight: sqlInt32(int32(height)),
+				Leaves:          encodedLeaves,
+				UpdatedAt:       s.now().Unix(),
+			},
+		)
+		if err != nil {
+			return err
+		}
+		if moved != 1 {
+			return fmt.Errorf("%w: %s is not confirmed",
+				ErrAssetDepositMismatch, requestID)
 		}
 
 		return nil

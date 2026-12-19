@@ -548,6 +548,41 @@ func (q *Queries) MarkAssetDepositPublished(ctx context.Context, arg MarkAssetDe
 	return result.RowsAffected()
 }
 
+const RefreshAssetDepositProofs = `-- name: RefreshAssetDepositProofs :execrows
+UPDATE asset_deposits SET
+    proof_file = $2,
+    confirmed_height = $3,
+    leaves = $5,
+    updated_at = $4
+WHERE request_id = $1 AND status = 'confirmed'
+`
+
+type RefreshAssetDepositProofsParams struct {
+	RequestID       string
+	ProofFile       []byte
+	ConfirmedHeight sql.NullInt32
+	UpdatedAt       int64
+	Leaves          []byte
+}
+
+// RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+// confirmation height with the asset backend's current ones, which change
+// when a reorganization moves the deposit to another block. Only a confirmed
+// deposit moves.
+func (q *Queries) RefreshAssetDepositProofs(ctx context.Context, arg RefreshAssetDepositProofsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, RefreshAssetDepositProofs,
+		arg.RequestID,
+		arg.ProofFile,
+		arg.ConfirmedHeight,
+		arg.UpdatedAt,
+		arg.Leaves,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const SetAssetDepositError = `-- name: SetAssetDepositError :exec
 UPDATE asset_deposits SET
     last_error = $2,

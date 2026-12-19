@@ -624,6 +624,11 @@ type Querier interface {
 	// Removed internal activity has no replay rows and cannot reappear here.
 	ReadCurrentActivityEvents(ctx context.Context, arg ReadCurrentActivityEventsParams) ([]ReadCurrentActivityEventsRow, error)
 	RecordArkFundingSignature(ctx context.Context, arg RecordArkFundingSignatureParams) (int64, error)
+	// RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+	// confirmation height with the asset backend's current ones, which change
+	// when a reorganization moves the deposit to another block. Only a confirmed
+	// deposit moves.
+	RefreshAssetDepositProofs(ctx context.Context, arg RefreshAssetDepositProofsParams) (int64, error)
 	RenewOwnedReceiveScriptRegistration(ctx context.Context, arg RenewOwnedReceiveScriptRegistrationParams) (int64, error)
 	// RepairCreditReceivePollCapActivity narrowly reopens an inbound credit
 	// receive that an older client marked terminal after exhausting its local poll
