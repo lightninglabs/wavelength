@@ -5,12 +5,15 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/unroll"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery"
 	"github.com/lightninglabs/wavelength/vhtlcrecovery/coordinator"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -176,4 +179,199 @@ func (noopUnrollRegistry) GetStatus(context.Context, wire.OutPoint) (
 	*unroll.GetStatusResp, error) {
 
 	return nil, errors.New("unexpected get unroll status")
+}
+
+// armRecoveryStore records the jobs armed through it and checks their asset
+// metadata as the durable store does.
+type armRecoveryStore struct {
+	missingRecoveryStore
+
+	armed []vhtlcrecovery.RecoveryJob
+}
+
+func (s *armRecoveryStore) ArmRecovery(_ context.Context,
+	job vhtlcrecovery.RecoveryJob) (*vhtlcrecovery.RecoveryJob, bool,
+	error) {
+
+	if err := job.ValidateAssetMetadata(); err != nil {
+		return nil, false, err
+	}
+	s.armed = append(s.armed, job)
+
+	return &job, true, nil
+}
+
+// armRequestFromJob builds the public arm request for a recovery job, leaving
+// out its asset fields.
+func armRequestFromJob(
+	job vhtlcrecovery.RecoveryJob) *waverpc.ArmVHTLCRecoveryRequest {
+
+	return &waverpc.ArmVHTLCRecoveryRequest{
+		RequestId:                            job.RequestID,
+		SwapId:                               job.SwapID,
+		Direction:                            rpcDirectionPay,
+		Action:                               rpcActionClaim,
+		VtxoOutpoint:                         job.VTXOOutpoint.String(),
+		VtxoAmountSat:                        job.VTXOAmountSat,
+		SenderPubkey:                         job.SenderPubkey,
+		ReceiverPubkey:                       job.ReceiverPubkey,
+		ServerPubkey:                         job.ServerPubkey,
+		RefundLocktime:                       job.RefundLocktime,
+		UnilateralClaimDelay:                 job.UnilateralClaimDelay,
+		UnilateralRefundDelay:                job.UnilateralRefundDelay,
+		UnilateralRefundWithoutReceiverDelay: job.UnilateralRefundWithoutReceiverDelay, //nolint:ll
+		PreimageHash:                         job.PreimageHash,
+		SignerKeyFamily:                      job.SignerKeyFamily,
+		SignerKeyIndex:                       job.SignerKeyIndex,
+		DestinationScript:                    job.DestinationScript,
+		MaxFeeRateSatPerKw:                   job.MaxFeeRateSatPerKWeight, //nolint:ll
+	}
+}
+
+// TestArmVHTLCRecoveryAssetVHTLC checks that ArmVHTLCRecovery arms an asset
+// vHTLC as an asset job, from the request's asset fields or, when the request
+// has none, from the wallet's record of the VTXO. Without the commitment root
+// recovery targets the bare policy script, which the asset output never
+// matches. An asset job needs assets enabled and an exit destination, since a
+// vHTLC claim cannot wait for one, and request fields that contradict the
+// wallet's record are refused.
+func TestArmVHTLCRecoveryAssetVHTLC(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	job, _, composedScript, _ := newTestAssetVHTLCRecoveryJob(
+		t, vhtlcrecovery.ActionClaim,
+	)
+
+	walletReady := make(chan struct{})
+	close(walletReady)
+	store := &armRecoveryStore{}
+	recoveryService, err := coordinator.NewService(
+		coordinator.ServiceConfig{
+			Store:  store,
+			Unroll: noopUnrollRegistry{},
+			Exiter: noopUnrollRegistry{},
+		},
+	)
+	require.NoError(t, err)
+	rpcServer := &RPCServer{server: &Server{
+		cfg: &Config{
+			Assets: &AssetsConfig{
+				Enabled: true,
+			},
+		},
+		walletReady:   walletReady,
+		vhtlcRecovery: recoveryService,
+	}}
+
+	// The caller names the asset of a vHTLC this wallet does not hold.
+	assetReq := armRequestFromJob(job)
+	assetReq.TaprootAssetRoot = job.TaprootAssetRoot[:]
+	assetReq.TaprootAssetRef = job.TaprootAssetRef
+	assetReq.TaprootAssetAmount = job.TaprootAssetAmount
+
+	// Without the asset backend the job could never claim the asset.
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Nor without an exit destination for the asset.
+	f := newDepositFixture(t)
+	rpcServer.server.assetClient = &fakeV2AddrDecoder{backend: f.backend}
+	rpcServer.server.assetJournal = f.journal
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Empty(t, store.armed)
+
+	require.NoError(
+		t,
+		f.journal.Store(
+			ctx, vtxoClaimDestPrefix+job.VTXOOutpoint.String(),
+			[]byte(testExternalV2Dest),
+		),
+	)
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, assetReq)
+	require.NoError(t, err)
+	require.Len(t, store.armed, 1)
+	armed := store.armed[0]
+	require.True(t, armed.IsAsset())
+	require.Equal(t, *job.TaprootAssetRoot, *armed.TaprootAssetRoot)
+	require.Equal(t, job.TaprootAssetRef, armed.TaprootAssetRef)
+	require.Equal(t, job.TaprootAssetAmount, armed.TaprootAssetAmount)
+
+	// The armed job finds the composed asset output.
+	serverKey, err := btcec.ParsePubKey(job.ServerPubkey)
+	require.NoError(t, err)
+	meta := &vtxo.Descriptor{
+		Outpoint:    job.VTXOOutpoint,
+		Amount:      1_000,
+		PkScript:    composedScript,
+		OperatorKey: serverKey,
+		Ancestry: []vtxo.Ancestry{
+			{
+				TreeDepth: 1,
+			},
+		},
+		RoundID: "round-asset-vhtlc",
+		CommitmentTxID: chainhash.Hash{
+			0x66,
+		},
+		BatchExpiry:               1_000,
+		CreatedHeight:             100,
+		TaprootAssetRef:           job.TaprootAssetRef,
+		TaprootAssetSealedPackage: []byte("sealed-ark-vhtlc-package"),
+	}
+	armed.ExitPolicyKind = job.ExitPolicyKind
+	_, err = recoveryDescriptor(armed, meta)
+	require.NoError(t, err)
+
+	// A request with no asset fields for an asset VTXO this wallet holds
+	// takes them from the wallet's record.
+	vtxoStore, _, _, _, _ := newSendOORTestStores(t)
+	policy, err := recoveryPolicy(job)
+	require.NoError(t, err)
+	policyTemplate, err := policy.Template.Encode()
+	require.NoError(t, err)
+	local := *meta
+	local.PkScript = composedScript
+	local.PolicyTemplate = policyTemplate
+	local.Ancestry = nil
+	local.ClientKey = f.ownerKey
+	local.Status = vtxo.VTXOStatusLive
+	local.TaprootAssetRoot = job.TaprootAssetRoot
+	local.TaprootAssetAmount = job.TaprootAssetAmount
+	require.NoError(t, vtxoStore.SaveVTXO(ctx, &local))
+	rpcServer.server.vtxoStore = vtxoStore
+
+	req := armRequestFromJob(job)
+	req.RequestId = "req-local"
+	_, err = rpcServer.ArmVHTLCRecovery(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, store.armed, 2)
+	armed = store.armed[1]
+	require.True(t, armed.IsAsset())
+	require.Equal(t, *job.TaprootAssetRoot, *armed.TaprootAssetRoot)
+	require.Equal(t, job.TaprootAssetRef, armed.TaprootAssetRef)
+	require.Equal(t, job.TaprootAssetAmount, armed.TaprootAssetAmount)
+
+	// Asset fields that contradict the wallet's record are refused, since
+	// a wrong arm would block the right one.
+	otherRoot := chainhash.HashH([]byte("other-root"))
+	for _, mutate := range []func(*waverpc.ArmVHTLCRecoveryRequest){
+		func(r *waverpc.ArmVHTLCRecoveryRequest) {
+			r.TaprootAssetRoot = otherRoot[:]
+		},
+		func(r *waverpc.ArmVHTLCRecoveryRequest) {
+			r.TaprootAssetAmount++
+		},
+	} {
+		bad := armRequestFromJob(job)
+		bad.RequestId = "req-bad"
+		bad.TaprootAssetRoot = job.TaprootAssetRoot[:]
+		bad.TaprootAssetRef = job.TaprootAssetRef
+		bad.TaprootAssetAmount = job.TaprootAssetAmount
+		mutate(bad)
+		_, err = rpcServer.ArmVHTLCRecovery(ctx, bad)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
+	require.Len(t, store.armed, 2)
 }
