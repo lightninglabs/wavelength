@@ -306,6 +306,109 @@ func (d *liveOperatorDaemonConn) FindLocalVTXOByPkScript(ctx context.Context,
 	return swaps.FindLocalWalletPayout(ctx, d.DaemonConn, pkScript)
 }
 
+// SendAssetOORWithPolicyOptionsDetails forwards optional Taproot Asset policy
+// sends through this adapter.
+func (d *liveOperatorDaemonConn) SendAssetOORWithPolicyOptionsDetails(
+	ctx context.Context, assetRef string, assetAmount uint64,
+	recipientPolicyTemplate []byte, opts swaps.OORSendOptions) (
+	*swaps.AssetOORSendResult, error) {
+
+	assetConn, ok := d.DaemonConn.(swaps.AssetDaemonConn)
+	if !ok {
+		return nil, status.Error(
+			codes.Unimplemented,
+			"daemon connection does not support asset OOR sends",
+		)
+	}
+
+	return assetConn.SendAssetOORWithPolicyOptionsDetails(
+		ctx, assetRef, assetAmount, recipientPolicyTemplate, opts,
+	)
+}
+
+// SendAssetOORWithCustomInputs forwards optional Taproot Asset custom-input
+// sends through this adapter.
+func (d *liveOperatorDaemonConn) SendAssetOORWithCustomInputs(
+	ctx context.Context, assetRef string, assetAmount uint64,
+	recipientPubKey []byte, inputs []swaps.CustomInput,
+	idempotencyKey string) (string, error) {
+
+	assetConn, ok := d.DaemonConn.(swaps.AssetDaemonConn)
+	if !ok {
+		return "", status.Error(
+			codes.Unimplemented,
+			"daemon connection does not support asset custom OOR",
+		)
+	}
+
+	return assetConn.SendAssetOORWithCustomInputs(
+		ctx, assetRef, assetAmount, recipientPubKey, inputs,
+		idempotencyKey,
+	)
+}
+
+// WaitIndexedAssetVTXO forwards optional verified indexed asset VTXO waits
+// through this adapter.
+func (d *liveOperatorDaemonConn) WaitIndexedAssetVTXO(ctx context.Context,
+	pkScript, policy, taprootAssetRoot []byte, assetRef string,
+	assetAmount uint64, state waverpc.VTXOStatus, wait time.Duration) (
+	*swaps.VerifiedIndexedAssetVTXO, bool, error) {
+
+	assetConn, ok := d.DaemonConn.(swaps.AssetDaemonConn)
+	if !ok {
+		return nil, false, status.Error(
+			codes.Unimplemented, "daemon connection does not "+
+				"support verified asset VTXO waits",
+		)
+	}
+
+	return assetConn.WaitIndexedAssetVTXO(
+		ctx, pkScript, policy, taprootAssetRoot, assetRef, assetAmount,
+		state, wait,
+	)
+}
+
+// WaitIndexedVTXOWithAssetRoot forwards optional composed-policy indexed VTXO
+// waits through this adapter.
+func (d *liveOperatorDaemonConn) WaitIndexedVTXOWithAssetRoot(
+	ctx context.Context, pkScript, policy, taprootAssetRoot []byte,
+	state waverpc.VTXOStatus, wait time.Duration) (*swaps.VTXOInfo, bool,
+	error) {
+
+	assetConn, ok := d.DaemonConn.(swaps.AssetDaemonConn)
+	if !ok {
+		return nil, false, status.Error(
+			codes.Unimplemented, "daemon connection does not "+
+				"support composed asset VTXO waits",
+		)
+	}
+
+	return assetConn.WaitIndexedVTXOWithAssetRoot(
+		ctx, pkScript, policy, taprootAssetRoot, state, wait,
+	)
+}
+
+// GetIndexedOORSessionWithPolicy forwards optional composed-policy indexed OOR
+// session lookups through this adapter.
+func (d *liveOperatorDaemonConn) GetIndexedOORSessionWithPolicy(
+	ctx context.Context, pkScript, policyTemplate, taprootAssetRoot []byte,
+	sessionTxID string) (*swaps.OORPackageInfo, error) {
+
+	assetConn, ok := d.DaemonConn.(swaps.AssetDaemonConn)
+	if !ok {
+		return nil, status.Error(
+			codes.Unimplemented, "daemon connection does not "+
+				"support composed policy OOR session lookups",
+		)
+	}
+
+	return assetConn.GetIndexedOORSessionWithPolicy(
+		ctx, pkScript, policyTemplate, taprootAssetRoot, sessionTxID,
+	)
+}
+
+var _ swaps.AssetDaemonConn = (*liveOperatorDaemonConn)(nil)
+
 // daemonWithLiveOperatorKey wraps daemon so swap policy construction does not
 // consume a stale operator key from GetInfo's cached server-info snapshot.
 func daemonWithLiveOperatorKey(daemon swaps.DaemonConn,
