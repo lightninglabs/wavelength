@@ -649,9 +649,10 @@ func (c *Client) newTaprootScopeWithSigner(ctx context.Context, pkScript,
 func (c *Client) newPolicyScope(ctx context.Context, scope TaprootScriptScope,
 	purpose string) (*arkrpc.ScriptScope, error) {
 
-	if purpose != purposeListVTXOsByScripts {
+	if purpose != purposeListVTXOsByScripts &&
+		purpose != purposeGetOORSessionByTxid {
 		return nil, fmt.Errorf("policy proof is only supported for " +
-			"VTXO queries")
+			"VTXO and OOR session queries")
 	}
 	policy, err := arkscript.DecodePolicyTemplate(scope.PolicyTemplate)
 	if err != nil {
@@ -841,6 +842,48 @@ func (c *Client) WaitForVTXOByScriptTaproot(ctx context.Context,
 	defer cancel()
 
 	return c.rpc.ListVTXOsByScripts(waitCtx, req)
+}
+
+// BuildGetOORSessionByTxidTaprootScopeRequest builds the proof-gated indexer
+// request body for one script- or policy-scoped OOR session lookup, including
+// optional composed Taproot Asset root commitments in TLV 14.
+func (c *Client) BuildGetOORSessionByTxidTaprootScopeRequest(
+	ctx context.Context, scope TaprootScriptScope, sessionTxid []byte) (
+	*arkrpc.GetOORSessionByTxidRequest, error) {
+
+	c.logger(ctx).TraceS(ctx, "Building GetOORSessionByTxid scoped request",
+		btclog.Hex("pk_script", scope.PkScript),
+		btclog.Hex("session_txid", sessionTxid))
+
+	scopes, err := c.buildTaprootScopes(
+		ctx, []TaprootScriptScope{scope}, purposeGetOORSessionByTxid,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &arkrpc.GetOORSessionByTxidRequest{
+		Script:      scopes[0],
+		SessionTxid: append([]byte(nil), sessionTxid...),
+	}, nil
+}
+
+// GetOORSessionByTxidTaprootScope performs a proof-gated OOR session lookup
+// using an explicit TaprootScriptScope (standard script, custom policy, or
+// composed asset policy).
+func (c *Client) GetOORSessionByTxidTaprootScope(ctx context.Context,
+	scope TaprootScriptScope, sessionTxid []byte,
+	opts ...mailboxrpc.RPCOptions) (*arkrpc.GetOORSessionByTxidResponse,
+	error) {
+
+	req, err := c.BuildGetOORSessionByTxidTaprootScopeRequest(
+		ctx, scope, sessionTxid,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.rpc.GetOORSessionByTxid(ctx, req, firstOpt(opts))
 }
 
 // BuildGetOORSessionByTxidTaprootRequest builds the proof-gated indexer
