@@ -287,6 +287,12 @@ func startEmbeddedAssetDaemon(t *testing.T, h *SysTestHarness, dataDir string,
 	cfg.DebugLevel = "info"
 	cfg.Wallet.Type = waved.WalletTypeLwwallet
 	cfg.Wallet.EsploraURL = h.Harness.EsploraURL
+
+	// The default poll interval is sized for mainnet. On regtest every
+	// exit step waits for the next poll, so a 30 second interval turns
+	// an unroll into a fixed run of 30 second steps that can land on the
+	// test's deadline.
+	cfg.Wallet.PollInterval = time.Second
 	if walletLnd != nil {
 		cfg.Wallet.Type = waved.WalletTypeLnd
 		cfg.Lnd.Host = net.JoinHostPort("localhost", walletLnd.GRPCPort)
