@@ -659,13 +659,15 @@ message GetBalanceResponse {
     // vtxo_pending_sat is the value of VTXOs being consumed by an
     // in-flight round or out-of-round spend (pending-forfeit,
     // forfeiting, spending). Excluded from vtxo_balance_sat and
-    // total_confirmed_sat.
+    // total_confirmed_sat. Asset carriers are excluded, as from
+    // vtxo_balance_sat.
     int64 vtxo_pending_sat = 9;
 
     // vtxo_unilateral_exit_sat is the value of VTXOs mid unilateral
     // exit, not yet swept. Excluded from vtxo_balance_sat and
     // total_confirmed_sat; reappears under onchain_wallet_confirmed_sat
-    // once the sweep confirms.
+    // once the sweep confirms. Asset carriers are excluded: an asset
+    // claim pays its carrier to the asset wallet.
     int64 vtxo_unilateral_exit_sat = 10;
 
     // asset_balances reports live asset holdings separately from spendable
@@ -1387,6 +1389,13 @@ message SendAssetOORResponse {
     // failed_before_ponr is set only on a replay with status "failed" when
     // the session provably failed before the point of no return.
     bool failed_before_ponr = 7;
+
+    // reclaimed_carrier_sat is the Bitcoin carrier value of the spent asset
+    // VTXOs. The transfer pays it to the operator's carrier float, not back
+    // to the sender; the operator funds the new asset outputs' carriers
+    // instead. On dry_run it is the carrier value of the VTXOs the transfer
+    // would spend. Zero on a replay.
+    int64 reclaimed_carrier_sat = 8;
 }
 
 message PrepareOORRequest {

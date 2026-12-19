@@ -109,6 +109,32 @@ func TestSumWalletUnilateralExits(t *testing.T) {
 	require.Equal(t, btcutil.Amount(70_000), total)
 }
 
+// TestSumWalletUnilateralExitsSkipsAssets checks that an asset VTXO's carrier
+// is left out of the exit total. Its claim pays the carrier to the asset
+// wallet, and the other Bitcoin balance views leave carriers out too.
+func TestSumWalletUnilateralExitsSkipsAssets(t *testing.T) {
+	t.Parallel()
+
+	root := chainhash.Hash{0x01}
+	exiting := []*vtxo.Descriptor{
+		{
+			Outpoint: exitOutpoint(1),
+			Amount:   10_000,
+		},
+		{
+			Outpoint:         exitOutpoint(2),
+			Amount:           330,
+			TaprootAssetRoot: &root,
+		},
+	}
+
+	total, err := sumWalletUnilateralExits(
+		t.Context(), exiting, &fakeExitJobLookup{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(10_000), total)
+}
+
 // TestSumWalletUnilateralExitsPropagatesError confirms a store failure is
 // surfaced rather than counted as zero.
 func TestSumWalletUnilateralExitsPropagatesError(t *testing.T) {

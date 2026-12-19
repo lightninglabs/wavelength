@@ -284,6 +284,10 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 	require.Zero(t, preview.SenderBtcChangeSat)
 	require.Empty(t, preview.SessionId)
 
+	// The preview names the carriers the transfer gives to the operator's
+	// carrier pool: both inputs', 1,200 + 1,000 sat.
+	require.EqualValues(t, 2_200, preview.ReclaimedCarrierSat)
+
 	// When assets engine is disabled, SendAssetOOR fails closed.
 	rpcSrv.server.assetClient = nil
 	_, err = rpcSrv.SendAssetOOR(t.Context(), &waverpc.SendAssetOORRequest{

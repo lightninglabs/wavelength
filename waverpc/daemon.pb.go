@@ -1769,12 +1769,14 @@ type GetBalanceResponse struct {
 	// vtxo_pending_sat is the value of VTXOs being consumed by an
 	// in-flight round or out-of-round spend (pending-forfeit,
 	// forfeiting, spending). Excluded from vtxo_balance_sat and
-	// total_confirmed_sat.
+	// total_confirmed_sat. Asset carriers are excluded, as from
+	// vtxo_balance_sat.
 	VtxoPendingSat int64 `protobuf:"varint,9,opt,name=vtxo_pending_sat,json=vtxoPendingSat,proto3" json:"vtxo_pending_sat,omitempty"`
 	// vtxo_unilateral_exit_sat is the value of VTXOs mid unilateral
 	// exit, not yet swept. Excluded from vtxo_balance_sat and
 	// total_confirmed_sat; reappears under onchain_wallet_confirmed_sat
-	// once the sweep confirms.
+	// once the sweep confirms. Asset carriers are excluded: an asset
+	// claim pays its carrier to the asset wallet.
 	VtxoUnilateralExitSat int64 `protobuf:"varint,10,opt,name=vtxo_unilateral_exit_sat,json=vtxoUnilateralExitSat,proto3" json:"vtxo_unilateral_exit_sat,omitempty"`
 	// asset_balances reports live asset holdings separately from spendable
 	// Bitcoin. Carrier satoshis are excluded from vtxo_balance_sat.
@@ -4548,8 +4550,14 @@ type SendAssetOORResponse struct {
 	// failed_before_ponr is set only on a replay with status "failed" when
 	// the session provably failed before the point of no return.
 	FailedBeforePonr bool `protobuf:"varint,7,opt,name=failed_before_ponr,json=failedBeforePonr,proto3" json:"failed_before_ponr,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// reclaimed_carrier_sat is the Bitcoin carrier value of the spent asset
+	// VTXOs. The transfer pays it to the operator's carrier float, not back
+	// to the sender; the operator funds the new asset outputs' carriers
+	// instead. On dry_run it is the carrier value of the VTXOs the transfer
+	// would spend. Zero on a replay.
+	ReclaimedCarrierSat int64 `protobuf:"varint,8,opt,name=reclaimed_carrier_sat,json=reclaimedCarrierSat,proto3" json:"reclaimed_carrier_sat,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SendAssetOORResponse) Reset() {
@@ -4629,6 +4637,13 @@ func (x *SendAssetOORResponse) GetFailedBeforePonr() bool {
 		return x.FailedBeforePonr
 	}
 	return false
+}
+
+func (x *SendAssetOORResponse) GetReclaimedCarrierSat() int64 {
+	if x != nil {
+		return x.ReclaimedCarrierSat
+	}
+	return 0
 }
 
 type PrepareOORRequest struct {
@@ -12878,7 +12893,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanosB\r\n" +
-	"\vdestination\"\xbf\x02\n" +
+	"\vdestination\"\xf3\x02\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +
 	"\n" +
@@ -12887,7 +12902,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x14selected_input_count\x18\x04 \x01(\rR\x12selectedInputCount\x12.\n" +
 	"\x13asset_change_amount\x18\x05 \x01(\x04R\x11assetChangeAmount\x121\n" +
 	"\x15sender_btc_change_sat\x18\x06 \x01(\x03R\x12senderBtcChangeSat\x12,\n" +
-	"\x12failed_before_ponr\x18\a \x01(\bR\x10failedBeforePonr\"\x80\x01\n" +
+	"\x12failed_before_ponr\x18\a \x01(\bR\x10failedBeforePonr\x122\n" +
+	"\x15reclaimed_carrier_sat\x18\b \x01(\x03R\x13reclaimedCarrierSat\"\x80\x01\n" +
 	"\x11PrepareOORRequest\x12-\n" +
 	"\trecipient\x18\x01 \x01(\v2\x0f.waverpc.OutputR\trecipient\x12<\n" +
 	"\rcustom_inputs\x18\x02 \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\"\xad\x01\n" +

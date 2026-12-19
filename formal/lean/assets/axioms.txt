@@ -10,8 +10,8 @@
 'Assets.effectiveFloor_zero_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Assets.boarding_split' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Assets.boarding_complete' depends on axioms: [propext, Quot.sound]
-'Assets.zeroFloor_boards_dust' does not depend on any axioms
-'Assets.dustCarrier_fails' depends on axioms: [propext]
+'Assets.zeroFloor_refused' does not depend on any axioms
+'Assets.dustCarrier_holds' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Assets.boardingIntended_dust' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Assets.boardingIntended_eq' depends on axioms: [propext]
 'Assets.accum_ok' depends on axioms: [propext, Quot.sound]
