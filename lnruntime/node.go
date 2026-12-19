@@ -651,14 +651,22 @@ func (n *NativeNode) NewNegotiator(remote RecoveryCounterparty,
 // messages.
 func (n *NativeNode) PeerMessageHandler() PeerEventHandler {
 	return func(ctx context.Context, message lnwire.Message) error {
-		reestablish, ok := message.(*lnwire.ChannelReestablish)
-		if ok {
+		switch message := message.(type) {
+		case *lnwire.ChannelReestablish:
 			return n.runtime.HandleChannelReestablish(
-				reestablish, n.peer, n.restoredLinkConfig,
+				ctx, message, false, n.peer,
+				n.restoredLinkConfig,
 			)
-		}
 
-		return n.runtime.HandlePeerMessage(ctx, message, n.peer)
+		case *ReestablishReply:
+			return n.runtime.HandleChannelReestablish(
+				ctx, message.ChannelReestablish, true, n.peer,
+				n.restoredLinkConfig,
+			)
+
+		default:
+			return n.runtime.HandlePeerMessage(ctx, message, n.peer)
+		}
 	}
 }
 

@@ -283,6 +283,9 @@ func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	case *lnwire.ChannelReestablish:
 		return peerMessageChannelLane(actorID, message.ChanID), true
 
+	case *ReestablishReply:
+		return peerMessageChannelLane(actorID, message.ChanID), true
+
 	case *lnwire.Ping, *lnwire.Pong, *lnwire.NodeAnnouncement1,
 		*lnwire.ChannelAnnouncement1, *lnwire.ChannelUpdate1:
 		return actorID + ":control", true

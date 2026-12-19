@@ -9,9 +9,11 @@ import (
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightningnetwork/lnd/lnpeer"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // recordingPeerEventSender captures durably admitted peer events.
@@ -178,3 +180,109 @@ func TestPeerMessageDispatcher(t *testing.T) {
 }
 
 var _ PeerEventSender = (*recordingPeerEventSender)(nil)
+
+// TestReestablishReplyEnvelope verifies the reply mark crosses the peer
+// mailbox beside the BOLT bytes, that an unmarked channel_reestablish stays
+// unmarked, and that the mark cannot ride any other message.
+func TestReestablishReplyEnvelope(t *testing.T) {
+	t.Parallel()
+
+	sender := &recordingPeerEventSender{}
+	transport, err := NewDurablePeerTransport(
+		DurablePeerTransportConfig{
+			Sender:         sender,
+			CorrelationKey: "lnpeer/operator",
+		},
+	)
+	require.NoError(t, err)
+
+	key := testIntentKey(t).PubKey()
+	plain := &lnwire.ChannelReestablish{
+		ChanID: lnwire.ChannelID{
+			1,
+		},
+		NextLocalCommitHeight:     3,
+		RemoteCommitTailHeight:    2,
+		LocalUnrevokedCommitPoint: key,
+	}
+	reply := &ReestablishReply{ChannelReestablish: plain}
+	require.NoError(t, transport.SendMessages(false, plain, reply))
+	require.Len(t, sender.events, 2)
+	require.False(t, sender.events[0].ReestablishReply)
+	require.True(t, sender.events[1].ReestablishReply)
+
+	// Both carry the same BOLT bytes; only the envelope differs.
+	require.Equal(t, sender.events[0].Payload, sender.events[1].Payload)
+
+	decode := func(event PeerEvent) lnwire.Message {
+		body, err := anypb.New(event.Envelope())
+		require.NoError(t, err)
+		message, err := DecodePeerMessageBody(body)
+		require.NoError(t, err)
+
+		return message
+	}
+	decodedPlain, ok :=
+		decode(sender.events[0]).(*lnwire.ChannelReestablish)
+	require.True(t, ok)
+	require.Equal(
+		t, plain.NextLocalCommitHeight,
+		decodedPlain.NextLocalCommitHeight,
+	)
+	decodedReply, ok := decode(sender.events[1]).(*ReestablishReply)
+	require.True(t, ok)
+	require.Equal(
+		t, plain.NextLocalCommitHeight,
+		decodedReply.NextLocalCommitHeight,
+	)
+	require.Equal(t, plain.ChanID, decodedReply.ChanID)
+
+	// A reply mark on any other message is malformed.
+	payload, err := MarshalPeerMessage(lnwire.NewPing(1))
+	require.NoError(t, err)
+	body, err := anypb.New(
+		PeerEvent{
+			Payload: payload, ReestablishReply: true,
+		}.Envelope(),
+	)
+	require.NoError(t, err)
+	_, err = DecodePeerMessageBody(body)
+	require.ErrorContains(t, err, "reply mark")
+
+	// The old scalar body is not a peer message envelope.
+	scalar, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+	require.NoError(t, err)
+	_, err = DecodePeerMessageBody(scalar)
+	require.ErrorContains(t, err, "has type")
+}
+
+// TestReplyPeerMarksOnlyReestablish verifies the replacement link's peer
+// marks its channel_reestablish as a reply and leaves other messages alone.
+func TestReplyPeerMarksOnlyReestablish(t *testing.T) {
+	t.Parallel()
+
+	recorder := &recordingTransport{}
+	inner, err := NewPeer(PeerConfig{
+		RemoteKey: testIntentKey(t).PubKey(),
+		Transport: recorder,
+		AddChannel: func(*lnpeer.NewChannel, <-chan struct{}) error {
+			return nil
+		},
+	})
+	require.NoError(t, err)
+
+	reestablish := &lnwire.ChannelReestablish{ChanID: lnwire.ChannelID{2}}
+	ping := lnwire.NewPing(1)
+	peer := replyPeer{Peer: inner}
+	require.NoError(t, peer.SendMessage(true, reestablish, ping))
+	require.Len(t, recorder.messages, 2)
+	reply, ok := recorder.messages[0].(*ReestablishReply)
+	require.True(t, ok)
+	require.Same(t, reestablish, reply.ChannelReestablish)
+	require.Same(t, ping, recorder.messages[1])
+
+	require.NoError(t, peer.SendMessageLazy(false, reestablish))
+	require.Len(t, recorder.messages, 1)
+	_, ok = recorder.messages[0].(*ReestablishReply)
+	require.True(t, ok)
+}
