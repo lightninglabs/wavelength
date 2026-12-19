@@ -1,0 +1,164 @@
+# Asset Model Findings
+
+This file records what the Lean asset model found. Each finding names the
+intended property, the counterexample, its classification, the theorem that
+pins it, the vectors that tie it to production, and the code involved.
+Properties that hold are listed in `README.md` and proved in the model.
+
+## 1. Asset tree tweaks are not bound to the sweep leaf
+
+Class: production gap in client tree validation, under a malicious or faulty
+operator.
+
+Intended property: every output of an asset VTXO tree can be spent only
+cooperatively, by the tree's MuSig2 key, or by the operator's time-locked
+sweep. For a node output this means its taproot tweak equals
+`TapBranch(sweepLeaf, nodeAssetRoot)`, which is how
+`tapassets/tree_materializer.go` builds it.
+
+Production: `AssetTreeContext.validateNode`
+(`lib/tree/asset_tree_context.go:171`) checks only that a node's signing tweak
+is 32 bytes. `Tree.ValidateChildScripts` (`lib/tree/scripts.go:14`) derives
+each child's expected output script from the child's own tweak
+(`childSigningTweak`, `lib/tree/scripts.go:32`), so a tweak and the output it
+produces always agree, whatever the tweak commits to. Neither the round-time
+tree check nor any later check recomputes an interior node's tweak from the
+sweep leaf and the asset root.
+
+The batch output is the one exception, and only off the round path: when a
+VTXO arrives through incoming or indexed ancestry, `validateExpiryFragment`
+(`vtxo/authenticated_expiry.go:222`, called from `vtxo/expiry_target.go:68`)
+recomputes the batch output as P2TR(cosigners, TapBranch(sweepRoot,
+BatchAssetRoot)). That binds the output funding the root on that path, but
+not at round time, and not any branch or leaf below it.
+
+Counterexample: a balanced tree whose root tweak is
+`TapBranch(OP_TRUE leaf, rootAssetRoot)`. Value conservation, the asset
+context, and the child scripts all pass, and anyone can spend the output that
+funds the root through the OP_TRUE leaf as soon as the commitment transaction
+confirms. The same holds for a branch or a leaf, and for an opaque tweak with
+no known preimage, which can hide any script tree.
+
+Theorems: `production_accepts_spendable`, `tweak_unbound`,
+`intended_timeLocked` (`Assets/Tree.lean`).
+
+Vectors: `asset_tree/spendable-root`, `asset_tree/spendable-branch`,
+`asset_tree/spendable-leaf`, `asset_tree/opaque-branch`, known divergences in
+`lib/tree/lean_asset_vectors_test.go`. Every single-node mutation of three
+tree shapes otherwise agrees.
+
+## 2. Leave admission accepts asset VTXOs that the FSM then refuses
+
+Class: production bug (liveness). A leave of every VTXO, a sweep of every
+VTXO, or an explicit leave of an asset VTXO fails as a whole whenever an asset
+VTXO is among the targets.
+
+Intended property: whatever the daemon's leave callers admit, the VTXO FSM
+then reserves.
+
+Production: both leave callers use `CheckForfeitAdmission`
+(`vtxo/forfeit_admission.go:21`) as their whole admission rule, and it reads
+only the status, admitting `Live` and `Expired`.
+
+- `admitLeaveTargets` (`waved/rpc_leave_admission.go:79`), called from
+  `LeaveVTXOs` (`waved/rpc_server.go:2638`) for selection=all or for explicit
+  outpoints. The wallet reserves the admitted set with a
+  `ReserveForfeitRequest` that leaves `AllowAssetTransition` unset
+  (`wallet/wallet.go:2468`). The dry-run preview runs the same filter, so it
+  lists outpoints the real dispatch then refuses.
+- `sweepAllTargets` (`waved/rpc_leave_admission.go:158`), for a sweep of every
+  VTXO, reserved the same way (`wallet/wallet.go:3513`).
+
+The FSM refuses a `PendingForfeitEvent` without the flag for an asset VTXO in
+both states (`vtxo/transitions.go:206`, `vtxo/transitions.go:1869`), and the
+manager rolls back the whole reservation on the first refusal
+(`vtxo/manager.go:3253`).
+
+`CheckForfeitAdmission` itself is right for its contract: asset-preserving
+forfeits share it and reserve with the flag set (`wallet/wallet.go:1845`). The
+fix belongs in the two waved callers, which should refuse or skip asset VTXOs,
+so the vectors pin the gap there.
+
+Counterexample: a live asset VTXO. Both callers admit it, and
+`LiveState.ProcessEvent(PendingForfeitEvent{AllowAssetTransition: false})`
+returns `ErrAssetVTXORequiresTransition`. An expired asset VTXO is admitted by
+an explicit leave and refused the same way; a sweep does not list it.
+
+Theorems: `admission_unsound` (refutes `AdmissionSound`), `asset_guard` (no
+reservation without the flag moves an asset VTXO into a forfeit or a spend,
+from any state), `admission_sound_btc` (the callers' rule is sound for Bitcoin
+VTXOs), `leaveIntended_sound` (`Assets/Vtxo.lean`).
+
+Vectors: `leave/live-asset` and `leave/expired-asset`, known divergences in
+`waved/lean_asset_vectors_test.go`, which runs both callers over a stored
+VTXO in every status. Making the two callers refuse asset VTXOs clears both.
+The `admission` vectors pin `CheckForfeitAdmission` to its own contract, and
+the FSM agrees with the model on all 36 `PendingForfeitEvent` and 36
+`SpendReserveEvent` combinations of state, kind, and flag.
+
+## 3. Asset selection ignores proof path depth
+
+Class: policy gap (liveness). It needs a piece whose proof path is within two
+steps of tap-sdk's depth bound, so it is rare, but selection is deterministic,
+so a transfer that hits it fails on every retry.
+
+Intended property: if some set of at most `maxInputs` pieces, each with room
+for two more unconfirmed steps, covers the target, the out-of-round transfer
+gets built.
+
+Production: `SelectAssetVTXOCandidates` (`vtxo/asset_selection.go:21`) sorts by
+units, then outpoint (`vtxo/asset_selection.go:47`), and takes the largest
+pieces first. `BuildOORTransfer` then refuses any selected piece whose path
+cannot take two more steps (`validateOORPathCapacity`,
+`tapassets/oor_transfer.go:1219`, called at `tapassets/oor_transfer.go:312`).
+
+Counterexample: pieces of 10 units at depth 63 and of 5 and 5 units at depth
+0, target 10, at most 2 inputs. Selection takes the deep 10 alone and the
+transfer refuses it, while the two shallow pieces cover the target. A tie of
+three 5-unit pieces where the first by outpoint is deep fails the same way.
+
+Theorems: `selection_incomplete` (refutes `SelectionComplete`) and
+`deepFirst_fails`. On units alone selection is complete (`select_complete`),
+and a path without co-input paths that the capacity check admits stays within
+tap-sdk's depth and size bounds after two more steps (`capacity_room`);
+merges are not modelled (`Assets/Vtxo.lean`).
+
+Vectors: none. A `Descriptor` carries no proof path depth and the refusal
+happens later in the transfer builder, so a Go replay could only compose
+selection with a copy of that refusal, and no fix to selection could clear
+it. The 350 plain selection vectors and the 10 path capacity vectors agree
+with production.
+
+## 4. Boarding does not fail closed on a zero carrier floor
+
+Class: policy gap, reachable only with operator terms that set no dust limit,
+no minimum VTXO amount, and no asset carrier floor.
+
+Intended property: an asset VTXO is never boarded with a Bitcoin carrier below
+the dust limit.
+
+Production: `EffectiveAssetCarrierFloor` (`lib/types/boarding.go:141`) is zero
+when every term it reads is zero. The out-of-round path refuses a floor of
+zero or less (`waved/asset_oor.go:214`), but `boardingAmounts`
+(`waved/asset_deposits.go:507`, called at `waved/asset_deposits.go:282`) uses
+the floor directly, and the client takes operator terms as received.
+
+Counterexample: zero terms, a 1,010-sat deposit, and a 1,000-sat round fee
+board a 0-sat asset VTXO and 10 sat of change.
+
+Theorems: `zeroFloor_boards_dust`, `dustCarrier_fails`, and
+`boardingIntended_eq`, which shows the intended rule differs only at a zero
+floor (`Assets/Floors.lean`).
+
+Vectors: `boarding/zero-floor`, a known divergence in
+`waved/lean_asset_vectors_test.go`. The other 2,256 boarding vectors agree.
+
+## Dismissed
+
+- `AssetTreeContext.Validate` lets a parent's asset amount exceed the sum of
+  its children's. The check is `<=` by design, and each leaf's sealed package
+  binds its amount separately. The tree vectors include such parents as
+  accepted.
+- `requiredAssetOORLeaseSat` accepts an empty carrier list that
+  `PlanAssetCarriers` rejects. Selection always supplies at least one input,
+  so the case is unreachable.
