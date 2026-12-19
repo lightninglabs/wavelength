@@ -389,6 +389,12 @@ type RefreshVTXOsRequest struct {
 	// ForceRefresh ignores the expiry threshold and refreshes immediately.
 	// Used by tests or when user explicitly requests refresh.
 	ForceRefresh bool
+
+	// AllowFreeAssetOnly permits an asset-only refresh batch without a
+	// plain Bitcoin VTXO to fund round fees. Callers may set this only
+	// after verifying that every selected VTXO is inside the operator's
+	// free refresh window.
+	AllowFreeAssetOnly bool
 }
 
 // MessageType returns the message type identifier for logging and debugging.

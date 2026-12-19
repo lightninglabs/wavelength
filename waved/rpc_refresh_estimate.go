@@ -163,6 +163,59 @@ func hasPlainBTCDescriptor(descs []*vtxo.Descriptor) bool {
 	return false
 }
 
+// loadFreeRefreshWindowContext returns the current chain height and the
+// operator's advertised free refresh window when both are strictly positive
+// and available. Any missing term, disabled window, or unavailable chain tip
+// fails closed so an asset-only refresh can never bypass fee funding on stale
+// or absent state.
+func (r *RPCServer) loadFreeRefreshWindowContext(ctx context.Context,
+	terms *types.OperatorTerms) (int32, uint32, bool) {
+
+	if terms == nil || terms.FreeRefreshWindowBlocks == 0 {
+		return 0, 0, false
+	}
+
+	height, err := r.currentBlockHeight(ctx)
+	if err != nil || height <= 0 {
+		return 0, 0, false
+	}
+
+	return height, terms.FreeRefreshWindowBlocks, true
+}
+
+// isInFreeRefreshWindow reports whether desc is strictly live (positive
+// remaining lifetime) and inside the advertised free refresh window at height.
+func isInFreeRefreshWindow(desc *vtxo.Descriptor, height int32,
+	window uint32) bool {
+
+	if window == 0 || height <= 0 || !vtxo.HasUsableBatchExpiry(desc) {
+		return false
+	}
+
+	remaining := vtxo.BlocksUntilExpiry(desc, height)
+
+	return remaining > 0 && uint32(remaining) <= window
+}
+
+// allInFreeRefreshWindow reports whether every descriptor in descs falls
+// strictly inside the operator's advertised free refresh window.
+func (r *RPCServer) allInFreeRefreshWindow(ctx context.Context,
+	descs []*vtxo.Descriptor, terms *types.OperatorTerms) bool {
+
+	height, window, ok := r.loadFreeRefreshWindowContext(ctx, terms)
+	if !ok {
+		return false
+	}
+
+	for _, desc := range descs {
+		if !isInFreeRefreshWindow(desc, height, window) {
+			return false
+		}
+	}
+
+	return len(descs) > 0
+}
+
 // resolveRefreshPreviewTargets maps the request selection onto full VTXO
 // descriptors so the preview can price each target without the caller
 // supplying amounts or lifetimes. Explicit outpoints are validated
@@ -219,11 +272,27 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 
 		// Asset refresh outputs are fixed at their carrier amount and
 		// require a plain Bitcoin VTXO in the same selection to absorb
-		// seal-time round fees. Drop asset VTXOs from --all when no
-		// plain Bitcoin VTXO is present so --all degrades to an empty
-		// selection instead of failing.
+		// seal-time round fees unless the refresh qualifies for the
+		// operator's free refresh window. When no plain Bitcoin VTXO
+		// is present, keep only asset VTXOs strictly inside the free
+		// refresh window so --all refreshes eligible free-window
+		// assets and degrades to an empty selection otherwise.
 		if !hasPlainBTCDescriptor(descs) {
-			return []*vtxo.Descriptor{}, nil
+			height, window, ok := r.loadFreeRefreshWindowContext(
+				ctx, terms,
+			)
+			if !ok {
+				return []*vtxo.Descriptor{}, nil
+			}
+
+			free := make([]*vtxo.Descriptor, 0, len(descs))
+			for _, desc := range descs {
+				if isInFreeRefreshWindow(desc, height, window) {
+					free = append(free, desc)
+				}
+			}
+
+			return free, nil
 		}
 
 		return descs, nil
@@ -272,10 +341,12 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 		descs = append(descs, desc)
 	}
 
-	if len(descs) > 0 && !hasPlainBTCDescriptor(descs) {
+	if len(descs) > 0 && !hasPlainBTCDescriptor(descs) &&
+		!r.allInFreeRefreshWindow(ctx, descs, terms) {
 		return nil, status.Errorf(codes.InvalidArgument, "asset VTXO "+
 			"refresh requires at least one plain Bitcoin VTXO in "+
-			"the selection to fund round fees")
+			"the selection to fund round fees unless all "+
+			"selected VTXOs are inside the free refresh window")
 	}
 
 	return descs, nil
