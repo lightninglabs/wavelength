@@ -23,6 +23,7 @@ import (
 	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
@@ -33,6 +34,7 @@ import (
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 	"github.com/lightninglabs/wavelength/waverpc"
+	"github.com/lightningnetwork/lnd/keychain"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -240,7 +242,40 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"admission deadline reached")
 	}
 
+	customInputs := req.GetCustomInputs()
+	var customOutpoints []wire.OutPoint
+	if len(customInputs) > 0 {
+		if len(customInputs) > tapassets.MaxOORAssetInputs {
+			return nil, status.Errorf(codes.InvalidArgument, "at "+
+				"most %d custom asset inputs are "+
+				"supported, got %d",
+				tapassets.MaxOORAssetInputs, len(customInputs))
+		}
+
+		var exactManagedInputs bool
+		customOutpoints, exactManagedInputs, err =
+			classifyCustomOORInputs(customInputs)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "%v",
+				err)
+		}
+		if exactManagedInputs {
+			msg := "custom_inputs require explicit policy and " +
+				"spend_path; outpoint-only selection is " +
+				"unsupported"
+
+			return nil, status.Error(codes.InvalidArgument, msg)
+		}
+	}
+
 	if req.GetDryRun() {
+		if len(customInputs) > 0 {
+			return r.previewCustomAssetOOR(
+				ctx, assetRef, req.GetAmount(), terms.PubKey,
+				terms.VTXOExitDelay, customInputs,
+			)
+		}
+
 		return r.previewSendAssetOOR(ctx, assetRef, req.GetAmount())
 	}
 
@@ -253,70 +288,68 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"initialized")
 	}
 
-	wRef, err := r.walletActor()
-	if err != nil {
-		return nil, err
-	}
-
-	selectFuture := wRef.Ask(ctx, &wallet.SelectAndLockAssetVTXOsRequest{
-		AssetRef:     assetRef,
-		TargetAmount: req.GetAmount(),
-		MaxInputs:    tapassets.MaxOORAssetInputs,
-	})
-	selectResp, err := selectFuture.Await(ctx).Unpack()
-	if err != nil {
-		if isAwaitContextError(ctx, err) {
-			r.cleanupCanceledAssetSelection(ctx, selectFuture)
-		}
-
-		return nil, status.Errorf(vtxoAdmissionCode(err), "asset VTXO "+
-			"selection failed: %v", err)
-	}
-
-	lockedAsset, ok := selectResp.(*wallet.SelectAndLockAssetVTXOsResponse)
-	if !ok {
-		return nil, status.Errorf(codes.Internal, "unexpected "+
-			"response type: %T", selectResp)
-	}
-
-	// Build a compatible SelectAndLockVTXOsResponse so error and canceled-
-	// await cleanup reuse the exact same unlock helpers as SendOOR. Use a
-	// single deferred unlock on a detached bounded context so a cancelled
-	// request context can never leak locked VTXOs.
-	lockedCompat := toCompatLockedVTXOs(lockedAsset)
-	handoffDone := false
-	defer func() {
-		if handoffDone {
-			return
-		}
-		unlockCtx, cancel := context.WithTimeout(
-			context.WithoutCancel(ctx), 5*time.Second,
-		)
-		defer cancel()
-
-		r.unlockSelectedVTXOsBestEffort(unlockCtx, lockedCompat)
-	}()
-
 	policy := arkscript.CheckpointPolicy{
 		OperatorKey: terms.PubKey,
 		CSVDelay:    terms.VTXOExitDelay,
 	}
 
-	if err := trustAssetGroup(
-		r.server.embeddedAssets, assetRef,
-	); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "trust asset "+
-			"group: %v", err)
-	}
-
-	builtInputs, err := r.loadAssetOORInputs(
-		ctx, assetRef, terms.PubKey, lockedAsset.SelectedVTXOs,
+	var (
+		lockedCompat        *wallet.SelectAndLockVTXOsResponse
+		handoffDone         bool
+		customInputsRelease func()
+		releaseCustomInputs bool
+		builtInputs         *assetOORInputs
+		totalAssetSelected  uint64
 	)
-	if err != nil {
-		return nil, err
+
+	if len(customInputs) > 0 {
+		// Explicit custom inputs bypass wallet VTXO selection and use
+		// the same in-memory outpoint reservation guard as SendOOR so
+		// concurrent callers cannot double-sign the same custom input.
+		release, err := r.reserveCustomInputs(customOutpoints)
+		if err != nil {
+			return nil, status.Errorf(codes.Aborted, "custom "+
+				"input double-use: %v", err)
+		}
+		customInputsRelease = release
+		releaseCustomInputs = true
+		defer func() {
+			if releaseCustomInputs && customInputsRelease != nil {
+				customInputsRelease()
+			}
+		}()
+
+		builtInputs, totalAssetSelected, err =
+			r.prepareCustomAssetOORInputs(
+				ctx, assetRef, req.GetAmount(), terms.PubKey,
+				terms.VTXOExitDelay, customInputs,
+			)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		defer func() {
+			if handoffDone || lockedCompat == nil {
+				return
+			}
+			unlockCtx, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx), 5*time.Second,
+			)
+			defer cancel()
+
+			r.unlockSelectedVTXOsBestEffort(unlockCtx, lockedCompat)
+		}()
+
+		builtInputs, lockedCompat, totalAssetSelected, err =
+			r.selectWalletAssetOORInputs(
+				ctx, assetRef, req.GetAmount(), terms.PubKey,
+			)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	assetChange := lockedAsset.TotalAssetSelected - req.GetAmount()
+	assetChange := totalAssetSelected - req.GetAmount()
 	newAssetLeafCount := 1
 	if assetChange > 0 {
 		newAssetLeafCount = 2
@@ -415,11 +448,8 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"transfer digest: %v", err)
 	}
 
-	tapWallet := tapsdk.NewWallet(
-		r.server.assetClient, tapsdk.Network(r.server.cfg.Network),
-	)
-	builtTransfer, err := tapassets.BuildOORTransfer(
-		ctx, tapWallet, tapassets.OORTransferRequest{
+	builtTransfer, err := r.buildAssetOORTransfer(
+		ctx, tapassets.OORTransferRequest{
 			AssetRef:         parsedRef,
 			Digest:           digest,
 			CheckpointPolicy: policy,
@@ -552,8 +582,9 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		}
 		if isAwaitContextError(ctx, err) {
 			handoffDone = true
+			releaseCustomInputs = false
 			r.cleanupSubmittedOORStart(
-				ctx, future, lockedCompat, nil,
+				ctx, future, lockedCompat, customInputsRelease,
 			)
 
 			code := codes.Canceled
@@ -663,6 +694,730 @@ func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 	return resp
 }
 
+// buildAssetOORTransfer constructs the sealed Taproot Asset OOR transfer using
+// the daemon's embedded asset client, or the test override when configured.
+func (r *RPCServer) buildAssetOORTransfer(ctx context.Context,
+	req tapassets.OORTransferRequest) (*tapassets.OORTransfer, error) {
+
+	if r.assetOORTransferBuilderOverride != nil {
+		return r.assetOORTransferBuilderOverride(ctx, req)
+	}
+
+	tapWallet := tapsdk.NewWallet(
+		r.server.assetClient, tapsdk.Network(r.server.cfg.Network),
+	)
+
+	return tapassets.BuildOORTransfer(ctx, tapWallet, req)
+}
+
+// decodeAssetVTXOPieces decodes a VTXO's sealed Ark asset package and verifies
+// that its piece amounts sum cleanly to expectedAmount.
+func (r *RPCServer) decodeAssetVTXOPieces(sealedPackage []byte,
+	outpoint wire.OutPoint, expectedAmount uint64) (
+	[]tapassets.AssetVTXOClaimInput, error) {
+
+	decode := tapassets.DecodeAssetVTXOClaimInputs
+	if r.assetVTXOPieceDecoderOverride != nil {
+		decode = r.assetVTXOPieceDecoderOverride
+	}
+
+	pieces, err := decode(sealedPackage, outpoint)
+	if err != nil {
+		return nil, fmt.Errorf("decode asset VTXO %s package: %w",
+			outpoint, err)
+	}
+
+	var pieceTotal uint64
+	for _, piece := range pieces {
+		if piece.Amount > math.MaxUint64-pieceTotal {
+			return nil, fmt.Errorf("asset VTXO %s piece amount "+
+				"overflow", outpoint)
+		}
+		pieceTotal += piece.Amount
+	}
+	if pieceTotal != expectedAmount {
+		return nil, fmt.Errorf("asset VTXO %s package has %d "+
+			"units, want %d", outpoint, pieceTotal, expectedAmount)
+	}
+
+	return pieces, nil
+}
+
+// defaultCollabOwnerLeaf derives the standard 2-of-2 collaborative tapleaf
+// script and encoded semantic policy for clientKey and operatorKey.
+func defaultCollabOwnerLeaf(clientKey, operatorKey *btcec.PublicKey) ([]byte,
+	[]byte, error) {
+
+	collabLeaf, err := arkscript.MultiSigCollabTapLeaf(
+		clientKey, operatorKey,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("derive collab leaf: %w", err)
+	}
+	ownerLeafPolicy, err := arkscript.LeafTemplate{
+		Node: &arkscript.Multisig{
+			Keys: []*btcec.PublicKey{
+				clientKey,
+				operatorKey,
+			},
+		},
+	}.Encode()
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode collab leaf policy: %w",
+			err)
+	}
+
+	return collabLeaf.Script, ownerLeafPolicy, nil
+}
+
+// resolvedCustomAssetInput holds a validated custom asset OOR input prior to
+// sealed-package decoding and proof-verifier construction.
+type resolvedCustomAssetInput struct {
+	desc          *vtxo.Descriptor
+	transferInput oor.TransferInput
+	inlinePackage bool
+}
+
+// previewCustomAssetOOR validates explicit custom asset inputs without taking
+// reservations, decoding sealed packages, leasing a carrier float, or
+// submitting a transfer.
+func (r *RPCServer) previewCustomAssetOOR(ctx context.Context, assetRef string,
+	amount uint64, currentOperatorKey *btcec.PublicKey, exitDelay uint32,
+	customInputs []*waverpc.CustomOORInput) (*waverpc.SendAssetOORResponse,
+	error) {
+
+	resolved, totalSelected, err := r.resolveCustomAssetOORInputs(
+		ctx, assetRef, currentOperatorKey, exitDelay, customInputs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if totalSelected < amount {
+		return nil, status.Errorf(codes.InvalidArgument, "custom "+
+			"inputs hold %d asset units, need %d", totalSelected,
+			amount)
+	}
+
+	return &waverpc.SendAssetOORResponse{
+		Status:             "preview",
+		SelectedInputCount: uint32(len(resolved)),
+		AssetChangeAmount:  totalSelected - amount,
+	}, nil
+}
+
+// selectWalletAssetOORInputs selects and locks live wallet asset VTXOs, trusts
+// the asset group, and loads the selected descriptors for SendAssetOOR. When an
+// error occurs after selection, the returned SelectAndLockVTXOsResponse is
+// populated so the caller's deferred cleanup releases the reserved outpoints.
+func (r *RPCServer) selectWalletAssetOORInputs(ctx context.Context,
+	assetRef string, amount uint64, operatorKey *btcec.PublicKey) (
+	*assetOORInputs, *wallet.SelectAndLockVTXOsResponse, uint64, error) {
+
+	wRef, err := r.walletActor()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	selectFuture := wRef.Ask(ctx, &wallet.SelectAndLockAssetVTXOsRequest{
+		AssetRef:     assetRef,
+		TargetAmount: amount,
+		MaxInputs:    tapassets.MaxOORAssetInputs,
+	})
+	selectResp, err := selectFuture.Await(ctx).Unpack()
+	if err != nil {
+		if isAwaitContextError(ctx, err) {
+			r.cleanupCanceledAssetSelection(ctx, selectFuture)
+		}
+
+		return nil, nil, 0, status.Errorf(vtxoAdmissionCode(err),
+			"asset VTXO selection failed: %v", err)
+	}
+
+	lockedAsset, ok := selectResp.(*wallet.SelectAndLockAssetVTXOsResponse)
+	if !ok {
+		return nil, nil, 0, status.Errorf(codes.Internal, "unexpected "+
+			"response type: %T", selectResp)
+	}
+
+	lockedCompat := toCompatLockedVTXOs(lockedAsset)
+	if err := trustAssetGroup(
+		r.server.embeddedAssets, assetRef,
+	); err != nil {
+
+		statusErr := status.Errorf(codes.InvalidArgument, "trust "+
+			"asset group: %v", err)
+
+		return nil, lockedCompat, 0, statusErr
+	}
+
+	builtInputs, err := r.loadAssetOORInputs(
+		ctx, assetRef, operatorKey, lockedAsset.SelectedVTXOs,
+	)
+	if err != nil {
+		return nil, lockedCompat, 0, err
+	}
+
+	return builtInputs, lockedCompat, lockedAsset.TotalAssetSelected, nil
+}
+
+// prepareCustomAssetOORInputs validates explicit custom inputs, enforces amount
+// coverage and CLTV maturity, loads sealed packages and proof verifiers, and
+// registers the asset group with the embedded engine.
+func (r *RPCServer) prepareCustomAssetOORInputs(ctx context.Context,
+	assetRef string, amount uint64, operatorKey *btcec.PublicKey,
+	exitDelay uint32, customInputs []*waverpc.CustomOORInput) (
+	*assetOORInputs, uint64, error) {
+
+	resolved, totalSelected, err := r.resolveCustomAssetOORInputs(
+		ctx, assetRef, operatorKey, exitDelay, customInputs,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	if totalSelected < amount {
+		return nil, 0, status.Errorf(codes.InvalidArgument, "custom "+
+			"inputs hold %d asset units, need %d", totalSelected,
+			amount)
+	}
+
+	transfers := make([]oor.TransferInput, 0, len(resolved))
+	for i := range resolved {
+		transfers = append(transfers, resolved[i].transferInput)
+	}
+	if err := r.requireCustomSpendsMature(ctx, transfers); err != nil {
+		return nil, 0, err
+	}
+
+	built, err := r.loadCustomAssetOORInputs(ctx, resolved)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := trustAssetGroup(
+		r.server.embeddedAssets, assetRef,
+	); err != nil {
+		return nil, 0, status.Errorf(codes.InvalidArgument, "trust "+
+			"asset group: %v", err)
+	}
+
+	return built, totalSelected, nil
+}
+
+// loadCustomAssetOORInputs decodes each resolved custom asset input's sealed
+// Ark asset package and builds its lineage-scoped proof verifier.
+func (r *RPCServer) loadCustomAssetOORInputs(ctx context.Context,
+	resolved []resolvedCustomAssetInput) (*assetOORInputs, error) {
+
+	out := &assetOORInputs{
+		assetInputs: make(
+			[]tapassets.OORAssetInput, 0, len(resolved),
+		),
+		transferInputs: make([]oor.TransferInput, 0, len(resolved)),
+		carriers:       make([]oortx.CarrierInput, 0, len(resolved)),
+	}
+
+	for i, item := range resolved {
+		pieces, err := r.decodeAssetVTXOPieces(
+			item.desc.TaprootAssetSealedPackage, item.desc.Outpoint,
+			item.desc.TaprootAssetAmount,
+		)
+		if err != nil {
+			code := codes.FailedPrecondition
+			if item.inlinePackage {
+				code = codes.InvalidArgument
+			}
+
+			return nil, status.Errorf(code, "custom input %d: %v",
+				i, err)
+		}
+
+		verifier, err := r.buildCustomAssetInputProofVerifier(
+			ctx, item.desc,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		out.assetInputs = append(
+			out.assetInputs, tapassets.OORAssetInput{
+				Checkpoint: oortx.CheckpointInput{
+					SpentVTXO: oortx.SpentVTXORef{
+						Outpoint: item.desc.Outpoint,
+						Output: wire.NewTxOut(
+							int64(item.desc.Amount),
+							item.desc.PkScript,
+						),
+					},
+					OwnerLeafScript: item.transferInput.
+						OwnerLeafScript,
+					OwnerLeafPolicy: item.transferInput.
+						OwnerLeafPolicy,
+				},
+				Pieces:      pieces,
+				Verifier:    verifier,
+				CustomSpend: item.transferInput.CustomSpend,
+			},
+		)
+		out.transferInputs = append(
+			out.transferInputs, item.transferInput,
+		)
+		out.carriers = append(out.carriers, oortx.CarrierInput{
+			Amount: item.desc.Amount,
+		})
+	}
+
+	return out, nil
+}
+
+// resolveCustomAssetOORInputs validates all explicit custom asset OOR inputs
+// and returns the resolved entries plus their total asset unit amount.
+func (r *RPCServer) resolveCustomAssetOORInputs(ctx context.Context,
+	assetRef string, currentOperatorKey *btcec.PublicKey, exitDelay uint32,
+	customInputs []*waverpc.CustomOORInput) ([]resolvedCustomAssetInput,
+	uint64, error) {
+
+	clientKey := r.server.loadClientKeyDesc()
+	resolved := make([]resolvedCustomAssetInput, 0, len(customInputs))
+	var totalSelected uint64
+
+	for i, ci := range customInputs {
+		item, err := r.resolveCustomAssetOORInput(
+			ctx, i, assetRef, clientKey, currentOperatorKey,
+			exitDelay, ci,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		if item.desc.TaprootAssetAmount > math.MaxUint64-totalSelected {
+			return nil, 0, status.Errorf(codes.InvalidArgument,
+				"custom input %d asset amount overflow", i)
+		}
+		totalSelected += item.desc.TaprootAssetAmount
+		resolved = append(resolved, item)
+	}
+
+	return resolved, totalSelected, nil
+}
+
+// resolveCustomAssetOORInput validates one explicit CustomOORInput against the
+// requested asset, operator policy invariants, composed output script, spend
+// path binding, and any locally stored VTXO record.
+func (r *RPCServer) resolveCustomAssetOORInput(ctx context.Context, idx int,
+	assetRef string, clientKey keychain.KeyDescriptor,
+	currentOperatorKey *btcec.PublicKey, exitDelay uint32,
+	ci *waverpc.CustomOORInput) (resolvedCustomAssetInput, error) {
+
+	if ci == nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d is nil", idx)
+	}
+	if ci.GetPreserveSourceOwners() {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d: "+
+				"preserve_source_owners is not supported for "+
+				"SendAssetOOR", idx)
+	}
+	if len(ci.GetPayoutSignatures()) > 0 {
+		msg := "custom input %d: payout_signatures require " +
+			"preserve_source_owners"
+
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, msg, idx)
+	}
+
+	outpoint, err := parseOutpointString(ci.GetOutpoint())
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d: parse "+
+				"outpoint %q: %v", idx, ci.GetOutpoint(), err)
+	}
+
+	template, compiled, err := parseCustomAssetPolicyTemplate(
+		ci.GetVtxoPolicyTemplate(), currentOperatorKey,
+	)
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): %v", idx,
+			outpoint, err)
+	}
+
+	if len(ci.GetSpendPath()) == 0 {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): "+
+				"spend_path is required", idx, outpoint)
+	}
+	spendPath, err := arkscript.DecodeSpendPath(ci.GetSpendPath())
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): decode "+
+				"spend_path: %v", idx, outpoint, err)
+	}
+	if err := spendPath.Validate(); err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): invalid "+
+				"spend_path: %v", idx, outpoint, err)
+	}
+
+	externalSigs, err := customTaprootScriptSignatures(
+		ci.GetExternalSignatures(),
+	)
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): decode "+
+				"external_signatures: %v", idx, outpoint, err)
+	}
+
+	desc, inlinePkg, err := r.mergeCustomAssetDescriptor(
+		ctx, outpoint, assetRef, clientKey, currentOperatorKey,
+		exitDelay, ci,
+	)
+	if err != nil {
+		return resolvedCustomAssetInput{}, err
+	}
+
+	composed, err := arkscript.ComposeWithSiblingRoot(
+		compiled, *desc.TaprootAssetRoot,
+	)
+	if err != nil {
+		msg := "custom input %d (%s): compose policy with " +
+			"taproot_asset_root: %v"
+
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, msg, idx, outpoint, err)
+	}
+	expectedPkScript, err := composed.PkScript()
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): derive "+
+				"composed pk_script: %v", idx, outpoint, err)
+	}
+	if !bytes.Equal(expectedPkScript, desc.PkScript) {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): policy "+
+				"template and taproot_asset_root do not match "+
+				"pk_script", idx, outpoint)
+	}
+	if err := spendPath.VerifyBindsToPkScript(desc.PkScript); err != nil {
+		msg := "custom input %d (%s): spend_path does not bind to " +
+			"pk_script: %v"
+
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, msg, idx, outpoint, err)
+	}
+
+	checkpointOperatorKey := currentOperatorKey
+	if checkpointOperatorKey == nil {
+		checkpointOperatorKey = desc.OperatorKey
+	}
+	participantKey := desc.ClientKey.PubKey
+	if participantKey == nil {
+		participantKey = clientKey.PubKey
+	}
+	if participantKey == nil {
+		msg := "custom input %d (%s): wallet identity key is not " +
+			"initialized"
+
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.FailedPrecondition, msg, idx, outpoint)
+	}
+
+	ownerLeaf, ownerLeafPolicy, err := findSettlementOwnerLeaf(
+		template, participantKey, checkpointOperatorKey,
+		ci.GetSpendPath(),
+	)
+	if err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): derive "+
+				"settlement owner leaf: %v", idx, outpoint, err)
+	}
+	if len(ownerLeaf) == 0 && len(ownerLeafPolicy) == 0 {
+		ownerLeaf, ownerLeafPolicy, err = defaultCollabOwnerLeaf(
+			participantKey, checkpointOperatorKey,
+		)
+		if err != nil {
+			return resolvedCustomAssetInput{}, status.Errorf(
+				codes.Internal, "custom input %d (%s): %v", idx,
+				outpoint, err)
+		}
+	}
+
+	transferInput := oor.TransferInput{
+		VTXO:               desc,
+		VTXOPolicyTemplate: bytes.Clone(ci.GetVtxoPolicyTemplate()),
+		OwnerLeafScript:    ownerLeaf,
+		OwnerLeafPolicy:    ownerLeafPolicy,
+		CustomSpend:        spendPath,
+		ExternalSignatures: externalSigs,
+	}
+	if err := transferInput.Validate(); err != nil {
+		return resolvedCustomAssetInput{}, status.Errorf(
+			codes.InvalidArgument, "custom input %d (%s): %v", idx,
+			outpoint, err)
+	}
+
+	return resolvedCustomAssetInput{
+		desc:          desc,
+		transferInput: transferInput,
+		inlinePackage: inlinePkg,
+	}, nil
+}
+
+// parseCustomAssetPolicyTemplate decodes, compiles, and validates a custom
+// input's uncomposed arkscript policy template against Ark invariants.
+func parseCustomAssetPolicyTemplate(rawPolicy []byte,
+	operatorKey *btcec.PublicKey) (*arkscript.PolicyTemplate,
+	*arkscript.CompiledPolicy, error) {
+
+	if len(rawPolicy) == 0 {
+		return nil, nil, fmt.Errorf("vtxo_policy_template is required")
+	}
+
+	template, err := arkscript.DecodePolicyTemplate(rawPolicy)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode vtxo_policy_template: %w",
+			err)
+	}
+	compiled, err := template.Compile()
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile vtxo_policy_template: %w",
+			err)
+	}
+
+	nodes := make([]arkscript.Node, len(template.Leaves))
+	for i, leaf := range template.Leaves {
+		nodes[i] = leaf.Node
+	}
+	if err := arkscript.ValidatePolicy(
+		nodes, arkscript.PolicyValidationOpts{
+			OperatorKey: operatorKey,
+		},
+	); err != nil {
+		return nil, nil, fmt.Errorf("policy violates Ark "+
+			"invariants: %w", err)
+	}
+
+	return template, compiled, nil
+}
+
+// mergeCustomAssetDescriptor merges inline CustomOORInput funding and Taproot
+// Asset fields with any locally persisted VTXO descriptor, preserving lineage
+// metadata while failing closed on any conflicting field.
+func (r *RPCServer) mergeCustomAssetDescriptor(ctx context.Context,
+	outpoint wire.OutPoint, assetRef string,
+	clientKey keychain.KeyDescriptor, currentOperatorKey *btcec.PublicKey,
+	exitDelay uint32, ci *waverpc.CustomOORInput) (*vtxo.Descriptor, bool,
+	error) {
+
+	if ci.GetAmountSat() < 0 {
+		return nil, false, status.Errorf(codes.InvalidArgument,
+			"custom input %s: amount_sat must not be negative",
+			outpoint)
+	}
+	if (ci.GetAmountSat() > 0) != (len(ci.GetPkScript()) > 0) {
+		return nil, false, status.Errorf(codes.InvalidArgument,
+			"custom input %s: amount_sat and pk_script must be "+
+				"set together", outpoint)
+	}
+
+	var stored *vtxo.Descriptor
+	if r.server.vtxoStore != nil {
+		var lookupErr error
+		stored, lookupErr = r.server.vtxoStore.GetVTXO(ctx, outpoint)
+		if lookupErr != nil &&
+			!errors.Is(lookupErr, vtxo.ErrVTXONotFound) {
+			return nil, false, status.Errorf(codes.Internal,
+				"look up custom asset VTXO %s: %v", outpoint,
+				lookupErr)
+		}
+	}
+
+	var desc *vtxo.Descriptor
+	if stored != nil {
+		if ci.GetAmountSat() > 0 &&
+			int64(stored.Amount) != ci.GetAmountSat() {
+			return nil, false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: amount_sat differs from "+
+					"stored VTXO", outpoint)
+		}
+		if len(ci.GetPkScript()) > 0 &&
+			!bytes.Equal(stored.PkScript, ci.GetPkScript()) {
+			return nil, false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: pk_script differs from "+
+					"stored VTXO", outpoint)
+		}
+		if len(stored.PolicyTemplate) > 0 &&
+			!bytes.Equal(
+				stored.PolicyTemplate,
+				ci.GetVtxoPolicyTemplate(),
+			) {
+			return nil, false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: vtxo_policy_template "+
+					"differs from stored VTXO", outpoint)
+		}
+
+		copied := *stored
+		copied.PkScript = bytes.Clone(stored.PkScript)
+		copied.PolicyTemplate = bytes.Clone(ci.GetVtxoPolicyTemplate())
+		if stored.TaprootAssetRoot != nil {
+			rootCopy := *stored.TaprootAssetRoot
+			copied.TaprootAssetRoot = &rootCopy
+		}
+		copied.TaprootAssetSealedPackage = bytes.Clone(
+			stored.TaprootAssetSealedPackage,
+		)
+		if copied.ClientKey.PubKey == nil {
+			copied.ClientKey = clientKey
+		}
+		if copied.OperatorKey == nil {
+			copied.OperatorKey = currentOperatorKey
+		}
+		if copied.RelativeExpiry == 0 {
+			copied.RelativeExpiry = exitDelay
+		}
+		desc = &copied
+	} else {
+		if ci.GetAmountSat() <= 0 || len(ci.GetPkScript()) == 0 {
+			return nil, false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: amount_sat and pk_script "+
+					"are required when VTXO is not in the "+
+					"local store", outpoint)
+		}
+
+		desc = &vtxo.Descriptor{
+			Outpoint: outpoint,
+			Amount:   btcutil.Amount(ci.GetAmountSat()),
+			PkScript: bytes.Clone(ci.GetPkScript()),
+			PolicyTemplate: bytes.Clone(
+				ci.GetVtxoPolicyTemplate(),
+			),
+			ClientKey:      clientKey,
+			OperatorKey:    currentOperatorKey,
+			RelativeExpiry: exitDelay,
+		}
+	}
+
+	inlinePkg, err := reconcileCustomAssetMetadata(
+		desc, stored, assetRef, ci,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return desc, inlinePkg, nil
+}
+
+// reconcileCustomAssetMetadata validates and applies optional inline Taproot
+// Asset metadata and sealed package bytes onto desc, falling back to stored
+// values when omitted and rejecting partial or conflicting fields.
+func reconcileCustomAssetMetadata(desc, stored *vtxo.Descriptor,
+	assetRef string, ci *waverpc.CustomOORInput) (bool, error) {
+
+	inlineRoot, err := parseOptionalTaprootAssetRoot(
+		ci.GetTaprootAssetRoot(),
+	)
+	if err != nil {
+		return false, err
+	}
+	inlineRefRaw := ci.GetTaprootAssetRef()
+	inlineAmt := ci.GetTaprootAssetAmount()
+	hasRoot := inlineRoot != nil
+	hasRef := inlineRefRaw != ""
+	hasAmt := inlineAmt != 0
+	if (hasRoot || hasRef || hasAmt) && !(hasRoot && hasRef && hasAmt) {
+		return false, status.Errorf(codes.InvalidArgument, "custom "+
+			"input %s: taproot_asset_root, taproot_asset_ref, and "+
+			"taproot_asset_amount must all be set together or "+
+			"all omitted", desc.Outpoint)
+	}
+
+	if hasRoot {
+		parsedInlineRef, err := tapsdk.ParseAssetRef(inlineRefRaw)
+		if err != nil {
+			msg := "custom input %s: invalid taproot_asset_ref: %v"
+
+			return false, status.Errorf(codes.InvalidArgument, msg,
+				desc.Outpoint, err)
+		}
+		inlineRef := parsedInlineRef.String()
+		if !strings.EqualFold(inlineRef, assetRef) {
+			msg := "custom input %s: taproot_asset_ref %s does " +
+				"not match request asset_ref %s"
+
+			return false, status.Errorf(codes.InvalidArgument, msg,
+				desc.Outpoint, inlineRef, assetRef)
+		}
+		if stored != nil && stored.TaprootAssetRoot != nil &&
+			*stored.TaprootAssetRoot != *inlineRoot {
+			return false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: taproot_asset_root differs "+
+					"from stored VTXO", desc.Outpoint)
+		}
+		if stored != nil && stored.TaprootAssetRef != "" &&
+			!strings.EqualFold(stored.TaprootAssetRef, inlineRef) {
+			return false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: taproot_asset_ref differs "+
+					"from stored VTXO", desc.Outpoint)
+		}
+		if stored != nil && stored.TaprootAssetAmount != 0 &&
+			stored.TaprootAssetAmount != inlineAmt {
+
+			msg := "custom input %s: taproot_asset_amount " +
+				"differs from stored VTXO"
+
+			return false, status.Errorf(codes.InvalidArgument, msg,
+				desc.Outpoint)
+		}
+
+		desc.TaprootAssetRoot = inlineRoot
+		desc.TaprootAssetRef = inlineRef
+		desc.TaprootAssetAmount = inlineAmt
+	} else {
+		if desc.TaprootAssetRoot == nil || desc.TaprootAssetRef == "" ||
+			desc.TaprootAssetAmount == 0 {
+
+			msg := "custom input %s: missing Taproot Asset " +
+				"metadata (taproot_asset_root, " +
+				"taproot_asset_ref, taproot_asset_amount)"
+
+			return false, status.Errorf(codes.InvalidArgument, msg,
+				desc.Outpoint)
+		}
+		if !strings.EqualFold(desc.TaprootAssetRef, assetRef) {
+			return false, status.Errorf(codes.InvalidArgument,
+				"custom input %s: stored taproot_asset_ref %s "+
+					"does not match request asset_ref %s",
+				desc.Outpoint, desc.TaprootAssetRef, assetRef)
+		}
+	}
+
+	inlinePkgBytes := ci.GetTaprootAssetSealedPackage()
+	if len(inlinePkgBytes) > 0 {
+		if stored != nil && len(stored.TaprootAssetSealedPackage) > 0 &&
+			!bytes.Equal(
+				stored.TaprootAssetSealedPackage,
+				inlinePkgBytes,
+			) {
+
+			msg := "custom input %s: " +
+				"taproot_asset_sealed_package differs from " +
+				"stored VTXO"
+
+			return false, status.Errorf(codes.InvalidArgument, msg,
+				desc.Outpoint)
+		}
+		desc.TaprootAssetSealedPackage = bytes.Clone(inlinePkgBytes)
+
+		return true, nil
+	}
+
+	if len(desc.TaprootAssetSealedPackage) == 0 {
+		return false, status.Errorf(codes.InvalidArgument, "custom "+
+			"input %s: missing taproot_asset_sealed_package",
+			desc.Outpoint)
+	}
+
+	return false, nil
+}
+
 // assetOORInputs bundles the per-input representations built from selected
 // asset VTXOs for tapassets.BuildOORTransfer, carrier planning, and the OOR
 // session actor.
@@ -708,29 +1463,13 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 				sv.Outpoint)
 		}
 
-		pieces, err := tapassets.DecodeAssetVTXOClaimInputs(
+		pieces, err := r.decodeAssetVTXOPieces(
 			desc.TaprootAssetSealedPackage, desc.Outpoint,
+			desc.TaprootAssetAmount,
 		)
 		if err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition,
-				"decode asset VTXO %s package: %v", sv.Outpoint,
-				err)
-		}
-
-		var pieceTotal uint64
-		for _, piece := range pieces {
-			if piece.Amount > math.MaxUint64-pieceTotal {
-				return nil, status.Errorf(codes.Internal,
-					"asset VTXO %s piece amount overflow",
-					sv.Outpoint)
-			}
-			pieceTotal += piece.Amount
-		}
-		if pieceTotal != desc.TaprootAssetAmount {
-			return nil, status.Errorf(codes.FailedPrecondition,
-				"asset VTXO %s package has %d units, want %d",
-				sv.Outpoint, pieceTotal,
-				desc.TaprootAssetAmount)
+				"%v", err)
 		}
 
 		vtxoPolicy := bytes.Clone(desc.PolicyTemplate)
@@ -751,26 +1490,12 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 			checkpointOperatorKey = desc.OperatorKey
 		}
 
-		collabLeaf, err := arkscript.MultiSigCollabTapLeaf(
+		ownerLeafScript, ownerLeafPolicy, err := defaultCollabOwnerLeaf(
 			desc.ClientKey.PubKey, checkpointOperatorKey,
 		)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "derive "+
-				"collab leaf for asset VTXO %s: %v",
-				sv.Outpoint, err)
-		}
-		ownerLeafPolicy, err := arkscript.LeafTemplate{
-			Node: &arkscript.Multisig{
-				Keys: []*btcec.PublicKey{
-					desc.ClientKey.PubKey,
-					checkpointOperatorKey,
-				},
-			},
-		}.Encode()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "encode "+
-				"collab leaf policy for asset VTXO %s: %v",
-				sv.Outpoint, err)
+			return nil, status.Errorf(codes.Internal, "asset VTXO "+
+				"%s: %v", sv.Outpoint, err)
 		}
 
 		verifier, err := r.buildAssetInputProofVerifier(ctx, desc)
@@ -790,7 +1515,7 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 							desc.PkScript,
 						),
 					},
-					OwnerLeafScript: collabLeaf.Script,
+					OwnerLeafScript: ownerLeafScript,
 					OwnerLeafPolicy: ownerLeafPolicy,
 				},
 				Pieces:   pieces,
@@ -800,7 +1525,7 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 		out.transferInputs = append(
 			out.transferInputs, oor.TransferInput{
 				VTXO:               desc,
-				OwnerLeafScript:    collabLeaf.Script,
+				OwnerLeafScript:    ownerLeafScript,
 				OwnerLeafPolicy:    ownerLeafPolicy,
 				VTXOPolicyTemplate: vtxoPolicy,
 				ReserveEpoch:       sv.ReserveEpoch,
@@ -812,6 +1537,77 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 	}
 
 	return out, nil
+}
+
+// buildCustomAssetInputProofVerifier constructs a ConfirmedProofVerifier for a
+// custom asset VTXO. When the descriptor carries no commitment-tree lineage and
+// ChainDepth is 0 (for example, an inline OOR-created input not yet persisted
+// in vtxoStore), it falls back to locally persisted OOR artifact packages and
+// returns FailedPrecondition when neither lineage nor a local package exists.
+func (r *RPCServer) buildCustomAssetInputProofVerifier(ctx context.Context,
+	desc *vtxo.Descriptor) (customanchor.ConfirmedProofVerifier, error) {
+
+	if len(lineageAnchorsFromAncestry(desc.Ancestry)) > 0 ||
+		desc.ChainDepth > 0 {
+
+		verifier, err := r.buildAssetInputProofVerifier(ctx, desc)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "build "+
+				"proof verifier for custom asset VTXO %s: %v",
+				desc.Outpoint, err)
+		}
+
+		return verifier, nil
+	}
+
+	missingErr := status.Errorf(codes.FailedPrecondition, "custom asset "+
+		"VTXO %s has no local commitment lineage or OOR package",
+		desc.Outpoint)
+
+	pkgStore := r.newLocalOORArtifactStore()
+	if pkgStore == nil {
+		return nil, missingErr
+	}
+
+	resolved, err := pkgStore.ResolveUnrollPackages(ctx, desc.Outpoint)
+	if errors.Is(err, types.ErrOORBindingOutpointNotFound) {
+		return nil, missingErr
+	}
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "resolve OOR "+
+			"packages for custom asset VTXO %s: %v", desc.Outpoint,
+			err)
+	}
+	if resolved == nil || len(resolved.Packages) == 0 {
+		return nil, missingErr
+	}
+
+	packages, err := oorPackageTxsFromBundles(resolved.Packages)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	if len(packages) == 0 {
+		return nil, missingErr
+	}
+
+	chainVerifier, err := tapassets.NewLocalProofChainVerifier(
+		r.server.assetClient,
+	)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "create proof chain "+
+			"verifier: %v", err)
+	}
+
+	verifier, err := tapassets.NewOORProofVerifier(
+		chainVerifier, nil, packages,
+	)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "build proof "+
+			"verifier for custom asset VTXO %s: %v", desc.Outpoint,
+			err)
+	}
+
+	return verifier, nil
 }
 
 // buildAssetInputProofVerifier constructs a ConfirmedProofVerifier bound to
@@ -843,28 +1639,41 @@ func (r *RPCServer) buildAssetInputProofVerifier(ctx context.Context,
 			return nil, fmt.Errorf("resolve OOR packages for "+
 				"%s: %w", desc.Outpoint, err)
 		}
-		for _, bundle := range resolved.Packages {
-			if bundle == nil || bundle.ArkPSBT == nil ||
-				bundle.ArkPSBT.UnsignedTx == nil {
-
-				continue
-			}
-			cpTxs, err := unsignedTxsFromPSBTs(
-				bundle.FinalCheckpointPSBTs,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("decode checkpoint txs "+
-					"for session %s: %w", bundle.SessionID,
-					err)
-			}
-			packages = append(packages, tapassets.OORPackageTxs{
-				ArkTx:         bundle.ArkPSBT.UnsignedTx,
-				CheckpointTxs: cpTxs,
-			})
+		packages, err = oorPackageTxsFromBundles(resolved.Packages)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	return tapassets.NewOORProofVerifier(chainVerifier, lineage, packages)
+}
+
+// oorPackageTxsFromBundles extracts unsigned Ark and checkpoint transactions
+// from persisted OOR package bundles.
+func oorPackageTxsFromBundles(bundles []*db.OORPackageBundle) (
+	[]tapassets.OORPackageTxs, error) {
+
+	packages := make([]tapassets.OORPackageTxs, 0, len(bundles))
+	for _, bundle := range bundles {
+		if bundle == nil || bundle.ArkPSBT == nil ||
+			bundle.ArkPSBT.UnsignedTx == nil {
+
+			continue
+		}
+		cpTxs, err := unsignedTxsFromPSBTs(
+			bundle.FinalCheckpointPSBTs,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("decode checkpoint txs for "+
+				"session %s: %w", bundle.SessionID, err)
+		}
+		packages = append(packages, tapassets.OORPackageTxs{
+			ArkTx:         bundle.ArkPSBT.UnsignedTx,
+			CheckpointTxs: cpTxs,
+		})
+	}
+
+	return packages, nil
 }
 
 // requiredAssetOORLeaseSat computes the minimum operator carrier float lease

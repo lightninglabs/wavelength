@@ -4152,8 +4152,28 @@ type CustomOORInput struct {
 	PreserveSourceOwners bool `protobuf:"varint,7,opt,name=preserve_source_owners,json=preserveSourceOwners,proto3" json:"preserve_source_owners,omitempty"`
 	// Independent co-owner signatures on the final Ark payout.
 	PayoutSignatures []*TaprootScriptSignature `protobuf:"bytes,8,rep,name=payout_signatures,json=payoutSignatures,proto3" json:"payout_signatures,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// taproot_asset_root is the optional 32-byte non-zero Taproot Asset
+	// commitment sibling root composed beside vtxo_policy_template. Must be
+	// set together with taproot_asset_ref and taproot_asset_amount, or all
+	// three must be omitted (falling back to the local VTXO descriptor for
+	// SendAssetOOR). Rejected by plain Bitcoin OOR RPCs.
+	TaprootAssetRoot []byte `protobuf:"bytes,9,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	// taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+	// or group key) carried by the input VTXO. Must be set together with
+	// taproot_asset_root and taproot_asset_amount.
+	TaprootAssetRef string `protobuf:"bytes,10,opt,name=taproot_asset_ref,json=taprootAssetRef,proto3" json:"taproot_asset_ref,omitempty"`
+	// taproot_asset_amount is the optional positive number of Taproot Asset
+	// units carried by the input VTXO. Must be set together with
+	// taproot_asset_root and taproot_asset_ref.
+	TaprootAssetAmount uint64 `protobuf:"varint,11,opt,name=taproot_asset_amount,json=taprootAssetAmount,proto3" json:"taproot_asset_amount,omitempty"`
+	// taproot_asset_sealed_package is the optional sealed Ark asset package
+	// carrying the input VTXO's asset transition proof (not a raw transfer
+	// container). Required for SendAssetOOR custom inputs when the local VTXO
+	// store does not already hold the sealed package. Rejected by plain Bitcoin
+	// OOR RPCs.
+	TaprootAssetSealedPackage []byte `protobuf:"bytes,12,opt,name=taproot_asset_sealed_package,json=taprootAssetSealedPackage,proto3" json:"taproot_asset_sealed_package,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *CustomOORInput) Reset() {
@@ -4238,6 +4258,34 @@ func (x *CustomOORInput) GetPreserveSourceOwners() bool {
 func (x *CustomOORInput) GetPayoutSignatures() []*TaprootScriptSignature {
 	if x != nil {
 		return x.PayoutSignatures
+	}
+	return nil
+}
+
+func (x *CustomOORInput) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
+	}
+	return nil
+}
+
+func (x *CustomOORInput) GetTaprootAssetRef() string {
+	if x != nil {
+		return x.TaprootAssetRef
+	}
+	return ""
+}
+
+func (x *CustomOORInput) GetTaprootAssetAmount() uint64 {
+	if x != nil {
+		return x.TaprootAssetAmount
+	}
+	return 0
+}
+
+func (x *CustomOORInput) GetTaprootAssetSealedPackage() []byte {
+	if x != nil {
+		return x.TaprootAssetSealedPackage
 	}
 	return nil
 }
@@ -4429,8 +4477,14 @@ type SendAssetOORRequest struct {
 	// the daemon may admit a new transfer for this request. Zero leaves
 	// admission unbounded.
 	AdmissionDeadlineUnixNanos int64 `protobuf:"varint,7,opt,name=admission_deadline_unix_nanos,json=admissionDeadlineUnixNanos,proto3" json:"admission_deadline_unix_nanos,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// custom_inputs overrides wallet asset VTXO selection. When set, the daemon
+	// spends these explicitly described asset VTXOs instead of selecting and
+	// reserving from the wallet. This enables non-standard asset spend paths
+	// such as composed vHTLC claims and timeout refunds. Outpoint-only managed
+	// selection is not supported.
+	CustomInputs  []*CustomOORInput `protobuf:"bytes,8,rep,name=custom_inputs,json=customInputs,proto3" json:"custom_inputs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SendAssetOORRequest) Reset() {
@@ -4521,6 +4575,13 @@ func (x *SendAssetOORRequest) GetAdmissionDeadlineUnixNanos() int64 {
 		return x.AdmissionDeadlineUnixNanos
 	}
 	return 0
+}
+
+func (x *SendAssetOORRequest) GetCustomInputs() []*CustomOORInput {
+	if x != nil {
+		return x.CustomInputs
+	}
+	return nil
 }
 
 type isSendAssetOORRequest_Destination interface {
@@ -12960,7 +13021,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\rcustom_inputs\x18\x03 \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\x12'\n" +
 	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\x05 \x01(\x03R\x1aadmissionDeadlineUnixNanos\x12#\n" +
-	"\rexisting_only\x18\x06 \x01(\bR\fexistingOnly\"\x8f\x03\n" +
+	"\rexisting_only\x18\x06 \x01(\bR\fexistingOnly\"\xdc\x04\n" +
 	"\x0eCustomOORInput\x12\x1a\n" +
 	"\boutpoint\x18\x01 \x01(\tR\boutpoint\x120\n" +
 	"\x14vtxo_policy_template\x18\x02 \x01(\fR\x12vtxoPolicyTemplate\x12\x1d\n" +
@@ -12971,7 +13032,12 @@ const file_daemon_proto_rawDesc = "" +
 	"\tpk_script\x18\x05 \x01(\fR\bpkScript\x12P\n" +
 	"\x13external_signatures\x18\x06 \x03(\v2\x1f.waverpc.TaprootScriptSignatureR\x12externalSignatures\x124\n" +
 	"\x16preserve_source_owners\x18\a \x01(\bR\x14preserveSourceOwners\x12L\n" +
-	"\x11payout_signatures\x18\b \x03(\v2\x1f.waverpc.TaprootScriptSignatureR\x10payoutSignatures\"\x8f\x01\n" +
+	"\x11payout_signatures\x18\b \x03(\v2\x1f.waverpc.TaprootScriptSignatureR\x10payoutSignatures\x12,\n" +
+	"\x12taproot_asset_root\x18\t \x01(\fR\x10taprootAssetRoot\x12*\n" +
+	"\x11taproot_asset_ref\x18\n" +
+	" \x01(\tR\x0ftaprootAssetRef\x120\n" +
+	"\x14taproot_asset_amount\x18\v \x01(\x04R\x12taprootAssetAmount\x12?\n" +
+	"\x1ctaproot_asset_sealed_package\x18\f \x01(\fR\x19taprootAssetSealedPackage\"\x8f\x01\n" +
 	"\x16TaprootScriptSignature\x12\x16\n" +
 	"\x06pubkey\x18\x01 \x01(\fR\x06pubkey\x12%\n" +
 	"\x0ewitness_script\x18\x02 \x01(\fR\rwitnessScript\x12\x1c\n" +
@@ -12982,7 +13048,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12/\n" +
 	"\x13recipient_outpoints\x18\x03 \x03(\tR\x12recipientOutpoints\x12,\n" +
-	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\xa3\x02\n" +
+	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\xe1\x02\n" +
 	"\x13SendAssetOORRequest\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x04R\x06amount\x12\x18\n" +
@@ -12990,7 +13056,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0fpolicy_template\x18\x04 \x01(\fH\x00R\x0epolicyTemplate\x12\x17\n" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
-	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanosB\r\n" +
+	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanos\x12<\n" +
+	"\rcustom_inputs\x18\b \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputsB\r\n" +
 	"\vdestination\"\x9d\x03\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +
@@ -13976,197 +14043,198 @@ var file_daemon_proto_depIdxs = []int32{
 	53,  // 17: waverpc.SendOORRequest.custom_inputs:type_name -> waverpc.CustomOORInput
 	54,  // 18: waverpc.CustomOORInput.external_signatures:type_name -> waverpc.TaprootScriptSignature
 	54,  // 19: waverpc.CustomOORInput.payout_signatures:type_name -> waverpc.TaprootScriptSignature
-	49,  // 20: waverpc.PrepareOORRequest.recipient:type_name -> waverpc.Output
-	53,  // 21: waverpc.PrepareOORRequest.custom_inputs:type_name -> waverpc.CustomOORInput
-	59,  // 22: waverpc.PrepareOORResponse.custom_inputs:type_name -> waverpc.PreparedOORCustomInput
-	166, // 23: waverpc.ExportOORRecoveryPackageRequest.source:type_name -> arkchannelrpc.OORRecoverySource
-	167, // 24: waverpc.ExportOORRecoveryPackageResponse.recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
-	53,  // 25: waverpc.SignOORCustomInputRequest.custom_input:type_name -> waverpc.CustomOORInput
-	162, // 26: waverpc.SignOORCustomInputRequest.cooperative_package:type_name -> waverpc.CooperativeOORPackage
-	54,  // 27: waverpc.SignOORCustomInputResponse.signature:type_name -> waverpc.TaprootScriptSignature
-	54,  // 28: waverpc.SignOORCustomInputResponse.payout_signature:type_name -> waverpc.TaprootScriptSignature
-	3,   // 29: waverpc.ForfeitSigningContext.signing_route:type_name -> waverpc.ForfeitSigningRoute
-	68,  // 30: waverpc.RefreshVTXOsRequest.outpoints:type_name -> waverpc.OutpointSelection
-	71,  // 31: waverpc.RefreshVTXOsResponse.fee_estimate:type_name -> waverpc.RefreshFeeEstimate
-	72,  // 32: waverpc.RefreshFeeEstimate.outpoints:type_name -> waverpc.OutpointFeeEstimate
-	67,  // 33: waverpc.CustomRefreshVTXOInput.forfeit_signing_context:type_name -> waverpc.ForfeitSigningContext
-	73,  // 34: waverpc.RefreshCustomVTXOsRequest.inputs:type_name -> waverpc.CustomRefreshVTXOInput
-	74,  // 35: waverpc.RefreshCustomVTXOsRequest.outputs:type_name -> waverpc.CustomRefreshVTXOOutput
-	3,   // 36: waverpc.PendingForfeitParticipantSignatureRequest.signing_route:type_name -> waverpc.ForfeitSigningRoute
-	77,  // 37: waverpc.ListPendingForfeitParticipantSignatureRequestsResponse.requests:type_name -> waverpc.PendingForfeitParticipantSignatureRequest
-	80,  // 38: waverpc.SubmitForfeitParticipantSignaturesRequest.signatures:type_name -> waverpc.ForfeitParticipantSignature
-	68,  // 39: waverpc.LeaveVTXOsRequest.outpoints:type_name -> waverpc.OutpointSelection
-	83,  // 40: waverpc.LeaveVTXOsRequest.default_destination:type_name -> waverpc.LeaveDestination
-	163, // 41: waverpc.LeaveVTXOsRequest.destinations:type_name -> waverpc.LeaveVTXOsRequest.DestinationsEntry
-	164, // 42: waverpc.LeaveVTXOsResponse.errors:type_name -> waverpc.LeaveVTXOsResponse.ErrorsEntry
-	83,  // 43: waverpc.SendOnChainRequest.destination:type_name -> waverpc.LeaveDestination
-	91,  // 44: waverpc.ListAssetBoardingAddressesResponse.addresses:type_name -> waverpc.AssetBoardingAddress
-	100, // 45: waverpc.SyncAssetDepositsResponse.deposits:type_name -> waverpc.AssetDeposit
-	100, // 46: waverpc.ListAssetDepositsResponse.deposits:type_name -> waverpc.AssetDeposit
-	4,   // 47: waverpc.AssetDeposit.status:type_name -> waverpc.AssetDepositStatus
-	104, // 48: waverpc.SweepBoardingUTXOsResponse.sweepable_outputs:type_name -> waverpc.BoardingSweepOutput
-	107, // 49: waverpc.BoardingSweep.inputs:type_name -> waverpc.BoardingSweepInput
-	108, // 50: waverpc.ListBoardingSweepsResponse.sweeps:type_name -> waverpc.BoardingSweep
-	5,   // 51: waverpc.RoundInfo.state:type_name -> waverpc.RoundState
-	110, // 52: waverpc.RoundInfo.vtxos:type_name -> waverpc.RoundVTXOInfo
-	111, // 53: waverpc.RoundInfo.batch_window:type_name -> waverpc.ScheduledBatchWindow
-	5,   // 54: waverpc.ListRoundsRequest.state_filter:type_name -> waverpc.RoundState
-	112, // 55: waverpc.GetRoundResponse.round:type_name -> waverpc.RoundInfo
-	112, // 56: waverpc.ListRoundsResponse.rounds:type_name -> waverpc.RoundInfo
-	112, // 57: waverpc.WatchRoundsResponse.round:type_name -> waverpc.RoundInfo
-	6,   // 58: waverpc.OORSessionInfo.direction:type_name -> waverpc.OORSessionDirection
-	7,   // 59: waverpc.OORSessionInfo.status:type_name -> waverpc.OORSessionStatus
-	6,   // 60: waverpc.ListOORSessionsRequest.direction_filter:type_name -> waverpc.OORSessionDirection
-	7,   // 61: waverpc.ListOORSessionsRequest.status_filter:type_name -> waverpc.OORSessionStatus
-	119, // 62: waverpc.ListOORSessionsResponse.sessions:type_name -> waverpc.OORSessionInfo
-	119, // 63: waverpc.GetOORSessionResponse.session:type_name -> waverpc.OORSessionInfo
-	127, // 64: waverpc.GetFeeHistoryResponse.entries:type_name -> waverpc.FeeHistoryEntry
-	130, // 65: waverpc.ListTransactionsResponse.transactions:type_name -> waverpc.TransactionHistoryEntry
-	8,   // 66: waverpc.GetUnrollStatusResponse.status:type_name -> waverpc.UnrollJobStatus
-	135, // 67: waverpc.GetUnrollStatusResponse.progress:type_name -> waverpc.UnrollProgress
-	136, // 68: waverpc.GetUnrollStatusResponse.csv:type_name -> waverpc.UnrollCSV
-	137, // 69: waverpc.GetUnrollStatusResponse.fees:type_name -> waverpc.UnrollFees
-	9,   // 70: waverpc.ArmVHTLCRecoveryRequest.direction:type_name -> waverpc.VHTLCRecoveryDirection
-	10,  // 71: waverpc.ArmVHTLCRecoveryRequest.action:type_name -> waverpc.VHTLCRecoveryAction
-	149, // 72: waverpc.ArmVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 73: waverpc.EscalateVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 74: waverpc.CancelVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 75: waverpc.GetVHTLCRecoveryStatusResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 76: waverpc.ListVHTLCRecoveriesResponse.statuses:type_name -> waverpc.VHTLCRecoveryStatus
-	9,   // 77: waverpc.VHTLCRecoveryStatus.direction:type_name -> waverpc.VHTLCRecoveryDirection
-	10,  // 78: waverpc.VHTLCRecoveryStatus.action:type_name -> waverpc.VHTLCRecoveryAction
-	11,  // 79: waverpc.VHTLCRecoveryStatus.state:type_name -> waverpc.VHTLCRecoveryState
-	8,   // 80: waverpc.VHTLCRecoveryStatus.unroll_status:type_name -> waverpc.UnrollJobStatus
-	154, // 81: waverpc.BakeMacaroonRequest.permissions:type_name -> waverpc.MacaroonPermission
-	154, // 82: waverpc.MacaroonPermissionList.permissions:type_name -> waverpc.MacaroonPermission
-	165, // 83: waverpc.ListPermissionsResponse.method_permissions:type_name -> waverpc.ListPermissionsResponse.MethodPermissionsEntry
-	53,  // 84: waverpc.CooperativeOORPackage.custom_input:type_name -> waverpc.CustomOORInput
-	49,  // 85: waverpc.CooperativeOORPackage.recipient:type_name -> waverpc.Output
-	83,  // 86: waverpc.LeaveVTXOsRequest.DestinationsEntry.value:type_name -> waverpc.LeaveDestination
-	157, // 87: waverpc.ListPermissionsResponse.MethodPermissionsEntry.value:type_name -> waverpc.MacaroonPermissionList
-	12,  // 88: waverpc.DaemonService.GetInfo:input_type -> waverpc.GetInfoRequest
-	15,  // 89: waverpc.DaemonService.GenSeed:input_type -> waverpc.GenSeedRequest
-	17,  // 90: waverpc.DaemonService.InitWallet:input_type -> waverpc.InitWalletRequest
-	19,  // 91: waverpc.DaemonService.UnlockWallet:input_type -> waverpc.UnlockWalletRequest
-	21,  // 92: waverpc.DaemonService.GetBalance:input_type -> waverpc.GetBalanceRequest
-	27,  // 93: waverpc.DaemonService.ListVTXOs:input_type -> waverpc.ListVTXOsRequest
-	29,  // 94: waverpc.DaemonService.NewAddress:input_type -> waverpc.NewAddressRequest
-	31,  // 95: waverpc.DaemonService.NewReceiveScript:input_type -> waverpc.NewReceiveScriptRequest
-	33,  // 96: waverpc.DaemonService.ReceiveAuthKey:input_type -> waverpc.ReceiveAuthKeyRequest
-	35,  // 97: waverpc.DaemonService.SignReceiveAuthMessage:input_type -> waverpc.SignReceiveAuthMessageRequest
-	37,  // 98: waverpc.DaemonService.SignReceiveAuthMessageCompact:input_type -> waverpc.SignReceiveAuthMessageCompactRequest
-	39,  // 99: waverpc.DaemonService.SignIdentitySchnorr:input_type -> waverpc.SignIdentitySchnorrRequest
-	41,  // 100: waverpc.DaemonService.ReceiveAuthECDH:input_type -> waverpc.ReceiveAuthECDHRequest
-	160, // 101: waverpc.DaemonService.DeriveSwapPreimage:input_type -> waverpc.DeriveSwapPreimageRequest
-	43,  // 102: waverpc.DaemonService.GetIndexedVTXOByPkScript:input_type -> waverpc.GetIndexedVTXOByPkScriptRequest
-	45,  // 103: waverpc.DaemonService.GetVTXOExpiryInfo:input_type -> waverpc.GetVTXOExpiryInfoRequest
-	47,  // 104: waverpc.DaemonService.GetIndexedOORSessionByTxid:input_type -> waverpc.GetIndexedOORSessionByTxidRequest
-	61,  // 105: waverpc.DaemonService.ExportOORRecoveryPackage:input_type -> waverpc.ExportOORRecoveryPackageRequest
-	50,  // 106: waverpc.DaemonService.SendVTXO:input_type -> waverpc.SendVTXORequest
-	52,  // 107: waverpc.DaemonService.SendOOR:input_type -> waverpc.SendOORRequest
-	56,  // 108: waverpc.DaemonService.SendAssetOOR:input_type -> waverpc.SendAssetOORRequest
-	58,  // 109: waverpc.DaemonService.PrepareOOR:input_type -> waverpc.PrepareOORRequest
-	63,  // 110: waverpc.DaemonService.SignOORCustomInput:input_type -> waverpc.SignOORCustomInputRequest
-	65,  // 111: waverpc.DaemonService.SignVTXOForfeit:input_type -> waverpc.SignVTXOForfeitRequest
-	69,  // 112: waverpc.DaemonService.RefreshVTXOs:input_type -> waverpc.RefreshVTXOsRequest
-	75,  // 113: waverpc.DaemonService.RefreshCustomVTXOs:input_type -> waverpc.RefreshCustomVTXOsRequest
-	78,  // 114: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:input_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsRequest
-	81,  // 115: waverpc.DaemonService.SubmitForfeitParticipantSignatures:input_type -> waverpc.SubmitForfeitParticipantSignaturesRequest
-	84,  // 116: waverpc.DaemonService.LeaveVTXOs:input_type -> waverpc.LeaveVTXOsRequest
-	86,  // 117: waverpc.DaemonService.SendOnChain:input_type -> waverpc.SendOnChainRequest
-	88,  // 118: waverpc.DaemonService.Board:input_type -> waverpc.BoardRequest
-	90,  // 119: waverpc.DaemonService.NewAssetBoardingAddress:input_type -> waverpc.NewAssetBoardingAddressRequest
-	92,  // 120: waverpc.DaemonService.ListAssetBoardingAddresses:input_type -> waverpc.ListAssetBoardingAddressesRequest
-	94,  // 121: waverpc.DaemonService.SyncAssetDeposits:input_type -> waverpc.SyncAssetDepositsRequest
-	96,  // 122: waverpc.DaemonService.ListAssetDeposits:input_type -> waverpc.ListAssetDepositsRequest
-	97,  // 123: waverpc.DaemonService.BoardAssetDeposit:input_type -> waverpc.BoardAssetDepositRequest
-	98,  // 124: waverpc.DaemonService.ClaimAssetDeposit:input_type -> waverpc.ClaimAssetDepositRequest
-	101, // 125: waverpc.DaemonService.JoinNextRound:input_type -> waverpc.JoinNextRoundRequest
-	103, // 126: waverpc.DaemonService.SweepBoardingUTXOs:input_type -> waverpc.SweepBoardingUTXOsRequest
-	106, // 127: waverpc.DaemonService.ListBoardingSweeps:input_type -> waverpc.ListBoardingSweepsRequest
-	113, // 128: waverpc.DaemonService.ListRounds:input_type -> waverpc.ListRoundsRequest
-	114, // 129: waverpc.DaemonService.GetRound:input_type -> waverpc.GetRoundRequest
-	117, // 130: waverpc.DaemonService.WatchRounds:input_type -> waverpc.WatchRoundsRequest
-	120, // 131: waverpc.DaemonService.ListOORSessions:input_type -> waverpc.ListOORSessionsRequest
-	122, // 132: waverpc.DaemonService.GetOORSession:input_type -> waverpc.GetOORSessionRequest
-	124, // 133: waverpc.DaemonService.EstimateFee:input_type -> waverpc.EstimateFeeRequest
-	126, // 134: waverpc.DaemonService.GetFeeHistory:input_type -> waverpc.GetFeeHistoryRequest
-	129, // 135: waverpc.DaemonService.ListTransactions:input_type -> waverpc.ListTransactionsRequest
-	132, // 136: waverpc.DaemonService.Unroll:input_type -> waverpc.UnrollRequest
-	134, // 137: waverpc.DaemonService.GetUnrollStatus:input_type -> waverpc.GetUnrollStatusRequest
-	139, // 138: waverpc.DaemonService.ArmVHTLCRecovery:input_type -> waverpc.ArmVHTLCRecoveryRequest
-	141, // 139: waverpc.DaemonService.EscalateVHTLCRecovery:input_type -> waverpc.EscalateVHTLCRecoveryRequest
-	143, // 140: waverpc.DaemonService.CancelVHTLCRecovery:input_type -> waverpc.CancelVHTLCRecoveryRequest
-	145, // 141: waverpc.DaemonService.GetVHTLCRecoveryStatus:input_type -> waverpc.GetVHTLCRecoveryStatusRequest
-	147, // 142: waverpc.DaemonService.ListVHTLCRecoveries:input_type -> waverpc.ListVHTLCRecoveriesRequest
-	150, // 143: waverpc.DaemonService.SignOutSwapHtlcAck:input_type -> waverpc.SignOutSwapHtlcAckRequest
-	152, // 144: waverpc.DaemonService.SignCreditAccountAuthorization:input_type -> waverpc.SignCreditAccountAuthorizationRequest
-	155, // 145: waverpc.MacaroonService.BakeMacaroon:input_type -> waverpc.BakeMacaroonRequest
-	158, // 146: waverpc.MacaroonService.ListPermissions:input_type -> waverpc.ListPermissionsRequest
-	13,  // 147: waverpc.DaemonService.GetInfo:output_type -> waverpc.GetInfoResponse
-	16,  // 148: waverpc.DaemonService.GenSeed:output_type -> waverpc.GenSeedResponse
-	18,  // 149: waverpc.DaemonService.InitWallet:output_type -> waverpc.InitWalletResponse
-	20,  // 150: waverpc.DaemonService.UnlockWallet:output_type -> waverpc.UnlockWalletResponse
-	22,  // 151: waverpc.DaemonService.GetBalance:output_type -> waverpc.GetBalanceResponse
-	28,  // 152: waverpc.DaemonService.ListVTXOs:output_type -> waverpc.ListVTXOsResponse
-	30,  // 153: waverpc.DaemonService.NewAddress:output_type -> waverpc.NewAddressResponse
-	32,  // 154: waverpc.DaemonService.NewReceiveScript:output_type -> waverpc.NewReceiveScriptResponse
-	34,  // 155: waverpc.DaemonService.ReceiveAuthKey:output_type -> waverpc.ReceiveAuthKeyResponse
-	36,  // 156: waverpc.DaemonService.SignReceiveAuthMessage:output_type -> waverpc.SignReceiveAuthMessageResponse
-	38,  // 157: waverpc.DaemonService.SignReceiveAuthMessageCompact:output_type -> waverpc.SignReceiveAuthMessageCompactResponse
-	40,  // 158: waverpc.DaemonService.SignIdentitySchnorr:output_type -> waverpc.SignIdentitySchnorrResponse
-	42,  // 159: waverpc.DaemonService.ReceiveAuthECDH:output_type -> waverpc.ReceiveAuthECDHResponse
-	161, // 160: waverpc.DaemonService.DeriveSwapPreimage:output_type -> waverpc.DeriveSwapPreimageResponse
-	44,  // 161: waverpc.DaemonService.GetIndexedVTXOByPkScript:output_type -> waverpc.GetIndexedVTXOByPkScriptResponse
-	46,  // 162: waverpc.DaemonService.GetVTXOExpiryInfo:output_type -> waverpc.GetVTXOExpiryInfoResponse
-	48,  // 163: waverpc.DaemonService.GetIndexedOORSessionByTxid:output_type -> waverpc.GetIndexedOORSessionByTxidResponse
-	62,  // 164: waverpc.DaemonService.ExportOORRecoveryPackage:output_type -> waverpc.ExportOORRecoveryPackageResponse
-	51,  // 165: waverpc.DaemonService.SendVTXO:output_type -> waverpc.SendVTXOResponse
-	55,  // 166: waverpc.DaemonService.SendOOR:output_type -> waverpc.SendOORResponse
-	57,  // 167: waverpc.DaemonService.SendAssetOOR:output_type -> waverpc.SendAssetOORResponse
-	60,  // 168: waverpc.DaemonService.PrepareOOR:output_type -> waverpc.PrepareOORResponse
-	64,  // 169: waverpc.DaemonService.SignOORCustomInput:output_type -> waverpc.SignOORCustomInputResponse
-	66,  // 170: waverpc.DaemonService.SignVTXOForfeit:output_type -> waverpc.SignVTXOForfeitResponse
-	70,  // 171: waverpc.DaemonService.RefreshVTXOs:output_type -> waverpc.RefreshVTXOsResponse
-	76,  // 172: waverpc.DaemonService.RefreshCustomVTXOs:output_type -> waverpc.RefreshCustomVTXOsResponse
-	79,  // 173: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:output_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsResponse
-	82,  // 174: waverpc.DaemonService.SubmitForfeitParticipantSignatures:output_type -> waverpc.SubmitForfeitParticipantSignaturesResponse
-	85,  // 175: waverpc.DaemonService.LeaveVTXOs:output_type -> waverpc.LeaveVTXOsResponse
-	87,  // 176: waverpc.DaemonService.SendOnChain:output_type -> waverpc.SendOnChainResponse
-	89,  // 177: waverpc.DaemonService.Board:output_type -> waverpc.BoardResponse
-	91,  // 178: waverpc.DaemonService.NewAssetBoardingAddress:output_type -> waverpc.AssetBoardingAddress
-	93,  // 179: waverpc.DaemonService.ListAssetBoardingAddresses:output_type -> waverpc.ListAssetBoardingAddressesResponse
-	95,  // 180: waverpc.DaemonService.SyncAssetDeposits:output_type -> waverpc.SyncAssetDepositsResponse
-	99,  // 181: waverpc.DaemonService.ListAssetDeposits:output_type -> waverpc.ListAssetDepositsResponse
-	100, // 182: waverpc.DaemonService.BoardAssetDeposit:output_type -> waverpc.AssetDeposit
-	100, // 183: waverpc.DaemonService.ClaimAssetDeposit:output_type -> waverpc.AssetDeposit
-	102, // 184: waverpc.DaemonService.JoinNextRound:output_type -> waverpc.JoinNextRoundResponse
-	105, // 185: waverpc.DaemonService.SweepBoardingUTXOs:output_type -> waverpc.SweepBoardingUTXOsResponse
-	109, // 186: waverpc.DaemonService.ListBoardingSweeps:output_type -> waverpc.ListBoardingSweepsResponse
-	116, // 187: waverpc.DaemonService.ListRounds:output_type -> waverpc.ListRoundsResponse
-	115, // 188: waverpc.DaemonService.GetRound:output_type -> waverpc.GetRoundResponse
-	118, // 189: waverpc.DaemonService.WatchRounds:output_type -> waverpc.WatchRoundsResponse
-	121, // 190: waverpc.DaemonService.ListOORSessions:output_type -> waverpc.ListOORSessionsResponse
-	123, // 191: waverpc.DaemonService.GetOORSession:output_type -> waverpc.GetOORSessionResponse
-	125, // 192: waverpc.DaemonService.EstimateFee:output_type -> waverpc.EstimateFeeResponse
-	128, // 193: waverpc.DaemonService.GetFeeHistory:output_type -> waverpc.GetFeeHistoryResponse
-	131, // 194: waverpc.DaemonService.ListTransactions:output_type -> waverpc.ListTransactionsResponse
-	133, // 195: waverpc.DaemonService.Unroll:output_type -> waverpc.UnrollResponse
-	138, // 196: waverpc.DaemonService.GetUnrollStatus:output_type -> waverpc.GetUnrollStatusResponse
-	140, // 197: waverpc.DaemonService.ArmVHTLCRecovery:output_type -> waverpc.ArmVHTLCRecoveryResponse
-	142, // 198: waverpc.DaemonService.EscalateVHTLCRecovery:output_type -> waverpc.EscalateVHTLCRecoveryResponse
-	144, // 199: waverpc.DaemonService.CancelVHTLCRecovery:output_type -> waverpc.CancelVHTLCRecoveryResponse
-	146, // 200: waverpc.DaemonService.GetVHTLCRecoveryStatus:output_type -> waverpc.GetVHTLCRecoveryStatusResponse
-	148, // 201: waverpc.DaemonService.ListVHTLCRecoveries:output_type -> waverpc.ListVHTLCRecoveriesResponse
-	151, // 202: waverpc.DaemonService.SignOutSwapHtlcAck:output_type -> waverpc.SignOutSwapHtlcAckResponse
-	153, // 203: waverpc.DaemonService.SignCreditAccountAuthorization:output_type -> waverpc.SignCreditAccountAuthorizationResponse
-	156, // 204: waverpc.MacaroonService.BakeMacaroon:output_type -> waverpc.BakeMacaroonResponse
-	159, // 205: waverpc.MacaroonService.ListPermissions:output_type -> waverpc.ListPermissionsResponse
-	147, // [147:206] is the sub-list for method output_type
-	88,  // [88:147] is the sub-list for method input_type
-	88,  // [88:88] is the sub-list for extension type_name
-	88,  // [88:88] is the sub-list for extension extendee
-	0,   // [0:88] is the sub-list for field type_name
+	53,  // 20: waverpc.SendAssetOORRequest.custom_inputs:type_name -> waverpc.CustomOORInput
+	49,  // 21: waverpc.PrepareOORRequest.recipient:type_name -> waverpc.Output
+	53,  // 22: waverpc.PrepareOORRequest.custom_inputs:type_name -> waverpc.CustomOORInput
+	59,  // 23: waverpc.PrepareOORResponse.custom_inputs:type_name -> waverpc.PreparedOORCustomInput
+	166, // 24: waverpc.ExportOORRecoveryPackageRequest.source:type_name -> arkchannelrpc.OORRecoverySource
+	167, // 25: waverpc.ExportOORRecoveryPackageResponse.recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
+	53,  // 26: waverpc.SignOORCustomInputRequest.custom_input:type_name -> waverpc.CustomOORInput
+	162, // 27: waverpc.SignOORCustomInputRequest.cooperative_package:type_name -> waverpc.CooperativeOORPackage
+	54,  // 28: waverpc.SignOORCustomInputResponse.signature:type_name -> waverpc.TaprootScriptSignature
+	54,  // 29: waverpc.SignOORCustomInputResponse.payout_signature:type_name -> waverpc.TaprootScriptSignature
+	3,   // 30: waverpc.ForfeitSigningContext.signing_route:type_name -> waverpc.ForfeitSigningRoute
+	68,  // 31: waverpc.RefreshVTXOsRequest.outpoints:type_name -> waverpc.OutpointSelection
+	71,  // 32: waverpc.RefreshVTXOsResponse.fee_estimate:type_name -> waverpc.RefreshFeeEstimate
+	72,  // 33: waverpc.RefreshFeeEstimate.outpoints:type_name -> waverpc.OutpointFeeEstimate
+	67,  // 34: waverpc.CustomRefreshVTXOInput.forfeit_signing_context:type_name -> waverpc.ForfeitSigningContext
+	73,  // 35: waverpc.RefreshCustomVTXOsRequest.inputs:type_name -> waverpc.CustomRefreshVTXOInput
+	74,  // 36: waverpc.RefreshCustomVTXOsRequest.outputs:type_name -> waverpc.CustomRefreshVTXOOutput
+	3,   // 37: waverpc.PendingForfeitParticipantSignatureRequest.signing_route:type_name -> waverpc.ForfeitSigningRoute
+	77,  // 38: waverpc.ListPendingForfeitParticipantSignatureRequestsResponse.requests:type_name -> waverpc.PendingForfeitParticipantSignatureRequest
+	80,  // 39: waverpc.SubmitForfeitParticipantSignaturesRequest.signatures:type_name -> waverpc.ForfeitParticipantSignature
+	68,  // 40: waverpc.LeaveVTXOsRequest.outpoints:type_name -> waverpc.OutpointSelection
+	83,  // 41: waverpc.LeaveVTXOsRequest.default_destination:type_name -> waverpc.LeaveDestination
+	163, // 42: waverpc.LeaveVTXOsRequest.destinations:type_name -> waverpc.LeaveVTXOsRequest.DestinationsEntry
+	164, // 43: waverpc.LeaveVTXOsResponse.errors:type_name -> waverpc.LeaveVTXOsResponse.ErrorsEntry
+	83,  // 44: waverpc.SendOnChainRequest.destination:type_name -> waverpc.LeaveDestination
+	91,  // 45: waverpc.ListAssetBoardingAddressesResponse.addresses:type_name -> waverpc.AssetBoardingAddress
+	100, // 46: waverpc.SyncAssetDepositsResponse.deposits:type_name -> waverpc.AssetDeposit
+	100, // 47: waverpc.ListAssetDepositsResponse.deposits:type_name -> waverpc.AssetDeposit
+	4,   // 48: waverpc.AssetDeposit.status:type_name -> waverpc.AssetDepositStatus
+	104, // 49: waverpc.SweepBoardingUTXOsResponse.sweepable_outputs:type_name -> waverpc.BoardingSweepOutput
+	107, // 50: waverpc.BoardingSweep.inputs:type_name -> waverpc.BoardingSweepInput
+	108, // 51: waverpc.ListBoardingSweepsResponse.sweeps:type_name -> waverpc.BoardingSweep
+	5,   // 52: waverpc.RoundInfo.state:type_name -> waverpc.RoundState
+	110, // 53: waverpc.RoundInfo.vtxos:type_name -> waverpc.RoundVTXOInfo
+	111, // 54: waverpc.RoundInfo.batch_window:type_name -> waverpc.ScheduledBatchWindow
+	5,   // 55: waverpc.ListRoundsRequest.state_filter:type_name -> waverpc.RoundState
+	112, // 56: waverpc.GetRoundResponse.round:type_name -> waverpc.RoundInfo
+	112, // 57: waverpc.ListRoundsResponse.rounds:type_name -> waverpc.RoundInfo
+	112, // 58: waverpc.WatchRoundsResponse.round:type_name -> waverpc.RoundInfo
+	6,   // 59: waverpc.OORSessionInfo.direction:type_name -> waverpc.OORSessionDirection
+	7,   // 60: waverpc.OORSessionInfo.status:type_name -> waverpc.OORSessionStatus
+	6,   // 61: waverpc.ListOORSessionsRequest.direction_filter:type_name -> waverpc.OORSessionDirection
+	7,   // 62: waverpc.ListOORSessionsRequest.status_filter:type_name -> waverpc.OORSessionStatus
+	119, // 63: waverpc.ListOORSessionsResponse.sessions:type_name -> waverpc.OORSessionInfo
+	119, // 64: waverpc.GetOORSessionResponse.session:type_name -> waverpc.OORSessionInfo
+	127, // 65: waverpc.GetFeeHistoryResponse.entries:type_name -> waverpc.FeeHistoryEntry
+	130, // 66: waverpc.ListTransactionsResponse.transactions:type_name -> waverpc.TransactionHistoryEntry
+	8,   // 67: waverpc.GetUnrollStatusResponse.status:type_name -> waverpc.UnrollJobStatus
+	135, // 68: waverpc.GetUnrollStatusResponse.progress:type_name -> waverpc.UnrollProgress
+	136, // 69: waverpc.GetUnrollStatusResponse.csv:type_name -> waverpc.UnrollCSV
+	137, // 70: waverpc.GetUnrollStatusResponse.fees:type_name -> waverpc.UnrollFees
+	9,   // 71: waverpc.ArmVHTLCRecoveryRequest.direction:type_name -> waverpc.VHTLCRecoveryDirection
+	10,  // 72: waverpc.ArmVHTLCRecoveryRequest.action:type_name -> waverpc.VHTLCRecoveryAction
+	149, // 73: waverpc.ArmVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	149, // 74: waverpc.EscalateVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	149, // 75: waverpc.CancelVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	149, // 76: waverpc.GetVHTLCRecoveryStatusResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	149, // 77: waverpc.ListVHTLCRecoveriesResponse.statuses:type_name -> waverpc.VHTLCRecoveryStatus
+	9,   // 78: waverpc.VHTLCRecoveryStatus.direction:type_name -> waverpc.VHTLCRecoveryDirection
+	10,  // 79: waverpc.VHTLCRecoveryStatus.action:type_name -> waverpc.VHTLCRecoveryAction
+	11,  // 80: waverpc.VHTLCRecoveryStatus.state:type_name -> waverpc.VHTLCRecoveryState
+	8,   // 81: waverpc.VHTLCRecoveryStatus.unroll_status:type_name -> waverpc.UnrollJobStatus
+	154, // 82: waverpc.BakeMacaroonRequest.permissions:type_name -> waverpc.MacaroonPermission
+	154, // 83: waverpc.MacaroonPermissionList.permissions:type_name -> waverpc.MacaroonPermission
+	165, // 84: waverpc.ListPermissionsResponse.method_permissions:type_name -> waverpc.ListPermissionsResponse.MethodPermissionsEntry
+	53,  // 85: waverpc.CooperativeOORPackage.custom_input:type_name -> waverpc.CustomOORInput
+	49,  // 86: waverpc.CooperativeOORPackage.recipient:type_name -> waverpc.Output
+	83,  // 87: waverpc.LeaveVTXOsRequest.DestinationsEntry.value:type_name -> waverpc.LeaveDestination
+	157, // 88: waverpc.ListPermissionsResponse.MethodPermissionsEntry.value:type_name -> waverpc.MacaroonPermissionList
+	12,  // 89: waverpc.DaemonService.GetInfo:input_type -> waverpc.GetInfoRequest
+	15,  // 90: waverpc.DaemonService.GenSeed:input_type -> waverpc.GenSeedRequest
+	17,  // 91: waverpc.DaemonService.InitWallet:input_type -> waverpc.InitWalletRequest
+	19,  // 92: waverpc.DaemonService.UnlockWallet:input_type -> waverpc.UnlockWalletRequest
+	21,  // 93: waverpc.DaemonService.GetBalance:input_type -> waverpc.GetBalanceRequest
+	27,  // 94: waverpc.DaemonService.ListVTXOs:input_type -> waverpc.ListVTXOsRequest
+	29,  // 95: waverpc.DaemonService.NewAddress:input_type -> waverpc.NewAddressRequest
+	31,  // 96: waverpc.DaemonService.NewReceiveScript:input_type -> waverpc.NewReceiveScriptRequest
+	33,  // 97: waverpc.DaemonService.ReceiveAuthKey:input_type -> waverpc.ReceiveAuthKeyRequest
+	35,  // 98: waverpc.DaemonService.SignReceiveAuthMessage:input_type -> waverpc.SignReceiveAuthMessageRequest
+	37,  // 99: waverpc.DaemonService.SignReceiveAuthMessageCompact:input_type -> waverpc.SignReceiveAuthMessageCompactRequest
+	39,  // 100: waverpc.DaemonService.SignIdentitySchnorr:input_type -> waverpc.SignIdentitySchnorrRequest
+	41,  // 101: waverpc.DaemonService.ReceiveAuthECDH:input_type -> waverpc.ReceiveAuthECDHRequest
+	160, // 102: waverpc.DaemonService.DeriveSwapPreimage:input_type -> waverpc.DeriveSwapPreimageRequest
+	43,  // 103: waverpc.DaemonService.GetIndexedVTXOByPkScript:input_type -> waverpc.GetIndexedVTXOByPkScriptRequest
+	45,  // 104: waverpc.DaemonService.GetVTXOExpiryInfo:input_type -> waverpc.GetVTXOExpiryInfoRequest
+	47,  // 105: waverpc.DaemonService.GetIndexedOORSessionByTxid:input_type -> waverpc.GetIndexedOORSessionByTxidRequest
+	61,  // 106: waverpc.DaemonService.ExportOORRecoveryPackage:input_type -> waverpc.ExportOORRecoveryPackageRequest
+	50,  // 107: waverpc.DaemonService.SendVTXO:input_type -> waverpc.SendVTXORequest
+	52,  // 108: waverpc.DaemonService.SendOOR:input_type -> waverpc.SendOORRequest
+	56,  // 109: waverpc.DaemonService.SendAssetOOR:input_type -> waverpc.SendAssetOORRequest
+	58,  // 110: waverpc.DaemonService.PrepareOOR:input_type -> waverpc.PrepareOORRequest
+	63,  // 111: waverpc.DaemonService.SignOORCustomInput:input_type -> waverpc.SignOORCustomInputRequest
+	65,  // 112: waverpc.DaemonService.SignVTXOForfeit:input_type -> waverpc.SignVTXOForfeitRequest
+	69,  // 113: waverpc.DaemonService.RefreshVTXOs:input_type -> waverpc.RefreshVTXOsRequest
+	75,  // 114: waverpc.DaemonService.RefreshCustomVTXOs:input_type -> waverpc.RefreshCustomVTXOsRequest
+	78,  // 115: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:input_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsRequest
+	81,  // 116: waverpc.DaemonService.SubmitForfeitParticipantSignatures:input_type -> waverpc.SubmitForfeitParticipantSignaturesRequest
+	84,  // 117: waverpc.DaemonService.LeaveVTXOs:input_type -> waverpc.LeaveVTXOsRequest
+	86,  // 118: waverpc.DaemonService.SendOnChain:input_type -> waverpc.SendOnChainRequest
+	88,  // 119: waverpc.DaemonService.Board:input_type -> waverpc.BoardRequest
+	90,  // 120: waverpc.DaemonService.NewAssetBoardingAddress:input_type -> waverpc.NewAssetBoardingAddressRequest
+	92,  // 121: waverpc.DaemonService.ListAssetBoardingAddresses:input_type -> waverpc.ListAssetBoardingAddressesRequest
+	94,  // 122: waverpc.DaemonService.SyncAssetDeposits:input_type -> waverpc.SyncAssetDepositsRequest
+	96,  // 123: waverpc.DaemonService.ListAssetDeposits:input_type -> waverpc.ListAssetDepositsRequest
+	97,  // 124: waverpc.DaemonService.BoardAssetDeposit:input_type -> waverpc.BoardAssetDepositRequest
+	98,  // 125: waverpc.DaemonService.ClaimAssetDeposit:input_type -> waverpc.ClaimAssetDepositRequest
+	101, // 126: waverpc.DaemonService.JoinNextRound:input_type -> waverpc.JoinNextRoundRequest
+	103, // 127: waverpc.DaemonService.SweepBoardingUTXOs:input_type -> waverpc.SweepBoardingUTXOsRequest
+	106, // 128: waverpc.DaemonService.ListBoardingSweeps:input_type -> waverpc.ListBoardingSweepsRequest
+	113, // 129: waverpc.DaemonService.ListRounds:input_type -> waverpc.ListRoundsRequest
+	114, // 130: waverpc.DaemonService.GetRound:input_type -> waverpc.GetRoundRequest
+	117, // 131: waverpc.DaemonService.WatchRounds:input_type -> waverpc.WatchRoundsRequest
+	120, // 132: waverpc.DaemonService.ListOORSessions:input_type -> waverpc.ListOORSessionsRequest
+	122, // 133: waverpc.DaemonService.GetOORSession:input_type -> waverpc.GetOORSessionRequest
+	124, // 134: waverpc.DaemonService.EstimateFee:input_type -> waverpc.EstimateFeeRequest
+	126, // 135: waverpc.DaemonService.GetFeeHistory:input_type -> waverpc.GetFeeHistoryRequest
+	129, // 136: waverpc.DaemonService.ListTransactions:input_type -> waverpc.ListTransactionsRequest
+	132, // 137: waverpc.DaemonService.Unroll:input_type -> waverpc.UnrollRequest
+	134, // 138: waverpc.DaemonService.GetUnrollStatus:input_type -> waverpc.GetUnrollStatusRequest
+	139, // 139: waverpc.DaemonService.ArmVHTLCRecovery:input_type -> waverpc.ArmVHTLCRecoveryRequest
+	141, // 140: waverpc.DaemonService.EscalateVHTLCRecovery:input_type -> waverpc.EscalateVHTLCRecoveryRequest
+	143, // 141: waverpc.DaemonService.CancelVHTLCRecovery:input_type -> waverpc.CancelVHTLCRecoveryRequest
+	145, // 142: waverpc.DaemonService.GetVHTLCRecoveryStatus:input_type -> waverpc.GetVHTLCRecoveryStatusRequest
+	147, // 143: waverpc.DaemonService.ListVHTLCRecoveries:input_type -> waverpc.ListVHTLCRecoveriesRequest
+	150, // 144: waverpc.DaemonService.SignOutSwapHtlcAck:input_type -> waverpc.SignOutSwapHtlcAckRequest
+	152, // 145: waverpc.DaemonService.SignCreditAccountAuthorization:input_type -> waverpc.SignCreditAccountAuthorizationRequest
+	155, // 146: waverpc.MacaroonService.BakeMacaroon:input_type -> waverpc.BakeMacaroonRequest
+	158, // 147: waverpc.MacaroonService.ListPermissions:input_type -> waverpc.ListPermissionsRequest
+	13,  // 148: waverpc.DaemonService.GetInfo:output_type -> waverpc.GetInfoResponse
+	16,  // 149: waverpc.DaemonService.GenSeed:output_type -> waverpc.GenSeedResponse
+	18,  // 150: waverpc.DaemonService.InitWallet:output_type -> waverpc.InitWalletResponse
+	20,  // 151: waverpc.DaemonService.UnlockWallet:output_type -> waverpc.UnlockWalletResponse
+	22,  // 152: waverpc.DaemonService.GetBalance:output_type -> waverpc.GetBalanceResponse
+	28,  // 153: waverpc.DaemonService.ListVTXOs:output_type -> waverpc.ListVTXOsResponse
+	30,  // 154: waverpc.DaemonService.NewAddress:output_type -> waverpc.NewAddressResponse
+	32,  // 155: waverpc.DaemonService.NewReceiveScript:output_type -> waverpc.NewReceiveScriptResponse
+	34,  // 156: waverpc.DaemonService.ReceiveAuthKey:output_type -> waverpc.ReceiveAuthKeyResponse
+	36,  // 157: waverpc.DaemonService.SignReceiveAuthMessage:output_type -> waverpc.SignReceiveAuthMessageResponse
+	38,  // 158: waverpc.DaemonService.SignReceiveAuthMessageCompact:output_type -> waverpc.SignReceiveAuthMessageCompactResponse
+	40,  // 159: waverpc.DaemonService.SignIdentitySchnorr:output_type -> waverpc.SignIdentitySchnorrResponse
+	42,  // 160: waverpc.DaemonService.ReceiveAuthECDH:output_type -> waverpc.ReceiveAuthECDHResponse
+	161, // 161: waverpc.DaemonService.DeriveSwapPreimage:output_type -> waverpc.DeriveSwapPreimageResponse
+	44,  // 162: waverpc.DaemonService.GetIndexedVTXOByPkScript:output_type -> waverpc.GetIndexedVTXOByPkScriptResponse
+	46,  // 163: waverpc.DaemonService.GetVTXOExpiryInfo:output_type -> waverpc.GetVTXOExpiryInfoResponse
+	48,  // 164: waverpc.DaemonService.GetIndexedOORSessionByTxid:output_type -> waverpc.GetIndexedOORSessionByTxidResponse
+	62,  // 165: waverpc.DaemonService.ExportOORRecoveryPackage:output_type -> waverpc.ExportOORRecoveryPackageResponse
+	51,  // 166: waverpc.DaemonService.SendVTXO:output_type -> waverpc.SendVTXOResponse
+	55,  // 167: waverpc.DaemonService.SendOOR:output_type -> waverpc.SendOORResponse
+	57,  // 168: waverpc.DaemonService.SendAssetOOR:output_type -> waverpc.SendAssetOORResponse
+	60,  // 169: waverpc.DaemonService.PrepareOOR:output_type -> waverpc.PrepareOORResponse
+	64,  // 170: waverpc.DaemonService.SignOORCustomInput:output_type -> waverpc.SignOORCustomInputResponse
+	66,  // 171: waverpc.DaemonService.SignVTXOForfeit:output_type -> waverpc.SignVTXOForfeitResponse
+	70,  // 172: waverpc.DaemonService.RefreshVTXOs:output_type -> waverpc.RefreshVTXOsResponse
+	76,  // 173: waverpc.DaemonService.RefreshCustomVTXOs:output_type -> waverpc.RefreshCustomVTXOsResponse
+	79,  // 174: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:output_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsResponse
+	82,  // 175: waverpc.DaemonService.SubmitForfeitParticipantSignatures:output_type -> waverpc.SubmitForfeitParticipantSignaturesResponse
+	85,  // 176: waverpc.DaemonService.LeaveVTXOs:output_type -> waverpc.LeaveVTXOsResponse
+	87,  // 177: waverpc.DaemonService.SendOnChain:output_type -> waverpc.SendOnChainResponse
+	89,  // 178: waverpc.DaemonService.Board:output_type -> waverpc.BoardResponse
+	91,  // 179: waverpc.DaemonService.NewAssetBoardingAddress:output_type -> waverpc.AssetBoardingAddress
+	93,  // 180: waverpc.DaemonService.ListAssetBoardingAddresses:output_type -> waverpc.ListAssetBoardingAddressesResponse
+	95,  // 181: waverpc.DaemonService.SyncAssetDeposits:output_type -> waverpc.SyncAssetDepositsResponse
+	99,  // 182: waverpc.DaemonService.ListAssetDeposits:output_type -> waverpc.ListAssetDepositsResponse
+	100, // 183: waverpc.DaemonService.BoardAssetDeposit:output_type -> waverpc.AssetDeposit
+	100, // 184: waverpc.DaemonService.ClaimAssetDeposit:output_type -> waverpc.AssetDeposit
+	102, // 185: waverpc.DaemonService.JoinNextRound:output_type -> waverpc.JoinNextRoundResponse
+	105, // 186: waverpc.DaemonService.SweepBoardingUTXOs:output_type -> waverpc.SweepBoardingUTXOsResponse
+	109, // 187: waverpc.DaemonService.ListBoardingSweeps:output_type -> waverpc.ListBoardingSweepsResponse
+	116, // 188: waverpc.DaemonService.ListRounds:output_type -> waverpc.ListRoundsResponse
+	115, // 189: waverpc.DaemonService.GetRound:output_type -> waverpc.GetRoundResponse
+	118, // 190: waverpc.DaemonService.WatchRounds:output_type -> waverpc.WatchRoundsResponse
+	121, // 191: waverpc.DaemonService.ListOORSessions:output_type -> waverpc.ListOORSessionsResponse
+	123, // 192: waverpc.DaemonService.GetOORSession:output_type -> waverpc.GetOORSessionResponse
+	125, // 193: waverpc.DaemonService.EstimateFee:output_type -> waverpc.EstimateFeeResponse
+	128, // 194: waverpc.DaemonService.GetFeeHistory:output_type -> waverpc.GetFeeHistoryResponse
+	131, // 195: waverpc.DaemonService.ListTransactions:output_type -> waverpc.ListTransactionsResponse
+	133, // 196: waverpc.DaemonService.Unroll:output_type -> waverpc.UnrollResponse
+	138, // 197: waverpc.DaemonService.GetUnrollStatus:output_type -> waverpc.GetUnrollStatusResponse
+	140, // 198: waverpc.DaemonService.ArmVHTLCRecovery:output_type -> waverpc.ArmVHTLCRecoveryResponse
+	142, // 199: waverpc.DaemonService.EscalateVHTLCRecovery:output_type -> waverpc.EscalateVHTLCRecoveryResponse
+	144, // 200: waverpc.DaemonService.CancelVHTLCRecovery:output_type -> waverpc.CancelVHTLCRecoveryResponse
+	146, // 201: waverpc.DaemonService.GetVHTLCRecoveryStatus:output_type -> waverpc.GetVHTLCRecoveryStatusResponse
+	148, // 202: waverpc.DaemonService.ListVHTLCRecoveries:output_type -> waverpc.ListVHTLCRecoveriesResponse
+	151, // 203: waverpc.DaemonService.SignOutSwapHtlcAck:output_type -> waverpc.SignOutSwapHtlcAckResponse
+	153, // 204: waverpc.DaemonService.SignCreditAccountAuthorization:output_type -> waverpc.SignCreditAccountAuthorizationResponse
+	156, // 205: waverpc.MacaroonService.BakeMacaroon:output_type -> waverpc.BakeMacaroonResponse
+	159, // 206: waverpc.MacaroonService.ListPermissions:output_type -> waverpc.ListPermissionsResponse
+	148, // [148:207] is the sub-list for method output_type
+	89,  // [89:148] is the sub-list for method input_type
+	89,  // [89:89] is the sub-list for extension type_name
+	89,  // [89:89] is the sub-list for extension extendee
+	0,   // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_daemon_proto_init() }
