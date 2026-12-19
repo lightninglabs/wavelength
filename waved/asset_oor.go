@@ -42,7 +42,13 @@ import (
 // default Bitcoin-only daemons skip asset overlays without breaking sibling
 // Bitcoin outputs.
 func (s *Server) incomingAssetVerifier() oor.IncomingAssetVerifier {
-	if s == nil || s.assetClient == nil || s.embeddedAssets == nil {
+	if s == nil {
+		return nil
+	}
+	if s.incomingAssetVerifierOverride != nil {
+		return s.incomingAssetVerifierOverride
+	}
+	if s.assetClient == nil || s.embeddedAssets == nil {
 		return nil
 	}
 
@@ -196,6 +202,14 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		return nil, status.Errorf(codes.InvalidArgument,
 			"admission_deadline_unix_nanos must not be negative")
 	}
+	if req.GetExistingOnly() && req.GetIdempotencyKey() == "" {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"existing_only requires idempotency_key")
+	}
+	if req.GetExistingOnly() && req.GetDryRun() {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"existing_only cannot be combined with dry_run")
+	}
 
 	terms, err := r.server.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -241,6 +255,10 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		if handled {
 			return replay, nil
 		}
+	}
+	if req.GetExistingOnly() {
+		return nil, status.Errorf(codes.NotFound, "no active asset "+
+			"OOR transfer for idempotency key")
 	}
 
 	if deadline := req.GetAdmissionDeadlineUnixNanos(); deadline > 0 &&

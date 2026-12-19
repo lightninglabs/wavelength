@@ -2665,4 +2665,31 @@ func TestSendAssetOORCustomInputVHTLCClaimAndRefund(t *testing.T) {
 		require.Zero(t, walletBehavior.selectCalls)
 		require.Zero(t, oorMock.lastReq.Inputs[0].ReserveEpoch)
 	})
+
+	t.Run("existing_only validation and not-found", func(t *testing.T) {
+		rpcSrv, _, _, _, _, _, _, leaseCalls := setupRPC(
+			t, f.receiverPriv,
+		)
+
+		// existing_only without idempotency_key is InvalidArgument.
+		req := f.baseReq(f.inlineClaimInput())
+		req.ExistingOnly = true
+		req.IdempotencyKey = ""
+		_, err := rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// existing_only with dry_run is InvalidArgument.
+		req.IdempotencyKey = "asset-existing-only-dryrun"
+		req.DryRun = true
+		_, err = rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// existing_only with unknown idempotency_key returns NotFound
+		// without leasing a carrier.
+		req.DryRun = false
+		req.IdempotencyKey = "asset-existing-only-missing"
+		_, err = rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.NotFound, status.Code(err))
+		require.Zero(t, *leaseCalls)
+	})
 }

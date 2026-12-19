@@ -436,7 +436,12 @@ type Server struct {
 	// reused by every new-VTXO acceptance path. Existing persisted VTXOs
 	// are intentionally left unchanged.
 	expiryAuthenticator oor.IncomingExpiryAuthenticator
-	walletRef           fn.Option[actor.ActorRef[
+
+	// incomingAssetVerifierOverride optionally overrides
+	// incomingAssetVerifier in unit tests without wiring a live asset
+	// engine.
+	incomingAssetVerifierOverride oor.IncomingAssetVerifier
+	walletRef                     fn.Option[actor.ActorRef[
 		wallet.WalletMsg, wallet.WalletResp,
 	]]
 	// durableRoundActor owns the opt-in persistent round consumer
