@@ -175,41 +175,58 @@ func (m *Manager) handleSelectAndReserveAssetSpend(ctx context.Context,
 		)
 	}
 
-	liveDescs, err := m.cfg.Store.ListVTXOsByStatus(ctx, VTXOStatusLive)
-	if err != nil {
-		return fn.Err[ManagerResp](
-			fmt.Errorf("list live asset vtxos: %w", err),
-		)
-	}
-
-	candidates := make([]*Descriptor, 0, len(liveDescs))
-	var inMemoryReserved uint64
-	for _, desc := range liveDescs {
-		if !isSpendableAssetDescriptor(desc, req.AssetRef) {
-			continue
-		}
-		if m.isReserved(desc.Outpoint) {
-			inMemoryReserved = saturatingAddUint64(
-				inMemoryReserved, desc.TaprootAssetAmount,
-			)
-
-			continue
-		}
-
-		candidates = append(candidates, desc)
-	}
-
-	selected, totalAsset, err := SelectAssetVTXOCandidates(
-		candidates, req.AssetRef, req.TargetAmount, req.MaxInputs,
-		m.cfg.AssetTransferRoom,
+	var (
+		selected   []*Descriptor
+		totalAsset uint64
+		err        error
 	)
-	if err != nil {
-		return fn.Err[ManagerResp](
-			m.classifyAssetShortfall(
-				ctx, req.AssetRef, req.TargetAmount, totalAsset,
-				inMemoryReserved, err,
-			),
+	if len(req.Outpoints) > 0 {
+		selected, totalAsset, err = m.resolveExactAssetSpendOutpoints(
+			ctx, req,
 		)
+		if err != nil {
+			return fn.Err[ManagerResp](err)
+		}
+	} else {
+		liveDescs, err := m.cfg.Store.ListVTXOsByStatus(
+			ctx, VTXOStatusLive,
+		)
+		if err != nil {
+			return fn.Err[ManagerResp](
+				fmt.Errorf("list live asset vtxos: %w", err),
+			)
+		}
+
+		candidates := make([]*Descriptor, 0, len(liveDescs))
+		var inMemoryReserved uint64
+		for _, desc := range liveDescs {
+			if !isSpendableAssetDescriptor(desc, req.AssetRef) {
+				continue
+			}
+			if m.isReserved(desc.Outpoint) {
+				inMemoryReserved = saturatingAddUint64(
+					inMemoryReserved,
+					desc.TaprootAssetAmount,
+				)
+
+				continue
+			}
+
+			candidates = append(candidates, desc)
+		}
+
+		selected, totalAsset, err = SelectAssetVTXOCandidates(
+			candidates, req.AssetRef, req.TargetAmount,
+			req.MaxInputs, m.cfg.AssetTransferRoom,
+		)
+		if err != nil {
+			return fn.Err[ManagerResp](
+				m.classifyAssetShortfall(
+					ctx, req.AssetRef, req.TargetAmount,
+					totalAsset, inMemoryReserved, err,
+				),
+			)
+		}
 	}
 
 	var reserved []wire.OutPoint
@@ -265,6 +282,73 @@ func (m *Manager) handleSelectAndReserveAssetSpend(ctx context.Context,
 		SelectedVTXOs:      selectedOut,
 		TotalAssetSelected: totalAsset,
 	})
+}
+
+// resolveExactAssetSpendOutpoints validates and loads an explicit list of
+// live asset VTXO outpoints for reservation, rejecting duplicates, missing
+// rows, non-asset rows, non-live statuses, and already-reserved outpoints.
+func (m *Manager) resolveExactAssetSpendOutpoints(ctx context.Context,
+	req *SelectAndReserveAssetSpendRequest) ([]*Descriptor, uint64, error) {
+
+	seen := make(map[wire.OutPoint]struct{}, len(req.Outpoints))
+	selected := make([]*Descriptor, 0, len(req.Outpoints))
+	var totalAsset uint64
+
+	for _, op := range req.Outpoints {
+		if _, dup := seen[op]; dup {
+			return nil, 0, fmt.Errorf("duplicate asset outpoint %s",
+				op)
+		}
+		seen[op] = struct{}{}
+
+		desc, err := m.cfg.Store.GetVTXO(ctx, op)
+		if err != nil {
+			return nil, 0, fmt.Errorf("load asset VTXO %s: %w", op,
+				err)
+		}
+		if desc == nil {
+			return nil, 0, fmt.Errorf("load asset VTXO %s: %w", op,
+				ErrVTXONotFound)
+		}
+		if desc.TaprootAssetRoot == nil ||
+			desc.TaprootAssetAmount == 0 {
+			return nil, 0, fmt.Errorf("VTXO %s is not a spendable "+
+				"asset VTXO", op)
+		}
+		if req.AssetRef != "" &&
+			!strings.EqualFold(desc.TaprootAssetRef, req.AssetRef) {
+			return nil, 0, fmt.Errorf("asset VTXO %s carries "+
+				"%s, want %s", op, desc.TaprootAssetRef,
+				req.AssetRef)
+		}
+		if m.isReserved(op) {
+			return nil, 0, fmt.Errorf("%w: asset VTXO %s is "+
+				"already reserved", ErrVTXOLiquidityLocked, op)
+		}
+		if desc.Status != VTXOStatusLive {
+			switch desc.Status {
+			case VTXOStatusSpending, VTXOStatusPendingForfeit,
+				VTXOStatusForfeiting:
+				return nil, 0, fmt.Errorf("%w: asset VTXO "+
+					"%s is %s", ErrVTXOLiquidityLocked, op,
+					desc.Status)
+
+			default:
+				return nil, 0, fmt.Errorf("%w: asset VTXO "+
+					"%s is %s",
+					ErrInsufficientSpendableFunds, op,
+					desc.Status)
+			}
+		}
+		if desc.TaprootAssetAmount > math.MaxUint64-totalAsset {
+			return nil, 0, fmt.Errorf("selected asset amount " +
+				"overflows uint64")
+		}
+		totalAsset += desc.TaprootAssetAmount
+		selected = append(selected, desc)
+	}
+
+	return selected, totalAsset, nil
 }
 
 // classifyAssetShortfall distinguishes temporarily locked asset liquidity from

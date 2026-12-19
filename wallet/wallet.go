@@ -3043,6 +3043,7 @@ func (a *Ark) handleSelectAndLockAssetVTXOs(ctx context.Context,
 			AssetRef:     req.AssetRef,
 			TargetAmount: req.TargetAmount,
 			MaxInputs:    req.MaxInputs,
+			Outpoints:    req.Outpoints,
 		},
 	)
 	if err != nil {
