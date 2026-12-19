@@ -357,9 +357,16 @@ message CreateResponse {
     // recovered_oor_events is the number of OOR recipient events processed
     // during recovery.
     uint32 recovered_oor_events = 8;
+
     // Recovery counts for validated swapserver rows and daemon jobs.
     uint32 recovered_vhtlcs = 9;
+
+    // recovered_vhtlc_refunds counts outgoing swap refunds scheduled for
+    // recovery. The refund may still be pending.
     uint32 recovered_vhtlc_refunds = 10;
+
+    // recovered_vhtlc_claims counts incoming swap claims scheduled for
+    // recovery. The claim may still be pending.
     uint32 recovered_vhtlc_claims = 11;
 }
 
@@ -1118,6 +1125,7 @@ message ExportExitResponse {
 // successful exports do not reserve targets or provide a transactional wallet
 // snapshot. Callers must reconcile cooperative spends and refreshes.
 message ExportExitsRequest {
+    // exits lists each distinct VTXO and its optional final sweep address.
     repeated ExportExitRequest exits = 1;
 }
 
@@ -1125,20 +1133,44 @@ message ExportExitsRequest {
 // transactions and external inputs occur only once. All single-export
 // validation rules apply; every target must be reachable in the common graph.
 message ExportExitsResponse {
+    // format_version identifies the bundle schema. Reject unsupported versions.
     uint32 format_version = 1;
+
+    // network is the Bitcoin network name used by the daemon.
     string network = 2;
+
+    // genesis_hash is the chain's genesis block hash in display-order hex.
     string genesis_hash = 3;
+
+    // targets lists the selected VTXOs in request order.
     repeated ExitExportTarget targets = 4;
+
+    // transactions contains the signed ancestry shared across targets, with
+    // each transaction included once.
     repeated ExitAncestryTransaction transactions = 5;
+
+    // external_inputs lists the outputs consumed by the ancestry whose funding
+    // transactions are outside the bundle.
     repeated ExitAncestryInput external_inputs = 6;
 }
 
 // ExitExportTarget carries the target-specific fields of ExportExitResponse.
 // Targets preserve request order; ancestry is shared by all targets.
 message ExitExportTarget {
+    // target_outpoint identifies the VTXO to materialize as "txid:index".
     string target_outpoint = 1;
+
+    // csv_delay is the number of blocks after the target confirms before its
+    // final sweep can be broadcast.
     uint32 csv_delay = 2;
+
+    // batch_expiry_height estimates the earliest height the operator can sweep
+    // a commitment. Zero means the height is unknown. Verify it against the
+    // current chain before relying on it.
     int32 batch_expiry_height = 3;
+
+    // final_sweep is the presigned payout for this target, present only when
+    // the caller supplied a sweep address.
     ExitFinalSweep final_sweep = 4;
 }
 
@@ -1204,8 +1236,16 @@ message ExitAncestryInput {
 // the leaf encodes the declared block delay, then add it to that transaction's
 // current confirmation height. The earliest result is the expiry deadline.
 message ExitCommitmentSweep {
+    // delay_blocks is the number of blocks after confirmation before the
+    // operator can sweep the commitment output.
     uint32 delay_blocks = 1;
+
+    // leaf_script_hex is the hex-encoded tapscript for the operator's delayed
+    // sweep.
     string leaf_script_hex = 2;
+
+    // control_block_hex is the hex-encoded Taproot control block that proves
+    // the sweep leaf belongs to the commitment output.
     string control_block_hex = 3;
 }
 
@@ -1661,18 +1701,27 @@ message ExitBatchRequest {
 
 // SubmitExitBatchRequest binds one reviewed selection to a fresh UUID.
 message SubmitExitBatchRequest {
+    // request_id is a fresh, single-use UUID for this submission. Save it
+    // before submitting so an uncertain result can be resolved.
     string request_id = 1;
+
+    // selection specifies the exact inputs and common destination the caller
+    // approved.
     ExitBatchRequest selection = 2;
 }
 
 // ResolveExitBatchRequest names the single-use ID to recover or close.
 message ResolveExitBatchRequest {
+    // request_id is the UUID passed to SubmitExitBatch. Resolving an unused ID
+    // permanently closes it.
     string request_id = 1;
 }
 
 // ResolveExitBatchResponse omits admission only after permanently closing the
 // ID.
 message ResolveExitBatchResponse {
+    // admission returns the original results if the batch was submitted. An
+    // absent value means the ID is closed without admission.
     ExitBatchResponse admission = 1;
 }
 
@@ -1692,8 +1741,13 @@ enum ExitBatchOutcome {
 
 // ExitBatchInputResult preserves the authoritative result for a selected input.
 message ExitBatchInputResult {
+    // outpoint identifies the selected VTXO as "txid:index".
     string outpoint = 1;
+
+    // outcome reports whether this input was queued locally. An unknown outcome
+    // requires reconciliation before retrying.
     ExitBatchOutcome outcome = 2;
+
     // error explains a failed or unknown outcome; it is not a retry directive.
     string error = 3;
 }
@@ -1703,13 +1757,18 @@ message ExitBatchInputResult {
 // neither that error nor an UNKNOWN result authorizes a retry or unilateral
 // exit.
 message ExitBatchResponse {
+    // results reports local admission for each input in request order. Inspect
+    // every outcome even when the RPC succeeds.
     repeated ExitBatchInputResult results = 1;
+
     // onchain_address is the common caller-supplied or generated destination.
     string onchain_address = 2;
+
     // activity_id identifies one aggregate EXIT row for the positively
     // admitted subset. All accepted inputs belong to this one composed intent.
     // Empty when no input is positively admitted. Unknown inputs are excluded.
     string activity_id = 3;
+
     // accepted_amount_sat is the gross value of the admitted subset.
     int64 accepted_amount_sat = 4;
 }
