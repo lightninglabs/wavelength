@@ -314,7 +314,7 @@ func (q *Queries) GetRoundClientTrees(ctx context.Context, roundID string) ([]Ro
 }
 
 const GetRoundVtxoRequests = `-- name: GetRoundVtxoRequests :many
-SELECT round_id, request_index, amount, pk_script, expiry, policy_template, client_pubkey, operator_pubkey, owner_key_id, signing_key_id, origin, refresh_source_hash, refresh_source_index FROM round_vtxo_requests
+SELECT round_id, request_index, amount, pk_script, expiry, policy_template, client_pubkey, operator_pubkey, owner_key_id, signing_key_id, origin, refresh_source_hash, refresh_source_index, asset_ref, asset_amount FROM round_vtxo_requests
 WHERE round_id = $1
 ORDER BY request_index ASC
 `
@@ -342,6 +342,8 @@ func (q *Queries) GetRoundVtxoRequests(ctx context.Context, roundID string) ([]R
 			&i.Origin,
 			&i.RefreshSourceHash,
 			&i.RefreshSourceIndex,
+			&i.AssetRef,
+			&i.AssetAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -552,8 +554,11 @@ const InsertRoundVtxoRequest = `-- name: InsertRoundVtxoRequest :exec
 INSERT INTO round_vtxo_requests (
     round_id, request_index, amount, pk_script, expiry, policy_template,
     client_pubkey, operator_pubkey, owner_key_id, signing_key_id,
-    origin, refresh_source_hash, refresh_source_index
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    origin, refresh_source_hash, refresh_source_index, asset_ref,
+    asset_amount
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+)
     ON CONFLICT (round_id, request_index) DO NOTHING
 `
 
@@ -571,6 +576,8 @@ type InsertRoundVtxoRequestParams struct {
 	Origin             int32
 	RefreshSourceHash  []byte
 	RefreshSourceIndex sql.NullInt64
+	AssetRef           sql.NullString
+	AssetAmount        []byte
 }
 
 // Round VTXO request queries.
@@ -589,6 +596,8 @@ func (q *Queries) InsertRoundVtxoRequest(ctx context.Context, arg InsertRoundVtx
 		arg.Origin,
 		arg.RefreshSourceHash,
 		arg.RefreshSourceIndex,
+		arg.AssetRef,
+		arg.AssetAmount,
 	)
 	return err
 }

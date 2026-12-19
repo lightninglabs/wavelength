@@ -566,6 +566,8 @@ type RoundVtxoRequest struct {
 	Origin             int32
 	RefreshSourceHash  []byte
 	RefreshSourceIndex sql.NullInt64
+	AssetRef           sql.NullString
+	AssetAmount        []byte
 }
 
 type SpendingReservation struct {
