@@ -760,3 +760,51 @@ func TestServiceReportsPostPONRFailureOnce(t *testing.T) {
 	_, err = service.ResumeChannelAction(t.Context(), terms.ID)
 	require.ErrorContains(t, err, "OOR actor unavailable")
 }
+
+// TestCooperativeCloseFailedRequiresLocalClientEvidence proves only the
+// client's own close OOR can assert a pre-PONR close failure.
+func TestCooperativeCloseFailedRequiresLocalClientEvidence(t *testing.T) {
+	t.Parallel()
+
+	terms := testTerms(t, KindPromotion)
+	failed := &CooperativeCloseFailed{}
+	for _, tc := range []struct {
+		party  Party
+		origin eventOrigin
+		ok     bool
+	}{
+		{
+			party:  PartyClient,
+			origin: eventOriginLocal,
+			ok:     true,
+		},
+		{
+			party:  PartyClient,
+			origin: eventOriginPeer,
+		},
+		{
+			party:  PartyHub,
+			origin: eventOriginLocal,
+		},
+		{
+			party:  PartyHub,
+			origin: eventOriginPeer,
+		},
+	} {
+		coordinator, err := NewCoordinator(newMemoryStore())
+		require.NoError(t, err)
+		_, err = coordinator.Request(t.Context(), terms)
+		require.NoError(t, err)
+		service, err := NewService(tc.party, coordinator)
+		require.NoError(t, err)
+
+		err = service.authorizeEvent(
+			t.Context(), terms.ID, failed, tc.origin,
+		)
+		if tc.ok {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
+}

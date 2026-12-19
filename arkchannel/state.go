@@ -363,6 +363,9 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 	case *CooperativeCloseFinalized:
 		return applyCooperativeCloseFinalized(next)
 
+	case *CooperativeCloseFailed:
+		return applyCooperativeCloseFailed(next, event.TxID)
+
 	case *CooperativeCloseAborted:
 		return applyCooperativeCloseAborted(next)
 
@@ -945,6 +948,32 @@ func applyCooperativeCloseFinalized(next *Snapshot) (bool, error) {
 	next.Phase = PhaseClosed
 
 	return true, nil
+}
+
+// applyCooperativeCloseFailed falls back to materialization once the exact
+// authorized close failed before its point of no return. The authorization is
+// kept, as for an expiring source, because it stays valid until the channel
+// VTXO is spent and only chain evidence decides which spend won.
+func applyCooperativeCloseFailed(next *Snapshot,
+	txID chainhash.Hash) (bool, error) {
+
+	if next.CooperativeClose == nil || next.CooperativeClose.TxID != txID {
+		return false, fmt.Errorf("failed cooperative close does not " +
+			"match authorization")
+	}
+	switch next.Phase {
+	case PhaseCoopCloseSigned:
+		next.Phase = PhaseMaterializing
+
+		return true, nil
+
+	case PhaseMaterializing, PhaseOnChain:
+		return false, nil
+
+	default:
+		return false, fmt.Errorf("cannot fall back from failed "+
+			"cooperative close in %s", next.Phase)
+	}
 }
 
 // applyCooperativeCloseAborted permits recovery only before the hub-authorized
