@@ -135,3 +135,69 @@ func TestSignedCloseDeliveryFailureIsNotDefinitive(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, arkchannel.PhaseClosed, record.Snapshot.Phase)
 }
+
+// failFirstAbortPeer loses the client's first abort request before it reaches
+// the hub, as when the hub is briefly unreachable after refusing to sign.
+type failFirstAbortPeer struct {
+	ProcessCooperativeClosePeer
+
+	failed atomic.Bool
+}
+
+// wrap installs the peer in front of the harness's hub client.
+func (p *failFirstAbortPeer) wrap(
+	inner ProcessCooperativeClosePeer) ProcessCooperativeClosePeer {
+
+	p.ProcessCooperativeClosePeer = inner
+
+	return p
+}
+
+// AbortCooperativeClose fails once, then forwards.
+func (p *failFirstAbortPeer) AbortCooperativeClose(ctx context.Context,
+	id arkchannel.ID) error {
+
+	if p.failed.CompareAndSwap(false, true) {
+		return errors.New("hub unreachable")
+	}
+
+	return p.ProcessCooperativeClosePeer.AbortCooperativeClose(ctx, id)
+}
+
+// TestRefusedCloseAbortsOnReplayWithoutRestart proves a refused close whose
+// first abort could not reach the hub is aborted by the next replay of the
+// row's pending action. The replay is the one the resume owner issues, so
+// the channel leaves CoopClosing with no user retry and no restart.
+func TestRefusedCloseAbortsOnReplayWithoutRestart(t *testing.T) {
+	t.Parallel()
+
+	peer := &failFirstAbortPeer{}
+	h := newInArkCloseHarness(
+		t, lndfunding.PendingChanID{7, 1, 8, 2},
+		func(context.Context, arkchannel.ID, arkchannel.Terms,
+			arkchannel.VTXOBinding,
+			arkchannel.CooperativeCloseRequest,
+			arkchannel.CooperativeClose) error {
+
+			return nil
+		},
+		peer.wrap,
+	)
+	reject := outputPolicy(func(arkchannel.CooperativeCloseProposal) error {
+		return errors.New("payout output below hub policy")
+	})
+	h.rejectOutputs.Store(&reject)
+
+	_, err := h.clientClose.RequestCooperativeClose(t.Context(), h.id)
+	require.ErrorContains(t, err, "hub unreachable")
+	clientPhase, _ := h.phases(t)
+	require.Equal(t, arkchannel.PhaseCoopClosing, clientPhase)
+
+	// The replay asks the hub again, gets the same refusal, and this time
+	// the abort reaches it.
+	_, err = h.clientService.ResumeChannelAction(t.Context(), h.id)
+	require.ErrorContains(t, err, "payout output below hub policy")
+	clientPhase, hubPhase := h.phases(t)
+	require.Equal(t, arkchannel.PhaseActive, clientPhase)
+	require.Equal(t, arkchannel.PhaseActive, hubPhase)
+}
