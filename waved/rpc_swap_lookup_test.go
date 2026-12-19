@@ -2,6 +2,8 @@ package waved
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -11,6 +13,8 @@ import (
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/internal/expiryfixture"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
+	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/vhtlcrecovery"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/tlv"
@@ -347,4 +351,198 @@ func TestGetIndexedVTXOByPkScriptStandardAssetSignerScript(t *testing.T) {
 		)
 		require.True(t, sig.Verify(digest[:], ownerKey.PubKey()))
 	}
+}
+
+// TestGetIndexedVTXOByPkScriptVerifyAssetPackage verifies that
+// GetIndexedVTXOByPkScript validates verify_asset_ref/verify_asset_amount,
+// fails closed when no asset verifier is configured or the transfer container
+// is missing/rejected, and returns the verified sealed Ark package on success.
+func TestGetIndexedVTXOByPkScriptVerifyAssetPackage(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	job, indexed, wantSealed, _ := indexedAssetRecoveryFixture(t)
+	policy, err := recoveryPolicy(job)
+	require.NoError(t, err)
+	policyBytes, err := policy.Template.Encode()
+	require.NoError(t, err)
+
+	assetRoot := *job.TaprootAssetRoot
+	assetRef := job.TaprootAssetRef
+	composedScript := indexed.GetPkScript()
+	senderPub, err := btcec.ParsePubKey(job.SenderPubkey)
+	require.NoError(t, err)
+
+	rpcSrv, _ := newRecoveryScanServer(t, composedScript, indexed)
+	ready := make(chan struct{})
+	close(ready)
+	rpcSrv.server.walletServicesReady = ready
+	rpcSrv.server.clientKeyDesc = keychain.KeyDescriptor{
+		PubKey: senderPub,
+	}
+
+	// Parameter validation failures.
+	_, err = rpcSrv.GetIndexedVTXOByPkScript(
+		ctx, &waverpc.GetIndexedVTXOByPkScriptRequest{
+			PkScript:         composedScript,
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: assetRoot[:],
+			VerifyAssetRef:   assetRef,
+		},
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = rpcSrv.GetIndexedVTXOByPkScript(
+		ctx, &waverpc.GetIndexedVTXOByPkScriptRequest{
+			PkScript:          composedScript,
+			PolicyTemplate:    policyBytes,
+			TaprootAssetRoot:  assetRoot[:],
+			VerifyAssetAmount: job.TaprootAssetAmount,
+		},
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Missing asset verifier fails upfront with FailedPrecondition.
+	validReq := &waverpc.GetIndexedVTXOByPkScriptRequest{
+		PkScript:          composedScript,
+		PolicyTemplate:    policyBytes,
+		TaprootAssetRoot:  assetRoot[:],
+		VerifyAssetRef:    assetRef,
+		VerifyAssetAmount: job.TaprootAssetAmount,
+		StatusFilter: []waverpc.VTXOStatus{
+			waverpc.VTXOStatus_VTXO_STATUS_LIVE,
+		},
+	}
+	_, err = rpcSrv.GetIndexedVTXOByPkScript(ctx, validReq)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Wired verifier succeeds and returns sealed package + verified bit.
+	var captured oor.IncomingAssetVerification
+	rpcSrv.server.incomingAssetVerifierOverride = func(_ context.Context,
+		req oor.IncomingAssetVerification) error {
+
+		captured = req
+
+		return nil
+	}
+	resp, err := rpcSrv.GetIndexedVTXOByPkScript(ctx, validReq)
+	require.NoError(t, err)
+	require.True(t, resp.GetPolicyAuthorized())
+	require.True(t, resp.GetAssetPackageVerified())
+	require.Equal(t, wantSealed, resp.GetTaprootAssetSealedPackage())
+	require.NotNil(t, captured.Recipient.Asset)
+	require.Equal(t, assetRef, captured.Recipient.Asset.Ref)
+	require.EqualValues(
+		t, job.TaprootAssetAmount, captured.Recipient.Asset.Amount,
+	)
+	require.Equal(t, assetRoot, captured.Recipient.Asset.Root)
+
+	// Verifier rejection fails closed with DataLoss.
+	rpcSrv.server.incomingAssetVerifierOverride = func(context.Context,
+		oor.IncomingAssetVerification) error {
+
+		return errors.New("proof mismatch")
+	}
+	_, err = rpcSrv.GetIndexedVTXOByPkScript(ctx, validReq)
+	require.Equal(t, codes.DataLoss, status.Code(err))
+
+	// Missing TaprootAssetTransfer fails closed with DataLoss.
+	for _, pkg := range indexed.AncestryPackages {
+		pkg.TaprootAssetTransfer = nil
+	}
+	rpcSrv.server.incomingAssetVerifierOverride = func(context.Context,
+		oor.IncomingAssetVerification) error {
+
+		return nil
+	}
+	_, err = rpcSrv.GetIndexedVTXOByPkScript(ctx, validReq)
+	require.Equal(t, codes.DataLoss, status.Code(err))
+}
+
+// TestGetIndexedOORSessionByTxidPolicyAndAssetRoot verifies that
+// GetIndexedOORSessionByTxid validates policy_template + taproot_asset_root
+// and commits TLV 14 in the signed indexer proof.
+func TestGetIndexedOORSessionByTxidPolicyAndAssetRoot(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	job, _, composedScript, uncomposedScript :=
+		newTestAssetVHTLCRecoveryJob(
+			t, vhtlcrecovery.ActionRefundWithoutReceiver,
+		)
+	policy, err := recoveryPolicy(job)
+	require.NoError(t, err)
+	policyBytes, err := policy.Template.Encode()
+	require.NoError(t, err)
+
+	assetRoot := *job.TaprootAssetRoot
+	senderPub, err := btcec.ParsePubKey(job.SenderPubkey)
+	require.NoError(t, err)
+
+	rpcSrv, stub := newRecoveryScanServer(t, composedScript, nil)
+	ready := make(chan struct{})
+	close(ready)
+	rpcSrv.server.walletServicesReady = ready
+	rpcSrv.server.clientKeyDesc = keychain.KeyDescriptor{
+		PubKey: senderPub,
+	}
+
+	sessionTxid := chainhash.HashH([]byte("asset-vhtlc-claim-session"))
+
+	// taproot_asset_root without policy_template is rejected.
+	_, err = rpcSrv.GetIndexedOORSessionByTxid(
+		ctx, &waverpc.GetIndexedOORSessionByTxidRequest{
+			PkScript:         composedScript,
+			SessionTxid:      sessionTxid[:],
+			TaprootAssetRoot: assetRoot[:],
+		},
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Uncomposed pk_script with asset root is rejected.
+	_, err = rpcSrv.GetIndexedOORSessionByTxid(
+		ctx, &waverpc.GetIndexedOORSessionByTxidRequest{
+			PkScript:         uncomposedScript,
+			SessionTxid:      sessionTxid[:],
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: assetRoot[:],
+		},
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Valid composed vHTLC lookup signs TLV 14 into the session scope.
+	_, err = rpcSrv.GetIndexedOORSessionByTxid(
+		ctx, &waverpc.GetIndexedOORSessionByTxidRequest{
+			PkScript:         composedScript,
+			SessionTxid:      sessionTxid[:],
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: assetRoot[:],
+		},
+	)
+	require.NoError(t, err)
+
+	stub.mu.Lock()
+	last, ok := stub.lastReq.(*arkrpc.GetOORSessionByTxidRequest)
+	stub.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, composedScript, last.GetScript().GetPkScript())
+
+	const proofTLVTypeTaprootAssetRoot tlv.Type = 14
+	var decodedRoot [32]byte
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(
+			proofTLVTypeTaprootAssetRoot, &decodedRoot,
+		),
+	)
+	require.NoError(t, err)
+	require.NoError(
+		t,
+		stream.DecodeP2P(
+			bytes.NewReader(
+				last.GetScript().GetTaprootSchnorr().
+					GetMessage(),
+			),
+		),
+	)
+	require.Equal(t, [32]byte(assetRoot), decodedRoot)
 }
