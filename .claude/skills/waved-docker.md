@@ -40,7 +40,7 @@ docker run --rm -p 10029:10029 waved:local \
     --lnd.host=<lnd-host>:10009 \
     --lnd.tlspath=/path/to/tls.cert \
     --lnd.macaroonpath=/path/to/admin.macaroon \
-    --server.host=<lumosd-host>:7070 \
+    --server.host=<operator-host>:7070 \
     --server.insecure=true \
     --rpc.listenaddr=0.0.0.0:10029
 ```
@@ -52,32 +52,21 @@ waved's **own** RPC listener is governed by `--rpc.notls` and
 macaroon auth and writes both credentials under the network's data directory
 (`/root/.waved/data/regtest/`). Setting one leg says nothing about the other.
 
-## Running with Full Stack
+## Running with a Full Stack
 
-The server repo (`lumos`) includes a `docker-compose.yml` that
-orchestrates the complete environment: bitcoind + 2x lnd + lumosd + waved.
+A complete regtest environment needs bitcoind, two lnd nodes, an Ark
+operator server, and `waved`. This repository only builds the `waved`
+image; the other services come from the Ark operator's own deployment
+tooling. Two things to get right when composing them:
 
-Two prerequisites bite on a fresh lumos clone, and neither is optional:
-
-1. **`LND_SOURCE` must point at an lnd source tree.** The `lnd-server` and
-   `lnd-client` services build from it, so compose refuses to even
-   interpolate the file without it: `required variable LND_SOURCE is
-   missing a value: Set LND_SOURCE to the path of your lnd source tree`.
-2. **lumos's `client` submodule must be initialized.** That submodule *is*
-   this repo, and both images reach into it: the lumosd Dockerfile copies
-   `client/go.mod`, `client/go.sum`, and `client/baselib/go.sum`, and the
-   `waved` service builds with `context: ./client`. Left uninitialized, the
-   lumosd build dies on `"/client/baselib/go.sum": not found` and the waved
-   build on `failed to read dockerfile: open Dockerfile: no such file or
-   directory`.
-
-```bash
-# From the lumos (server) repo root:
-git submodule update --init --recursive
-export LND_SOURCE=/path/to/lnd
-docker compose up -d --build
-./scripts/docker-regtest-setup.sh
-```
+1. **Build the `waved` image from this repository's root.** The Dockerfile
+   expects this repo as its build context, including `go.mod`, `go.sum`, and
+   `baselib/go.sum`. A context that is missing them fails with
+   `"/baselib/go.sum": not found`, or with `failed to read dockerfile: open
+   Dockerfile: no such file or directory` when the context is the wrong
+   directory.
+2. **Point `--server.host` at the operator service** on the compose network,
+   and pass `--server.insecure=true` for a plaintext regtest operator.
 
 Use `docker compose` (the v2 subcommand), not the standalone
 `docker-compose` binary, which is no longer shipped with Docker Desktop.
@@ -111,9 +100,8 @@ REST ingress lands. Running on mainnet at all also requires
 
 `--server.localmailboxid` and `--server.remotemailboxid` no longer exist.
 The daemon derives both mailbox identifiers itself, and passing either one
-now aborts startup with `unknown flag: --server.localmailboxid`. Anything
-still handing those to waved (lumos's `docker-compose.yml` on `master`
-included) needs them deleted, not renamed.
+now aborts startup with `unknown flag: --server.localmailboxid`. Any
+compose file still handing those to waved needs them deleted, not renamed.
 
 Environment variables use `WAVED_` prefix with dots replaced by underscores:
 `WAVED_NETWORK=regtest`, `WAVED_WALLET_TYPE=lnd`, `WAVED_DEBUGLEVEL=trace`,
@@ -186,8 +174,7 @@ That service only exists in a daemon built with **both** the `wavewalletrpc`
 and `swapruntime` tags. Either one alone is not enough:
 `cmd/waved/wavewalletrpc_stub.go` is built under
 `!wavewalletrpc || !swapruntime`, and the stub registers nothing. Against a
-default-tag daemon, which is what an unqualified `docker build` and therefore
-lumos's compose produce, they all fail with:
+default-tag daemon, which is what an unqualified `docker build` produces, they all fail with:
 
 ```
 daemon was not built with -tags wavewalletrpc; rebuild with `make build-wavewalletrpc` or see docs/wavewalletrpc_build.md
@@ -238,7 +225,8 @@ docker compose logs -f waved
 # Increase verbosity:
 #   - daemon env var:  WAVED_DEBUGLEVEL=trace
 #   - daemon flag:     --debuglevel=trace
-#   - lumos compose:   WAVED_DEBUG=trace, which is a compose interpolation
-#     variable feeding --debuglevel=${WAVED_DEBUG:-debug}, not a waved
-#     env var. Setting WAVED_DEBUG on the daemon directly does nothing.
+#   - compose file:    WAVED_DEBUG=trace, if the file defines a compose
+#     interpolation variable feeding --debuglevel=${WAVED_DEBUG:-debug}.
+#     It is not a waved env var, so setting WAVED_DEBUG on the daemon
+#     directly does nothing.
 ```
