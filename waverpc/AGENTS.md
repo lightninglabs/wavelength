@@ -73,8 +73,9 @@ the wallet activity projector to correlate the waiting operation.
 - Asset quantities use `uint64` asset units and remain separate from Bitcoin
   carrier satoshis. `ListVTXOs.asset_ref` accepts canonical SDK references and
   filters stored and pending-round entries alike. `GetBalance.asset_balances`
-  reports confirmed live holdings by asset; those carriers are excluded from
-  the Bitcoin spendable balance. Listing responses expose the commitment root,
+  reports holdings by asset: live ones, and ones pending a spend or mid
+  unilateral exit in their own fields. Their carriers are excluded from every
+  Bitcoin balance field. Listing responses expose the commitment root,
   but never the sealed transfer package.
 - `NewReceiveScriptRequest.identity_key` registers the daemon's durable
   identity key for a restart-stable protocol destination, such as an Ark
