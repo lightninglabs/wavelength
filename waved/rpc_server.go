@@ -41,6 +41,7 @@ import (
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/unroll"
 	"github.com/lightninglabs/wavelength/unrollplan"
 	"github.com/lightninglabs/wavelength/vtxo"
@@ -135,6 +136,24 @@ type RPCServer struct {
 	// carrier float lease without booting a mailbox transport.
 	oorCarrierLeaseOverride func(context.Context, btcutil.Amount,
 		string) (*oor.OORCarrierLease, error)
+
+	// assetOORTransferBuilderOverride lets focused RPC tests substitute
+	// tapassets.BuildOORTransfer without booting a full Taproot Assets
+	// backend.
+	assetOORTransferBuilderOverride func(context.Context,
+		tapassets.OORTransferRequest) (*tapassets.OORTransfer, error)
+
+	// assetVTXOPieceDecoderOverride lets focused RPC tests substitute
+	// tapassets.DecodeAssetVTXOClaimInputs without constructing a signed
+	// Taproot Assets transfer package.
+	assetVTXOPieceDecoderOverride func([]byte, wire.OutPoint) (
+		[]tapassets.AssetVTXOClaimInput, error)
+
+	// assetCustomInputVerifierOverride lets focused RPC unit tests inject
+	// a custom pre-lease proof verifier instead of running the embedded
+	// Taproot Assets verifier against synthetic test fixtures. Nil in
+	// production.
+	assetCustomInputVerifierOverride customAssetInputVerifierFunc
 }
 
 // NewRPCServer creates a new RPCServer backed by the given Server.
@@ -346,7 +365,8 @@ func classifyCustomOORInputs(inputs []*waverpc.CustomOORInput) ([]wire.OutPoint,
 			len(input.GetPkScript()) > 0 ||
 			len(input.GetExternalSignatures()) > 0 ||
 			input.GetPreserveSourceOwners() ||
-			len(input.GetPayoutSignatures()) > 0
+			len(input.GetPayoutSignatures()) > 0 ||
+			customInputHasAssetFields(input)
 		if explicit {
 			hasCustom = true
 		} else {
@@ -3284,6 +3304,9 @@ func (r *RPCServer) SendOOR(ctx context.Context, req *waverpc.SendOORRequest) (
 		return nil, status.Errorf(codes.InvalidArgument,
 			"admission_deadline_unix_nanos must not be negative")
 	}
+	if err := rejectPlainOORAssetFields(req.CustomInputs); err != nil {
+		return nil, err
+	}
 
 	if req.GetIdempotencyKey() != "" && !req.DryRun {
 		phaseStart := time.Now()
@@ -3761,6 +3784,9 @@ func (r *RPCServer) PrepareOOR(ctx context.Context,
 		return nil, status.Errorf(codes.InvalidArgument, "custom "+
 			"inputs are required")
 	}
+	if err := rejectPlainOORAssetFields(req.GetCustomInputs()); err != nil {
+		return nil, err
+	}
 	_, err := checkCooperativeIntent(
 		req.CustomInputs, []*waverpc.Output{req.Recipient}, false,
 	)
@@ -3932,6 +3958,11 @@ func (r *RPCServer) SignOORCustomInput(ctx context.Context,
 	if req.GetCustomInput() == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "custom "+
 			"input is required")
+	}
+	if err := rejectPlainOORAssetFields(
+		[]*waverpc.CustomOORInput{req.GetCustomInput()},
+	); err != nil {
+		return nil, err
 	}
 
 	if r.server.vtxoStore == nil {

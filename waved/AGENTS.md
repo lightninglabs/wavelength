@@ -821,21 +821,48 @@ background-window guide for legacy-reference and device acceptance limits.
 
 `RPCServer.SendAssetOOR` (daemon RPC guarded by `entityOOR:write`; no top-level
 user CLI command, though reachable via the generated devrpc registry
-`wavecli dev daemon send-asset-oor`) sends Taproot Assets out-of-round. It
-validates the request, operator terms (asset admission + `OORCarrierPubKey`),
-and destination policy (`arkscript.ValidatePolicy`), checks idempotency against
-canonical v2/v3 `oor.OutgoingAssetReplay` identity, reserves up to
-`tapassets.MaxOORAssetInputs` live asset VTXOs via
+`wavecli dev daemon send-asset-oor`) sends Taproot Assets out-of-round from
+either wallet-selected asset VTXOs or explicit `custom_inputs` (at most
+`tapassets.MaxOORAssetInputs` = 8). It validates the request, operator terms
+(asset admission + `OORCarrierPubKey`), and destination policy
+(`arkscript.ValidatePolicy`), parses `custom_inputs` before checking
+idempotency against canonical v2/v3/v4 `oor.OutgoingAssetReplay` identity (v4
+binds custom outpoints and spend-path hashes), and returns `spent_outpoints` on
+submitted sends, `dry_run` previews, and v4 replays.
+
+For wallet-selected sends, it reserves live asset VTXOs via
 `SelectAndLockAssetVTXOsRequest` (with a single deferred detached-context
-unlock on failure), leases an operator carrier float via authenticated
-`LeaseOORCarrier`, plans carrier allocation (`oortx.PlanAssetCarriers`,
-reclaiming all spent asset carriers into operator float change with no sender
-Bitcoin change output), builds the asset transitions on
-`s.assetClient` (`tapassets.BuildOORTransfer`) against lineage-scoped input
-proof verifiers and current-operator checkpoint leaves, attaches composed
-tapleaf scripts onto `oor.PreparedSubmitPackage`, and hands it to
-`OORRegistryActor`. Incoming asset OOR outputs resolve their signing key via
-uncomposed `RoutingPkScript()` (`ResolveOwnedReceiveScriptKey` and
+unlock on failure). For explicit `custom_inputs` (`waved/asset_oor_custom.go`),
+`dry_run` and real sends share `prepareCustomAssetOORInputs`: locally stored
+rows must be `VTXOStatusLive` with stored asset metadata (rejecting `Spent`,
+`Spending`, `Forfeited`, `Expired`, `UnilateralExit`, and plain/unannotated
+rows) and are reserved through `SelectAndLockAssetVTXOsRequest.Outpoints` so
+they carry real manager epochs; unstored inline inputs resolve commitment
+lineage and OOR packages from local session packages (`GetPackage` → root
+descriptors) or chain-authenticated indexer lookups
+(`ListVTXOsByScriptsTaproot` verified via `expiryAuthenticator` and live
+unspent candidate status); chosen spend paths must match a 2-of-2 local wallet
++ operator leaf with exact canonical BIP 341 control block, `RequiredLockTime`,
+`RequiredSequence`, non-CSV structure, and valid SHA256 preimage for hashlock
+leaves; CLTV maturity, claim-before-refund locktime safety, asset group trust,
+proof-path transfer room (`ValidateOORPathCapacity`), creating output
+amount/script/root binding, and Taproot Asset proofs (`VerifyOORAssetVTXO` /
+`VerifyAnchorProofPaths`) are verified before leasing an operator carrier
+float; `reclaimed_carrier_sat` and `spent_outpoints` are returned on both
+submit and `dry_run`; and `preserve_source_owners`, `payout_signatures`, and
+`external_signatures` are rejected with `InvalidArgument` before idempotency
+replay. Plain Bitcoin OOR RPCs (`SendOOR` before replay and including
+`dry_run`, `PrepareOOR`, `SignOORCustomInput`) reject `CustomOORInput` asset
+fields with `InvalidArgument`.
+
+Both paths lease an operator carrier float via authenticated `LeaseOORCarrier`,
+plan carrier allocation (`oortx.PlanAssetCarriers`, reclaiming all spent asset
+carriers into operator float change with no sender Bitcoin change output),
+build the asset transitions on `s.assetClient` (`tapassets.BuildOORTransfer`)
+against lineage-scoped input proof verifiers and current-operator checkpoint
+leaves, attach composed tapleaf scripts onto `oor.PreparedSubmitPackage`, and
+hand it to `OORRegistryActor`. Incoming asset OOR outputs resolve their signing
+key via uncomposed `RoutingPkScript()` (`ResolveOwnedReceiveScriptKey` and
 `ScopedVTXOQueryBuilder`), verify the sealed Ark package synchronously outside
 the actor DB write transaction (`Server.incomingAssetVerifier` →
 `tapassets.VTXOVerifier.VerifyOORAssetVTXO`, wired as `nil` when assets are

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -23,6 +22,7 @@ import (
 	"github.com/lightninglabs/tap-sdk/customanchor"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/baselib/actor"
+	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
@@ -159,10 +159,12 @@ func (s *Server) verifyIncomingAssetOOR(ctx context.Context,
 }
 
 // SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
-// between the client and operator. It merges up to eight live asset VTXOs of
-// the requested asset, leases an operator carrier float to fund the new asset
-// leaves, reclaims spent asset carriers into the operator's carrier pool, and
-// submits the pre-committed transfer to the durable OOR actor.
+// between the client and operator. When custom_inputs is omitted, it selects
+// and reserves up to eight live wallet asset VTXOs of the requested asset.
+// When custom_inputs is non-empty, it validates each explicit input's policy,
+// canonical spend path, spendability, locktime maturity, and Taproot Asset
+// proofs before leasing an operator carrier float and submitting the
+// pre-committed transfer to the durable OOR actor.
 //
 //nolint:funlen // Keep the asset OOR orchestration linear and auditable.
 func (r *RPCServer) SendAssetOOR(ctx context.Context,
@@ -221,10 +223,17 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		return nil, err
 	}
 
+	customInputs := req.GetCustomInputs()
+	customOutpoints, customReplayInputs, err :=
+		parseCustomAssetReplayInputs(customInputs)
+	if err != nil {
+		return nil, err
+	}
+
 	if req.GetIdempotencyKey() != "" && !req.GetDryRun() {
 		replay, handled, err := r.replaySendAssetOORByIdempotencyKey(
 			ctx, req.GetIdempotencyKey(), assetRef, req.GetAmount(),
-			recipientPolicy,
+			recipientPolicy, customReplayInputs,
 		)
 		if err != nil {
 			return nil, err
@@ -241,6 +250,13 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 	}
 
 	if req.GetDryRun() {
+		if len(customInputs) > 0 {
+			return r.previewCustomAssetOOR(
+				ctx, parsedRef, req.GetAmount(), terms.PubKey,
+				terms.VTXOExitDelay, customInputs,
+			)
+		}
+
 		return r.previewSendAssetOOR(ctx, assetRef, req.GetAmount())
 	}
 
@@ -253,40 +269,27 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"initialized")
 	}
 
-	wRef, err := r.walletActor()
-	if err != nil {
-		return nil, err
+	policy := arkscript.CheckpointPolicy{
+		OperatorKey: terms.PubKey,
+		CSVDelay:    terms.VTXOExitDelay,
 	}
 
-	selectFuture := wRef.Ask(ctx, &wallet.SelectAndLockAssetVTXOsRequest{
-		AssetRef:     assetRef,
-		TargetAmount: req.GetAmount(),
-		MaxInputs:    tapassets.MaxOORAssetInputs,
-	})
-	selectResp, err := selectFuture.Await(ctx).Unpack()
-	if err != nil {
-		if isAwaitContextError(ctx, err) {
-			r.cleanupCanceledAssetSelection(ctx, selectFuture)
-		}
+	var (
+		lockedCompat        *wallet.SelectAndLockVTXOsResponse
+		handoffDone         bool
+		customInputsRelease func()
+		builtInputs         *assetOORInputs
+		totalAssetSelected  uint64
+	)
 
-		return nil, status.Errorf(vtxoAdmissionCode(err), "asset VTXO "+
-			"selection failed: %v", err)
-	}
-
-	lockedAsset, ok := selectResp.(*wallet.SelectAndLockAssetVTXOsResponse)
-	if !ok {
-		return nil, status.Errorf(codes.Internal, "unexpected "+
-			"response type: %T", selectResp)
-	}
-
-	// Build a compatible SelectAndLockVTXOsResponse so error and canceled-
-	// await cleanup reuse the exact same unlock helpers as SendOOR. Use a
-	// single deferred unlock on a detached bounded context so a cancelled
-	// request context can never leak locked VTXOs.
-	lockedCompat := toCompatLockedVTXOs(lockedAsset)
-	handoffDone := false
 	defer func() {
 		if handoffDone {
+			return
+		}
+		if customInputsRelease != nil {
+			customInputsRelease()
+		}
+		if lockedCompat == nil {
 			return
 		}
 		unlockCtx, cancel := context.WithTimeout(
@@ -297,26 +300,46 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		r.unlockSelectedVTXOsBestEffort(unlockCtx, lockedCompat)
 	}()
 
-	policy := arkscript.CheckpointPolicy{
-		OperatorKey: terms.PubKey,
-		CSVDelay:    terms.VTXOExitDelay,
+	if len(customInputs) > 0 {
+		// Guard against concurrent callers double-signing the same
+		// custom outpoints while validation, locking, leasing, and
+		// submission run. Any locally stored Live inputs are also
+		// reserved through the VTXO manager below so their actor state
+		// transitions Live -> Spending -> Spent with a real epoch.
+		release, err := r.reserveCustomInputs(customOutpoints)
+		if err != nil {
+			return nil, status.Errorf(codes.Aborted, "custom "+
+				"input double-use: %v", err)
+		}
+		customInputsRelease = release
+
+		builtInputs, totalAssetSelected, err =
+			r.prepareCustomAssetOORInputs(
+				ctx, parsedRef, req.GetAmount(), terms.PubKey,
+				terms.VTXOExitDelay, customInputs,
+			)
+		if err != nil {
+			return nil, err
+		}
+
+		lockedCompat, err = r.lockExactAssetOORInputs(
+			ctx, builtInputs.storedOutpoints,
+			builtInputs.transferInputs,
+		)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		builtInputs, lockedCompat, totalAssetSelected, err =
+			r.selectWalletAssetOORInputs(
+				ctx, assetRef, req.GetAmount(), terms.PubKey,
+			)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	if err := trustAssetGroup(
-		r.server.embeddedAssets, assetRef,
-	); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "trust asset "+
-			"group: %v", err)
-	}
-
-	builtInputs, err := r.loadAssetOORInputs(
-		ctx, assetRef, terms.PubKey, lockedAsset.SelectedVTXOs,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	assetChange := lockedAsset.TotalAssetSelected - req.GetAmount()
+	assetChange := totalAssetSelected - req.GetAmount()
 	newAssetLeafCount := 1
 	if assetChange > 0 {
 		newAssetLeafCount = 2
@@ -415,11 +438,8 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 			"transfer digest: %v", err)
 	}
 
-	tapWallet := tapsdk.NewWallet(
-		r.server.assetClient, tapsdk.Network(r.server.cfg.Network),
-	)
-	builtTransfer, err := tapassets.BuildOORTransfer(
-		ctx, tapWallet, tapassets.OORTransferRequest{
+	builtTransfer, err := r.buildAssetOORTransfer(
+		ctx, tapassets.OORTransferRequest{
 			AssetRef:         parsedRef,
 			Digest:           digest,
 			CheckpointPolicy: policy,
@@ -515,6 +535,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 				AssetChangeAmount: assetChange,
 				RecipientPolicy:   recipientPolicy,
 				TaprootAssetRoot:  &recipientAssetRoot,
+				CustomInputs:      customReplayInputs,
 			},
 		)
 		if err != nil {
@@ -553,7 +574,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		if isAwaitContextError(ctx, err) {
 			handoffDone = true
 			r.cleanupSubmittedOORStart(
-				ctx, future, lockedCompat, nil,
+				ctx, future, lockedCompat, customInputsRelease,
 			)
 
 			code := codes.Canceled
@@ -582,13 +603,15 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 
 	if resp.Existing {
 		// Leave handoffDone false so the deferred cleanup releases the
-		// discarded selection, do not emit a second submitted metric,
-		// and return the stored attempt's identity and summary.
+		// discarded selection and custom input lock, do not emit a
+		// second submitted metric, and return the stored attempt's
+		// identity and summary.
 		if req.GetIdempotencyKey() != "" {
 			replay, handled, replayErr := r.
 				replaySendAssetOORByIdempotencyKey(
 					ctx, req.GetIdempotencyKey(), assetRef,
 					req.GetAmount(), recipientPolicy,
+					customReplayInputs,
 				)
 			if replayErr != nil {
 				return nil, replayErr
@@ -604,11 +627,31 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		}, nil
 	}
 
+	// Synchronous submission succeeded: release the in-memory custom-input
+	// guard now (matching SendOOR) while handing off any VTXO-manager
+	// reservations (both wallet-selected and stored Live custom inputs) to
+	// the durable OOR session actor.
+	if customInputsRelease != nil {
+		customInputsRelease()
+	}
 	handoffDone = true
+
+	spentOutpoints := transferInputOutpointStrings(
+		builtInputs.transferInputs,
+	)
+	var maxCustomLocktime uint32
+	for i := range builtInputs.transferInputs {
+		sp := builtInputs.transferInputs[i].CustomSpend
+		if sp != nil && sp.RequiredLockTime > maxCustomLocktime {
+			maxCustomLocktime = sp.RequiredLockTime
+		}
+	}
 
 	r.server.log.InfoS(ctx, "Asset OOR transfer submitted",
 		slog.String("session_id", resp.SessionID.String()),
 		slog.Bool("existing_session", false),
+		slog.Bool("custom_inputs", len(customInputs) > 0),
+		slog.Uint64("max_custom_locktime", uint64(maxCustomLocktime)),
 		slog.String("asset_ref", assetRef),
 		slog.Uint64("asset_amount", req.GetAmount()),
 		slog.Uint64("asset_change_amount", assetChange),
@@ -638,17 +681,19 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		assetChange,
 		int64(carrierPlan.ReclaimedCarriers),
 		matchedRecipient,
+		spentOutpoints,
 	), nil
 }
 
 // buildSendAssetOORSubmittedResponse constructs the SendAssetOORResponse for a
 // newly submitted transfer, including the recipient's Taproot Asset commitment
-// root and composed P2TR output script, and the carrier value the transfer
-// reclaims into the operator's carrier float.
+// root, composed P2TR output script, reclaimed carrier sats, and spent asset
+// input outpoints.
 func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 	recipientOP wire.OutPoint, selectedInputCount uint32,
 	assetChange uint64, reclaimedCarrierSat int64,
-	recipient oortx.RecipientOutput) *waverpc.SendAssetOORResponse {
+	recipient oortx.RecipientOutput,
+	spentOutpoints []string) *waverpc.SendAssetOORResponse {
 
 	resp := &waverpc.SendAssetOORResponse{
 		Status:              "submitted",
@@ -658,6 +703,7 @@ func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 		AssetChangeAmount:   assetChange,
 		ReclaimedCarrierSat: reclaimedCarrierSat,
 		RecipientPkScript:   bytes.Clone(recipient.PkScript),
+		SpentOutpoints:      spentOutpoints,
 	}
 	if recipient.Asset != nil {
 		resp.TaprootAssetRoot = bytes.Clone(recipient.Asset.Root[:])
@@ -666,13 +712,145 @@ func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 	return resp
 }
 
+// buildAssetOORTransfer constructs the sealed Taproot Asset OOR transfer using
+// the daemon's embedded asset client, or the test override when configured.
+func (r *RPCServer) buildAssetOORTransfer(ctx context.Context,
+	req tapassets.OORTransferRequest) (*tapassets.OORTransfer, error) {
+
+	if r.assetOORTransferBuilderOverride != nil {
+		return r.assetOORTransferBuilderOverride(ctx, req)
+	}
+
+	tapWallet := tapsdk.NewWallet(
+		r.server.assetClient, tapsdk.Network(r.server.cfg.Network),
+	)
+
+	return tapassets.BuildOORTransfer(ctx, tapWallet, req)
+}
+
+// decodeAssetVTXOPieces decodes a VTXO's sealed Ark asset package and verifies
+// that its piece amounts sum cleanly to expectedAmount.
+func (r *RPCServer) decodeAssetVTXOPieces(sealedPackage []byte,
+	outpoint wire.OutPoint, expectedAmount uint64) (
+	[]tapassets.AssetVTXOClaimInput, error) {
+
+	decode := tapassets.DecodeAssetVTXOClaimInputs
+	if r.assetVTXOPieceDecoderOverride != nil {
+		decode = r.assetVTXOPieceDecoderOverride
+	}
+
+	pieces, err := decode(sealedPackage, outpoint)
+	if err != nil {
+		return nil, fmt.Errorf("decode asset VTXO %s package: %w",
+			outpoint, err)
+	}
+
+	var pieceTotal uint64
+	for _, piece := range pieces {
+		if piece.Amount > math.MaxUint64-pieceTotal {
+			return nil, fmt.Errorf("asset VTXO %s piece amount "+
+				"overflow", outpoint)
+		}
+		pieceTotal += piece.Amount
+	}
+	if pieceTotal != expectedAmount {
+		return nil, fmt.Errorf("asset VTXO %s package has %d "+
+			"units, want %d", outpoint, pieceTotal, expectedAmount)
+	}
+
+	return pieces, nil
+}
+
+// defaultCollabOwnerLeaf derives the standard 2-of-2 collaborative tapleaf
+// script and encoded semantic policy for clientKey and operatorKey.
+func defaultCollabOwnerLeaf(clientKey, operatorKey *btcec.PublicKey) ([]byte,
+	[]byte, error) {
+
+	collabLeaf, err := arkscript.MultiSigCollabTapLeaf(
+		clientKey, operatorKey,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("derive collab leaf: %w", err)
+	}
+	ownerLeafPolicy, err := arkscript.LeafTemplate{
+		Node: &arkscript.Multisig{
+			Keys: []*btcec.PublicKey{
+				clientKey,
+				operatorKey,
+			},
+		},
+	}.Encode()
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode collab leaf policy: %w",
+			err)
+	}
+
+	return collabLeaf.Script, ownerLeafPolicy, nil
+}
+
+// selectWalletAssetOORInputs selects and locks live wallet asset VTXOs, trusts
+// the asset group, and loads the selected descriptors for SendAssetOOR. When an
+// error occurs after selection, the returned SelectAndLockVTXOsResponse is
+// populated so the caller's deferred cleanup releases the reserved outpoints.
+func (r *RPCServer) selectWalletAssetOORInputs(ctx context.Context,
+	assetRef string, amount uint64, operatorKey *btcec.PublicKey) (
+	*assetOORInputs, *wallet.SelectAndLockVTXOsResponse, uint64, error) {
+
+	wRef, err := r.walletActor()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	selectFuture := wRef.Ask(ctx, &wallet.SelectAndLockAssetVTXOsRequest{
+		AssetRef:     assetRef,
+		TargetAmount: amount,
+		MaxInputs:    tapassets.MaxOORAssetInputs,
+	})
+	selectResp, err := selectFuture.Await(ctx).Unpack()
+	if err != nil {
+		if isAwaitContextError(ctx, err) {
+			r.cleanupCanceledAssetSelection(ctx, selectFuture)
+		}
+
+		return nil, nil, 0, status.Errorf(vtxoAdmissionCode(err),
+			"asset VTXO selection failed: %v", err)
+	}
+
+	lockedAsset, ok := selectResp.(*wallet.SelectAndLockAssetVTXOsResponse)
+	if !ok {
+		return nil, nil, 0, status.Errorf(codes.Internal, "unexpected "+
+			"response type: %T", selectResp)
+	}
+
+	lockedCompat := toCompatLockedVTXOs(lockedAsset)
+	if err := trustAssetGroup(
+		r.server.embeddedAssets, assetRef,
+	); err != nil {
+
+		statusErr := status.Errorf(codes.InvalidArgument, "trust "+
+			"asset group: %v", err)
+
+		return nil, lockedCompat, 0, statusErr
+	}
+
+	builtInputs, err := r.loadAssetOORInputs(
+		ctx, assetRef, operatorKey, lockedAsset.SelectedVTXOs,
+	)
+	if err != nil {
+		return nil, lockedCompat, 0, err
+	}
+
+	return builtInputs, lockedCompat, lockedAsset.TotalAssetSelected, nil
+}
+
 // assetOORInputs bundles the per-input representations built from selected
 // asset VTXOs for tapassets.BuildOORTransfer, carrier planning, and the OOR
 // session actor.
 type assetOORInputs struct {
-	assetInputs    []tapassets.OORAssetInput
-	transferInputs []oor.TransferInput
-	carriers       []oortx.CarrierInput
+	assetInputs     []tapassets.OORAssetInput
+	transferInputs  []oor.TransferInput
+	carriers        []oortx.CarrierInput
+	storedOutpoints []wire.OutPoint
 }
 
 // loadAssetOORInputs loads the full descriptors, asset pieces, proof
@@ -698,7 +876,7 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 				"selected asset VTXO %s: %v", sv.Outpoint, err)
 		}
 		if desc == nil || desc.TaprootAssetRoot == nil ||
-			!strings.EqualFold(desc.TaprootAssetRef, assetRef) ||
+			!assetRefsEquivalent(desc.TaprootAssetRef, assetRef) ||
 			desc.TaprootAssetAmount == 0 ||
 			len(desc.TaprootAssetSealedPackage) == 0 {
 			return nil, status.Errorf(codes.FailedPrecondition,
@@ -711,29 +889,13 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 				sv.Outpoint)
 		}
 
-		pieces, err := tapassets.DecodeAssetVTXOClaimInputs(
+		pieces, err := r.decodeAssetVTXOPieces(
 			desc.TaprootAssetSealedPackage, desc.Outpoint,
+			desc.TaprootAssetAmount,
 		)
 		if err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition,
-				"decode asset VTXO %s package: %v", sv.Outpoint,
-				err)
-		}
-
-		var pieceTotal uint64
-		for _, piece := range pieces {
-			if piece.Amount > math.MaxUint64-pieceTotal {
-				return nil, status.Errorf(codes.Internal,
-					"asset VTXO %s piece amount overflow",
-					sv.Outpoint)
-			}
-			pieceTotal += piece.Amount
-		}
-		if pieceTotal != desc.TaprootAssetAmount {
-			return nil, status.Errorf(codes.FailedPrecondition,
-				"asset VTXO %s package has %d units, want %d",
-				sv.Outpoint, pieceTotal,
-				desc.TaprootAssetAmount)
+				"%v", err)
 		}
 
 		vtxoPolicy := bytes.Clone(desc.PolicyTemplate)
@@ -754,26 +916,12 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 			checkpointOperatorKey = desc.OperatorKey
 		}
 
-		collabLeaf, err := arkscript.MultiSigCollabTapLeaf(
+		ownerLeafScript, ownerLeafPolicy, err := defaultCollabOwnerLeaf(
 			desc.ClientKey.PubKey, checkpointOperatorKey,
 		)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "derive "+
-				"collab leaf for asset VTXO %s: %v",
-				sv.Outpoint, err)
-		}
-		ownerLeafPolicy, err := arkscript.LeafTemplate{
-			Node: &arkscript.Multisig{
-				Keys: []*btcec.PublicKey{
-					desc.ClientKey.PubKey,
-					checkpointOperatorKey,
-				},
-			},
-		}.Encode()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "encode "+
-				"collab leaf policy for asset VTXO %s: %v",
-				sv.Outpoint, err)
+			return nil, status.Errorf(codes.Internal, "asset VTXO "+
+				"%s: %v", sv.Outpoint, err)
 		}
 
 		verifier, err := r.buildAssetInputProofVerifier(ctx, desc)
@@ -793,7 +941,7 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 							desc.PkScript,
 						),
 					},
-					OwnerLeafScript: collabLeaf.Script,
+					OwnerLeafScript: ownerLeafScript,
 					OwnerLeafPolicy: ownerLeafPolicy,
 				},
 				Pieces:   pieces,
@@ -803,7 +951,7 @@ func (r *RPCServer) loadAssetOORInputs(ctx context.Context, assetRef string,
 		out.transferInputs = append(
 			out.transferInputs, oor.TransferInput{
 				VTXO:               desc,
-				OwnerLeafScript:    collabLeaf.Script,
+				OwnerLeafScript:    ownerLeafScript,
 				OwnerLeafPolicy:    ownerLeafPolicy,
 				VTXOPolicyTemplate: vtxoPolicy,
 				ReserveEpoch:       sv.ReserveEpoch,
@@ -846,28 +994,41 @@ func (r *RPCServer) buildAssetInputProofVerifier(ctx context.Context,
 			return nil, fmt.Errorf("resolve OOR packages for "+
 				"%s: %w", desc.Outpoint, err)
 		}
-		for _, bundle := range resolved.Packages {
-			if bundle == nil || bundle.ArkPSBT == nil ||
-				bundle.ArkPSBT.UnsignedTx == nil {
-
-				continue
-			}
-			cpTxs, err := unsignedTxsFromPSBTs(
-				bundle.FinalCheckpointPSBTs,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("decode checkpoint txs "+
-					"for session %s: %w", bundle.SessionID,
-					err)
-			}
-			packages = append(packages, tapassets.OORPackageTxs{
-				ArkTx:         bundle.ArkPSBT.UnsignedTx,
-				CheckpointTxs: cpTxs,
-			})
+		packages, err = oorPackageTxsFromBundles(resolved.Packages)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	return tapassets.NewOORProofVerifier(chainVerifier, lineage, packages)
+}
+
+// oorPackageTxsFromBundles extracts unsigned Ark and checkpoint transactions
+// from persisted OOR package bundles.
+func oorPackageTxsFromBundles(bundles []*db.OORPackageBundle) (
+	[]tapassets.OORPackageTxs, error) {
+
+	packages := make([]tapassets.OORPackageTxs, 0, len(bundles))
+	for _, bundle := range bundles {
+		if bundle == nil || bundle.ArkPSBT == nil ||
+			bundle.ArkPSBT.UnsignedTx == nil {
+
+			continue
+		}
+		cpTxs, err := unsignedTxsFromPSBTs(
+			bundle.FinalCheckpointPSBTs,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("decode checkpoint txs for "+
+				"session %s: %w", bundle.SessionID, err)
+		}
+		packages = append(packages, tapassets.OORPackageTxs{
+			ArkTx:         bundle.ArkPSBT.UnsignedTx,
+			CheckpointTxs: cpTxs,
+		})
+	}
+
+	return packages, nil
 }
 
 // requiredAssetOORLeaseSat computes the minimum operator carrier float lease
@@ -1015,8 +1176,10 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 	// operator's carrier float, so the preview reports what the sender
 	// gives up before it commits to the transfer.
 	var reclaimed btcutil.Amount
+	spentOutpoints := make([]string, 0, len(selected))
 	for _, desc := range selected {
 		reclaimed += desc.Amount
+		spentOutpoints = append(spentOutpoints, desc.Outpoint.String())
 	}
 
 	return &waverpc.SendAssetOORResponse{
@@ -1024,15 +1187,17 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 		SelectedInputCount:  uint32(len(selected)),
 		AssetChangeAmount:   totalSelected - amount,
 		ReclaimedCarrierSat: int64(reclaimed),
+		SpentOutpoints:      spentOutpoints,
 	}, nil
 }
 
 // replaySendAssetOORByIdempotencyKey returns an existing durable keyed session
 // before selecting asset VTXOs or leasing an operator carrier float, verifying
-// that the caller's asset, amount, and destination policy match the original
-// attempt.
+// that the caller's asset, amount, destination policy, and custom inputs match
+// the original attempt.
 func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
-	assetRef string, amount uint64, recipientPolicy []byte) (
+	assetRef string, amount uint64, recipientPolicy []byte,
+	customInputs []oor.OutgoingAssetReplayCustomInput) (
 	*waverpc.SendAssetOORResponse, bool, error) {
 
 	attempt, found, err := r.findOutgoingOORSessionByIdempotencyKey(
@@ -1064,9 +1229,12 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 			return nil, true, status.Errorf(codes.DataLoss,
 				"decode asset OOR dispatch request: %v", err)
 		}
-		if replay.AssetRef != assetRef ||
+		if !assetRefsEquivalent(replay.AssetRef, assetRef) ||
 			replay.AssetAmount != amount ||
-			!bytes.Equal(replay.RecipientPolicy, recipientPolicy) {
+			!bytes.Equal(replay.RecipientPolicy, recipientPolicy) ||
+			!outgoingAssetReplayCustomInputsEqual(
+				replay.CustomInputs, customInputs,
+			) {
 			return nil, true, status.Errorf(codes.AlreadyExists,
 				"idempotency key already identifies a "+
 					"different asset OOR request")
@@ -1099,6 +1267,17 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 		resp.SelectedInputCount = replay.SelectedInputCount
 		resp.AssetChangeAmount = replay.AssetChangeAmount
 		resp.SenderBtcChangeSat = replay.SenderBtcChangeSat
+		if len(replay.CustomInputs) > 0 {
+			resp.SpentOutpoints = make(
+				[]string, 0, len(replay.CustomInputs),
+			)
+			for _, ci := range replay.CustomInputs {
+				resp.SpentOutpoints = append(
+					resp.SpentOutpoints,
+					ci.Outpoint.String(),
+				)
+			}
+		}
 		if replay.TaprootAssetRoot != nil {
 			resp.TaprootAssetRoot = bytes.Clone(
 				replay.TaprootAssetRoot[:],
