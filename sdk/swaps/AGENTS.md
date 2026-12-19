@@ -394,3 +394,43 @@ config validation bind the returned principal to it. Schema 3 retains this
 amount in immutable pay authorization before remote admission and reloads it on
 session reconstruction. Fixed invoices normalize to the existing zero-override
 wire contract. See [amountless invoices](../../docs/amountless-invoices.md).
+
+## In-Ark Taproot Asset Invoices
+
+Same-Ark direct vHTLC BOLT-11 Taproot Asset invoices settle inside one Ark
+instance without external Lightning routing:
+
+- Optional extension interfaces keep existing mock `DaemonConn`,
+  `SwapServerConn`, and `InvoiceCreator` implementations source-compatible:
+  `AssetDaemonConn` (implemented by `*sdk/ark.Client` and forwarded by
+  `swapclientserver`'s `liveOperatorDaemonConn`), `AssetSwapServerConn`
+  (implemented by `*GRPCSwapServerConn`), and `InArkAssetInvoiceCreator`
+  (implemented by `*InvoiceGenerator` and `*DirectInvoiceCreator`).
+- Receiver (`StartReceiveAssetInArk` / `ReceiveAssetInArk`): registers an
+  in-Ark-only receive intent via `RequestAssetChannelID`, creates a signed,
+  amountless, route-hint-free BOLT-11 invoice via
+  `CreateInArkAssetInvoiceWithKey`, composes the accepted vHTLC policy with
+  `event.TaprootAssetRoot`, requires cryptographically verified funding via
+  `WaitIndexedAssetVTXO` before arming recovery or releasing the preimage, and
+  claims via `composedPolicy.ClaimPath(preimage)` +
+  `SendAssetOORWithCustomInputs`. The verified sealed Ark asset package is kept
+  in memory and re-fetched via `WaitIndexedAssetVTXO` on restart.
+- Sender (`QuotePayInArkAsset` / `StartPayInArkAsset` / `PayInArkAsset`):
+  requires amountless invoices and explicit caller confirmation of expected
+  `assetRef` and `assetAmount`, funds via
+  `SendAssetOORWithPolicyOptionsDetails`, verifies `RecipientPkScript` matches
+  `composedPolicy.PkScript()`, resolves carrier satoshis via
+  `WaitIndexedVTXOWithAssetRoot`, arms asset refund recovery, publishes
+  composed metadata via `PublishInArkHTLC` with a `publish-in-ark-htlc` owner
+  proof, observes claim preimages via `WaitIndexedVTXOWithAssetRoot` +
+  `GetIndexedOORSessionWithPolicy`, and refunds at `RefundLocktime` using a
+  verified sealed package from `WaitIndexedAssetVTXO` +
+  `composedPolicy.RefundWithoutReceiverPath()` +
+  `SendAssetOORWithCustomInputs`.
+- Plain Bitcoin `QuotePayViaLightning*` / `StartPayViaLightning*` reject asset
+  server responses, and receive sessions reject cross-rail Bitcoin/asset HTLC
+  events.
+- Schema 6 adds `asset_ref`, `asset_amount`, and `taproot_asset_root` to
+  `receive_swaps` and `pay_swaps`, plus `htlc_published` to `pay_swaps` so
+  restarts between `SendAssetOOR` and `PublishInArkHtlc` retry publication
+  idempotently.
