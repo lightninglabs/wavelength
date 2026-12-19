@@ -548,12 +548,16 @@ round whose state cannot be read fails the check with neither error. If the
 package or the join fails, the round is dropped so a retry is not refused.
 
 `ReserveAssetDepositClaimRequest` reserves a deposit for a claim. The actor
-refuses it with `ErrBoardingInFlight` while a tracked round spends the
-deposit, and afterwards refuses to board the deposit with
-`ErrDepositClaimed`. Both checks run in the actor's turn, so a claim and a
-round never both spend one deposit. Reservations live in memory; the caller
-records the claim durably before publishing it and refuses to board a
-recorded claim.
+refuses it with `ErrBoardingInFlight` while a tracked round that has not yet
+signed spends the deposit, and afterwards refuses to board the deposit with
+`ErrDepositClaimed`. Both checks run in the actor's turn, so no new round
+takes a claimed deposit. A round in `InputSigSentState` does not block the
+reservation: its operator holds the input signature and may never broadcast
+or answer, and the caller claims only once the deposit's exit leaf opens.
+That claim and the round's commitment spend the same outpoint, so at most
+one confirms; the caller retires the claim if the round confirms.
+Reservations live in memory; the caller records the claim durably before
+publishing it and refuses to board a recorded claim.
 
 ## Bounded survivor replacements
 
