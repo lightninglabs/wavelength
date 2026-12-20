@@ -1136,6 +1136,11 @@ func (s *PeerRPCServer) CooperativeClose(ctx context.Context,
 		settlement, err := s.cfg.Close.CompleteCooperativeClose(
 			ctx, id, closeReq, template.Proposal(),
 		)
+		if errors.Is(err, ErrCooperativeCloseRejected) {
+			return nil, status.Error(
+				codes.FailedPrecondition, err.Error(),
+			)
+		}
 		if err != nil {
 			return nil, err
 		}
