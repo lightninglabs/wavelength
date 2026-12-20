@@ -177,7 +177,7 @@ func (b *statusPollFundingBackend) ChannelActive(context.Context,
 
 // CancelBacking accepts the unused cancellation edge.
 func (b *statusPollFundingBackend) CancelBacking(lndfunding.PendingChanID,
-	*wire.OutPoint) error {
+	*wire.OutPoint, *btcec.PublicKey) error {
 
 	b.cancelled.Store(true)
 
