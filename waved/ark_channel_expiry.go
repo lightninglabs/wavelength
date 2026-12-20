@@ -134,16 +134,32 @@ func (c *ClientArkChannelController) maintainPrePONRChannel(ctx context.Context,
 	service *arkchannel.Service, record arkchannel.Record,
 	now time.Time) error {
 
+	if !c.prePONRMaintained(record.Snapshot) {
+		return nil
+	}
+
+	// Until the source is bound, a started preparation may still belong
+	// to a running PromoteVTXO call. Skip the row while that call holds
+	// the window, and re-read it once the window is free.
+	if record.Snapshot.Source == nil {
+		id := record.Snapshot.Terms.ID
+		if _, busy := c.preparing.LoadOrStore(id, struct{}{}); busy {
+			return nil
+		}
+		defer c.preparing.Delete(id)
+
+		var err error
+		record, err = c.Coordinator().Get(
+			ctx, record.Snapshot.Terms.ID,
+		)
+		if err != nil {
+			return err
+		}
+		if !c.prePONRMaintained(record.Snapshot) {
+			return nil
+		}
+	}
 	snapshot := record.Snapshot
-	if snapshot.Terms.Funder != c.Party() ||
-		(!snapshot.OORPreparationStarted && snapshot.Source == nil) {
-		return nil
-	}
-	if snapshot.Phase != arkchannel.PhaseRequested &&
-		snapshot.Phase != arkchannel.PhaseNegotiating &&
-		snapshot.Phase != arkchannel.PhaseCancelling {
-		return nil
-	}
 
 	controller := c.prePONROOR
 	if controller == nil {
@@ -262,6 +278,26 @@ func (c *ClientArkChannelController) maintainPrePONRChannel(ctx context.Context,
 	_, err = service.ResumeChannelAction(ctx, snapshot.Terms.ID)
 
 	return err
+}
+
+// prePONRMaintained reports whether the reaper owns a row: a local-funder
+// preparation that has started but not reached the OOR commit gate.
+func (c *ClientArkChannelController) prePONRMaintained(
+	snapshot arkchannel.Snapshot) bool {
+
+	if snapshot.Terms.Funder != c.Party() ||
+		(!snapshot.OORPreparationStarted && snapshot.Source == nil) {
+		return false
+	}
+
+	switch snapshot.Phase {
+	case arkchannel.PhaseRequested, arkchannel.PhaseNegotiating,
+		arkchannel.PhaseCancelling:
+		return true
+
+	default:
+		return false
+	}
 }
 
 // prePONRExpired reports whether the durable preparation lease elapsed.
