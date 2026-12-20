@@ -58,8 +58,8 @@ func newAssetCodecTree(t *testing.T) *tree.Tree {
 	assetCtx.SetAssetRef(
 		tapsdk.AssetRefFromAssetID(tapsdk.AssetID{0xbb}).String(),
 	)
-	assetCtx.SetSigningTweak(rootInput, assetCodecHash("root-tweak"))
-	assetCtx.SetSigningTweak(leafInput, assetCodecHash("leaf-tweak"))
+	assetCtx.SetInputAssetRoot(rootInput, assetCodecHash("batch-root"))
+	assetCtx.SetInputAssetRoot(leafInput, assetCodecHash("root-output"))
 	assetCtx.SetSealedPackage(rootInput, []byte{0xaa, 0xbb})
 	assetCtx.SetSealedPackage(leafInput, []byte{0xcc})
 	assetCtx.SetNodeAssetAmount(root, 700)
@@ -111,8 +111,8 @@ func TestTreeCodecAssetRoundTrip(t *testing.T) {
 		},
 	} {
 		require.Equal(
-			t, original.AssetContext.SigningTweak(pair[0].Input),
-			decoded.AssetContext.SigningTweak(pair[1].Input),
+			t, original.AssetContext.InputAssetRoot(pair[0].Input),
+			decoded.AssetContext.InputAssetRoot(pair[1].Input),
 		)
 		require.Equal(
 			t, original.AssetContext.SealedPackage(pair[0].Input),

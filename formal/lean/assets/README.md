@@ -19,7 +19,7 @@ concrete input, and `FINDINGS.md` records it.
 | `Assets/Carrier.lean`, `Assets/CarrierTheorems.lean` | `oortx.PlanAssetCarriers`, `RequiredCarrierLeaseSat`, `waved.requiredAssetOORLeaseSat` | `plan_closed_sum`, `deltas_balance`, `plan_at_required`, `plan_below_required` |
 | `Assets/Floors.lean` | `OperatorTerms.MinVTXOAmountFloor`, `EffectiveAssetCarrierFloor`, `waved.boardingAmounts` | `effectiveFloor_zero_iff`, `boarding_split`, `dustCarrier_holds` |
 | `Assets/Ledger.lean`, `Assets/Conservation.lean` | `tapassets.validateIssuanceConservation`, `checkLeafOutputs`, `round.validateAssetForfeitConservation` | `issuance_conserved`, `issuance_complete`, `leafOutputs_sound`, `forfeit_covered` |
-| `Assets/Tree.lean` | `AssetTreeContext.Validate`, `Tree.ValidateValueConservation`, `Tree.ValidateChildScripts` | `intended_timeLocked`, `production_accepts_spendable`, `tweak_unbound` |
+| `Assets/Tree.lean` | `AssetTreeContext.Validate`, `Tree.ValidateValueConservation`, `Tree.ValidateScripts` | `intended_timeLocked`, `production_accepts_spendable`, `tweak_unbound` |
 | `Assets/Vtxo.lean` | `vtxo.CheckForfeitAdmission`, the daemon's leave callers `admitLeaveTargets` and `sweepAllTargets`, the FSM's `PendingForfeitEvent` and `SpendReserveEvent` handlers, `SelectAssetVTXOCandidates`, `tapassets.ValidateOORPathCapacity` | `asset_guard`, `admission_sound`, `select_complete`, `selection_complete`, `capacity_room` |
 | `Assets/*Vectors.lean`, `Assets/Json.lean`, `Main.lean` | Vector emitter | `vectors.jsonl` |
 | `Axioms.lean`, `axioms.txt` | Axiom audit | Only `propext`, `Quot.sound`, and `Classical.choice` |
@@ -36,10 +36,13 @@ The tree model replaces tweak bytes with what the tweak commits to: `bound`
 for `TapBranch(sweepLeaf, nodeAssetRoot)`, `spendable` for an OP_TRUE leaf
 beside the asset root, `opaque` for 32 bytes with no known preimage, and
 `short` for a wrong length. The tree theorems are true by construction: the
-transcribed checks never read a tweak's script leaves, so a spendable tweak
-passes them by definition. The evidence for the tweak finding is the Go
-replay, which builds real MuSig2 trees with real tweaks of each kind and runs
-the production checks on them.
+transcribed checks, as they stood before the fix for finding 1, never read a
+tweak's script leaves, so a spendable tweak passes them by definition. The
+evidence for the tweak finding, and for its fix, is the Go replay, which
+builds real MuSig2 trees whose outputs commit to each kind of tweak and runs
+the production checks on them. Production now records only each node's asset
+root and derives the bound tweak, so a `short` tweak is a short asset root and
+every other non-bound kind is an output the derived script does not match.
 
 Selection candidates carry their proof path depth, and the model composes
 selection with the transfer's depth check the way an out-of-round transfer
@@ -71,7 +74,7 @@ recurses into, are not modelled.
 | `required_asset`, `boarding`, `leave` | `waved` | `requiredAssetOORLeaseSat`, `boardingAmounts`, `admitLeaveTargets`, `sweepAllTargets` |
 | `issuance`, `leaf_outputs`, `path_capacity` | `tapassets` | `validateIssuanceConservation`, `checkLeafOutputs`, `ValidateOORPathCapacity` |
 | `forfeit` | `round` | `validateAssetForfeitConservation` |
-| `asset_tree` | `lib/tree` | `ValidateValueConservation`, `ValidateChildScripts` |
+| `asset_tree` | `lib/tree` | `ValidateValueConservation`, `ValidateScripts` |
 | `admission`, `fsm_pending_forfeit`, `fsm_spend_reserve`, `select`, `select_room` | `vtxo` | `CheckForfeitAdmission`, state `ProcessEvent`, `SelectAssetVTXOCandidates` |
 
 Vector IDs are `kind/index` for grids and `kind/name` for hand-picked cases.
@@ -83,12 +86,9 @@ intended rule for the leave callers.
 
 ## Known divergences
 
-| Package | Vector | Gap |
-|---------|--------|-----|
-| `lib/tree` | `asset_tree/spendable-root`, `spendable-branch`, `spendable-leaf`, `opaque-branch` | A node signing tweak is not bound to the sweep leaf and the node's asset root |
-
-Each entry records the exact difference its replay reports, so a fix, or any
-other change in behaviour on that vector, fails the replay.
+None. An open gap gets an entry here recording the exact difference its
+replay reports, so a fix, or any other change in behaviour on that vector,
+fails the replay.
 
 ## Commands
 

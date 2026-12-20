@@ -2056,10 +2056,8 @@ func signTreeWithLocalKeys(t *testing.T, vtxoTree *tree.Tree,
 		sigHash, err := node.SigHash(prevOutFetcher)
 		require.NoError(t, err)
 
-		tweak := vtxoTree.SweepTapscriptRoot
-		if vtxoTree.AssetContext != nil {
-			tweak = vtxoTree.AssetContext.SigningTweak(node.Input)
-		}
+		tweak, err := vtxoTree.SigningTweak(node)
+		require.NoError(t, err)
 
 		// Sort cosigners identically to MuSig2 key aggregation.
 		signers := append([]*btcec.PublicKey(nil), node.CoSigners...)

@@ -4305,6 +4305,16 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		return nil, fmt.Errorf("derive VTXO script: %w", err)
 	}
 	if request.AssetRef == "" {
+		// A Bitcoin VTXO never sits in an asset tree. Each asset tweak
+		// hashes an operator-sent asset root that only the asset proof
+		// binds to a real commitment, and a Bitcoin request runs no
+		// asset proof. Accepting the tree would let an operator hide a
+		// spendable leaf inside that root on this client's path.
+		if vtxoTree != nil && vtxoTree.AssetContext != nil {
+			return nil, fmt.Errorf("Bitcoin VTXO request in an " +
+				"asset tree")
+		}
+
 		return vtxoTree.ValidatePath(
 			request.SigningKey.PubKey, tree.LeafDescriptor{
 				Amount:      expectedAmount,
@@ -4314,11 +4324,10 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		)
 	}
 
+	// validateVTXOTreeBinding has already checked the asset context
+	// against the tree, through Tree.ValidateScripts.
 	if vtxoTree == nil || vtxoTree.AssetContext == nil {
 		return nil, fmt.Errorf("asset VTXO requires an asset tree")
-	}
-	if err := vtxoTree.AssetContext.Validate(vtxoTree.Root); err != nil {
-		return nil, fmt.Errorf("asset tree context: %w", err)
 	}
 	if vtxoTree.AssetContext.AssetRef() != request.AssetRef {
 		return nil, fmt.Errorf("tree asset %q does not match "+
@@ -4545,47 +4554,21 @@ func verifyVTXOTreeRoot(commitmentTx *wire.MsgTx, commitmentTxID chainhash.Hash,
 			"batch output script")
 	}
 
-	rootTweak := vtxoTree.SweepTapscriptRoot
-	if vtxoTree.AssetContext != nil {
-		err := vtxoTree.AssetContext.Validate(vtxoTree.Root)
-		if err != nil {
-			return fmt.Errorf("asset tree context: %w", err)
-		}
-		rootTweak = vtxoTree.AssetContext.SigningTweak(
-			vtxoTree.Root.Input,
-		)
-	}
-
-	// Finally, recompute the root taproot script from the tree's declared
-	// cosigner set and signing tweak and require it to equal the committed
-	// script. BatchOutput.PkScript is operator-supplied, so the byte-match
-	// above only proves the operator put the same bytes on-chain and in the
-	// tree; without this an operator could commit a taproot output whose
-	// key is not the aggregate of the declared cosigners, leaving the
-	// co-signed tree unable to ever spend it. We recompute from the
-	// declared parameters rather than trusting Root.FinalKey, which is
-	// itself operator-supplied.
-	finalKey, err := tree.ComputeFinalKey(
-		vtxoTree.Root.CoSigners, rootTweak,
-	)
-	if err != nil {
-		return fmt.Errorf("recompute tree root key: %w", err)
-	}
-	rootScript, err := txscript.PayToTaprootScript(finalKey)
-	if err != nil {
-		return fmt.Errorf("recompute tree root script: %w", err)
-	}
-	if !bytes.Equal(rootScript, committed.PkScript) {
-		return fmt.Errorf("committed output script does not match " +
-			"the recomputed tree root")
-	}
-
-	// Bind each retained parent output to the cosigners and signing tweak
-	// of the child transaction that spends it. A self-consistent outpoint
-	// chain can otherwise hide an interior output controlled by a different
-	// key.
-	if err := vtxoTree.ValidateChildScripts(); err != nil {
-		return fmt.Errorf("child output scripts: %w", err)
+	// Recompute every output the tree spends from the declared
+	// cosigners and the signing tweak of the transaction that spends it,
+	// starting with the batch output. BatchOutput.PkScript is
+	// operator-supplied, so the byte-match above only proves the operator
+	// put the same bytes on-chain and in the tree; without this an operator
+	// could commit a taproot output whose key is not the aggregate of the
+	// declared cosigners, leaving the co-signed tree unable to ever spend
+	// it, or hide an interior output controlled by a different key behind a
+	// self-consistent outpoint chain. We recompute from the declared
+	// parameters rather than trusting each FinalKey, which is itself
+	// operator-supplied. An asset tree derives each tweak from the sweep
+	// root and the node's input asset root, so no output can commit to a
+	// script path beside the sweep leaf and the asset commitment.
+	if err := vtxoTree.ValidateScripts(); err != nil {
+		return fmt.Errorf("tree output scripts: %w", err)
 	}
 
 	// BatchOutput is operator-supplied, so validate values only after the

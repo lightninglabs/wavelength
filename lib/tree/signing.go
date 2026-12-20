@@ -186,7 +186,7 @@ func NewSignerSession(signer input.MuSig2Signer,
 func newSignerSession(signer input.MuSig2Signer,
 	signerKey *keychain.KeyDescriptor, sweepTapscriptRoot []byte,
 	prevOuts txscript.PrevOutputFetcher, tree *Node,
-	tweakLookup func(*Node) []byte) (*SignerSession, error) {
+	tweakLookup func(*Node) ([]byte, error)) (*SignerSession, error) {
 
 	// Validate inputs.
 	if signer == nil {
@@ -220,10 +220,9 @@ func newSignerSession(signer input.MuSig2Signer,
 
 		taprootTweak := sweepTapscriptRoot
 		if tweakLookup != nil {
-			taprootTweak = tweakLookup(node)
-			if len(taprootTweak) == 0 {
-				return fmt.Errorf("missing taproot tweak "+
-					"for node %s", node.Input)
+			taprootTweak, err = tweakLookup(node)
+			if err != nil {
+				return err
 			}
 		}
 

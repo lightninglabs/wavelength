@@ -351,7 +351,7 @@ func TestBatchAnchorDeriveAndCommit(t *testing.T) {
 	require.NotEmpty(t, commit.PackageBytes)
 	require.Equal(t, derived.PkScript, commit.Script.PkScript)
 	require.Equal(
-		t, derived.SigningTweak, commit.RootSource.SigningTweak,
+		t, derived.AssetRoot[:], commit.RootSource.BatchAssetRoot,
 	)
 	require.Equal(t, derived.PkScript, commit.RootSource.BatchPkScript)
 
