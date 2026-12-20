@@ -159,11 +159,28 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID,
 		return nil, err
 	}
 
+	// A claim journal without a claim row means an earlier attempt
+	// prepared the claim and stopped before recording it, for example
+	// because a round held the deposit. The journal binds that attempt's
+	// destination, so a retry is held to it as a recorded claim is;
+	// otherwise a new destination reaches Prepare and fails there as an
+	// internal journal conflict.
+	pinned := claim != nil
+	if !pinned {
+		pinned, err = d.claimer.HasJournal(
+			ctx, assetClaimJournalPrefix+requestID,
+		)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "check "+
+				"asset deposit claim journal: %v", err)
+		}
+	}
+
 	// Pin the destination address only after eligibility checks pass and
 	// right before recording/resuming the claim, so an early or refused
 	// attempt never locks the deposit to an unintended address.
 	if err := d.pinDepositClaimDestination(
-		ctx, requestID, destinationAddress, claim != nil,
+		ctx, requestID, destinationAddress, pinned,
 	); err != nil {
 		return nil, err
 	}
