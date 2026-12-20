@@ -17,7 +17,7 @@ concrete input, and `FINDINGS.md` records it.
 | File | Production boundary | Main results |
 |------|---------------------|--------------|
 | `Assets/Carrier.lean`, `Assets/CarrierTheorems.lean` | `oortx.PlanAssetCarriers`, `RequiredCarrierLeaseSat`, `waved.requiredAssetOORLeaseSat` | `plan_closed_sum`, `deltas_balance`, `plan_at_required`, `plan_below_required` |
-| `Assets/Floors.lean` | `OperatorTerms.MinVTXOAmountFloor`, `EffectiveAssetCarrierFloor`, `waved.boardingAmounts` | `effectiveFloor_zero_iff`, `boarding_split`, `dustCarrier_fails` |
+| `Assets/Floors.lean` | `OperatorTerms.MinVTXOAmountFloor`, `EffectiveAssetCarrierFloor`, `waved.boardingAmounts` | `effectiveFloor_zero_iff`, `boarding_split`, `dustCarrier_holds` |
 | `Assets/Ledger.lean`, `Assets/Conservation.lean` | `tapassets.validateIssuanceConservation`, `checkLeafOutputs`, `round.validateAssetForfeitConservation` | `issuance_conserved`, `issuance_complete`, `leafOutputs_sound`, `forfeit_covered` |
 | `Assets/Tree.lean` | `AssetTreeContext.Validate`, `Tree.ValidateValueConservation`, `Tree.ValidateChildScripts` | `intended_timeLocked`, `production_accepts_spendable`, `tweak_unbound` |
 | `Assets/Vtxo.lean` | `vtxo.CheckForfeitAdmission`, the daemon's leave callers `admitLeaveTargets` and `sweepAllTargets`, the FSM's `PendingForfeitEvent` and `SpendReserveEvent` handlers, `SelectAssetVTXOCandidates`, `tapassets.ValidateOORPathCapacity` | `asset_guard`, `admission_sound`, `select_complete`, `selection_complete`, `capacity_room` |
@@ -85,7 +85,6 @@ intended rule for the leave callers.
 
 | Package | Vector | Gap |
 |---------|--------|-----|
-| `waved` | `boarding/zero-floor` | Boarding does not fail closed on a zero effective carrier floor |
 | `lib/tree` | `asset_tree/spendable-root`, `spendable-branch`, `spendable-leaf`, `opaque-branch` | A node signing tweak is not bound to the sweep leaf and the node's asset root |
 
 Each entry records the exact difference its replay reports, so a fix, or any

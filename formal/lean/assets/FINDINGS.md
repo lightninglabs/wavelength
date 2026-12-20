@@ -147,6 +147,10 @@ selection vectors and the 10 path capacity vectors agree with production.
 
 ## 4. Boarding does not fail closed on a zero carrier floor
 
+Status: fixed. `boardingAmounts` now refuses a zero effective carrier floor,
+as the out-of-round path does. The text below describes the code before the
+fix.
+
 Class: policy gap, reachable only with operator terms that set no dust limit,
 no minimum VTXO amount, and no asset carrier floor.
 
@@ -162,12 +166,14 @@ the floor directly, and the client takes operator terms as received.
 Counterexample: zero terms, a 1,010-sat deposit, and a 1,000-sat round fee
 board a 0-sat asset VTXO and 10 sat of change.
 
-Theorems: `zeroFloor_boards_dust`, `dustCarrier_fails`, and
-`boardingIntended_eq`, which shows the intended rule differs only at a zero
-floor (`Assets/Floors.lean`).
+Theorems: `dustCarrier_holds` proves `DustCarrier` for the fixed split
+(before the fix `dustCarrier_fails` refuted it), `zeroFloor_refused` shows the
+counterexample is now refused, and `boardingIntended_eq` shows the intended
+split is the production split (`Assets/Floors.lean`).
 
-Vectors: `boarding/zero-floor`, a known divergence in
-`waved/lean_asset_vectors_test.go`. The other 2,256 boarding vectors agree.
+Vectors: `boarding/zero-floor` was a known divergence in
+`waved/lean_asset_vectors_test.go`; the fix cleared it, and all 2,257
+boarding vectors agree.
 
 ## Dismissed
 

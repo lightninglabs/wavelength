@@ -284,6 +284,10 @@ func TestSendAssetOORValidationAndPreview(t *testing.T) {
 	require.Zero(t, preview.SenderBtcChangeSat)
 	require.Empty(t, preview.SessionId)
 
+	// The preview names the carriers the transfer gives to the operator's
+	// carrier pool: both inputs', 1,200 + 1,000 sat.
+	require.EqualValues(t, 2_200, preview.ReclaimedCarrierSat)
+
 	// When assets engine is disabled, SendAssetOOR fails closed.
 	rpcSrv.server.assetClient = nil
 	_, err = rpcSrv.SendAssetOOR(t.Context(), &waverpc.SendAssetOORRequest{
@@ -887,7 +891,7 @@ func TestSendAssetOORIdempotencyIdentityAndReplayFigures(t *testing.T) {
 	livePkScript := bytes.Clone(expectedPkScript)
 	liveResp := buildSendAssetOORSubmittedResponse(
 		oor.SessionID(v3SessionID),
-		wire.OutPoint{Hash: v3SessionID, Index: 1}, 2, 50,
+		wire.OutPoint{Hash: v3SessionID, Index: 1}, 2, 50, 1_000,
 		oortx.RecipientOutput{
 			PkScript: livePkScript,
 			Asset: &oortx.RecipientAsset{
@@ -900,6 +904,7 @@ func TestSendAssetOORIdempotencyIdentityAndReplayFigures(t *testing.T) {
 	livePkScript[0] ^= 0xff
 	require.Equal(t, v3Root[:], liveResp.TaprootAssetRoot)
 	require.Equal(t, expectedPkScript, liveResp.RecipientPkScript)
+	require.EqualValues(t, 1_000, liveResp.ReclaimedCarrierSat)
 
 	// Reusing the key with a different amount or destination returns
 	// AlreadyExists.

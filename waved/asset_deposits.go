@@ -504,10 +504,19 @@ func (d *assetDepositService) recordError(ctx context.Context, requestID string,
 // direct deposit case), it returns (value - fee, 0, true) for single-output
 // boarding. Returns (0, 0, false) if value cannot cover the carrier floor and
 // round fee.
+//
+// It also returns false when the effective carrier floor is not positive,
+// which happens only when the operator advertises no dust limit, VTXO
+// minimum, or asset floor. Boarding with that floor would create an asset
+// VTXO whose carrier is below dust, so it fails closed as the out-of-round
+// path does.
 func boardingAmounts(terms *types.OperatorTerms,
 	value, roundFee btcutil.Amount) (btcutil.Amount, btcutil.Amount, bool) {
 
 	assetFloor := terms.EffectiveAssetCarrierFloor()
+	if assetFloor <= 0 {
+		return 0, 0, false
+	}
 	fee := max(roundFee, terms.MinOperatorFee)
 	if value < assetFloor+fee {
 		return 0, 0, false
