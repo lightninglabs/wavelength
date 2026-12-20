@@ -1,6 +1,7 @@
 package waved
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -125,6 +126,21 @@ func (r *RPCServer) ArmVHTLCRecovery(ctx context.Context,
 	if assetDesc != nil {
 		if err := r.requireAssetVHTLCExitDestination(
 			ctx, assetDesc,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	// The request's policy and asset root must compose an output script,
+	// and, when the wallet holds the VTXO, the script it holds. Without the
+	// check a malformed or mismatched asset arm is stored, blocks the right
+	// arm by idempotency, and fails only when recovery escalates, racing
+	// the refund locktime. A vHTLC the wallet does not hold gets the first
+	// half only: its output, asset ref and amount are verified against the
+	// operator's proof when the target is materialized.
+	if job.IsAsset() {
+		if err := checkRecoveryAssetScript(
+			job, storedDesc,
 		); err != nil {
 			return nil, err
 		}
@@ -633,6 +649,36 @@ func recoveryErrorToStatus(err error) error {
 	default:
 		return status.Errorf(codes.Internal, "%v", err)
 	}
+}
+
+// checkRecoveryAssetScript derives the composed output script from the job's
+// policy and asset root. It fails when the policy cannot be built, and when
+// the wallet holds the VTXO and its script differs.
+func checkRecoveryAssetScript(job vhtlcrecovery.RecoveryJob,
+	held *vtxo.Descriptor) error {
+
+	policy, err := recoveryPolicy(job)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "invalid vHTLC "+
+			"policy: %v", err)
+	}
+	composed, err := policy.ComposeWithSiblingRoot(*job.TaprootAssetRoot)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "compose asset "+
+			"vHTLC script: %v", err)
+	}
+	script, err := composed.PkScript()
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "derive asset "+
+			"vHTLC script: %v", err)
+	}
+	if held != nil && !bytes.Equal(script, held.PkScript) {
+		return status.Errorf(codes.InvalidArgument, "vHTLC policy and "+
+			"asset root do not match the script of VTXO %s",
+			job.VTXOOutpoint)
+	}
+
+	return nil
 }
 
 // parseOptionalTaprootAssetRoot parses an optional 32-byte non-zero Taproot
