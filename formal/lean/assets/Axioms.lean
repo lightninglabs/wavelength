@@ -35,6 +35,6 @@ import Assets
 #print axioms Assets.order_sorted
 #print axioms Assets.topk
 #print axioms Assets.select_complete
-#print axioms Assets.deepFirst_fails
-#print axioms Assets.selection_incomplete
+#print axioms Assets.selection_complete
+#print axioms Assets.deepFirst_built
 #print axioms Assets.capacity_room

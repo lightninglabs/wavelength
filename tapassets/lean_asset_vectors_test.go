@@ -205,7 +205,7 @@ func replayLeafVector(t *testing.T, vector leanvectors.Vector) string {
 
 // replayPathCapacityVector builds a proof path with a confirmed base proof
 // and unconfirmed steps of the vector's sizes, and runs
-// validateOORPathCapacity on it. The bytes are placeholders: the check reads
+// ValidateOORPathCapacity on it. The bytes are placeholders: the check reads
 // only lengths. Every base proof is a prefix of one shared buffer.
 func replayPathCapacityVector(t *testing.T, vector leanvectors.Vector,
 	buf []byte) string {
@@ -224,12 +224,12 @@ func replayPathCapacityVector(t *testing.T, vector leanvectors.Vector,
 		})
 	}
 
-	return matchLeanResult(v.Result, validateOORPathCapacity(path))
+	return matchLeanResult(v.Result, ValidateOORPathCapacity(path))
 }
 
 // TestLeanAssetVectors replays the Lean conservation vectors through
 // validateIssuanceConservation and checkLeafOutputs, and the path capacity
-// vectors through validateOORPathCapacity. The set of disagreements must
+// vectors through ValidateOORPathCapacity. The set of disagreements must
 // equal leanKnownDivergences exactly.
 func TestLeanAssetVectors(t *testing.T) {
 	t.Parallel()

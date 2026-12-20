@@ -5053,6 +5053,7 @@ func (s *Server) initVTXOManager(ctx context.Context,
 		CriticalExitAssessor:     criticalExitAssessor,
 		FetchOperatorKey:         s.fetchCurrentOperatorPubKey,
 		ForfeitParticipantSigner: s.forfeitSignatures.sign,
+		AssetTransferRoom:        assetTransferRoom,
 		TerminalVTXOObserver: func(ctx context.Context,
 			outpoint wire.OutPoint) error {
 

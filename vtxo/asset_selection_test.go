@@ -1,6 +1,7 @@
 package vtxo
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -49,7 +50,7 @@ func TestSelectAssetVTXOCandidates(t *testing.T) {
 	}
 
 	selected, total, err := SelectAssetVTXOCandidates(
-		candidates, assetA, 750, 8,
+		candidates, assetA, 750, 8, nil,
 	)
 	require.NoError(t, err)
 	require.EqualValues(t, 800, total)
@@ -59,13 +60,67 @@ func TestSelectAssetVTXOCandidates(t *testing.T) {
 
 	// Enforcing maxInputs = 1 fails with ErrInsufficientSpendableFunds
 	// even though uncapped live balance exceeds the target.
-	_, _, err = SelectAssetVTXOCandidates(candidates, assetA, 750, 1)
+	_, _, err = SelectAssetVTXOCandidates(
+		candidates, assetA, 750, 1, nil,
+	)
 	require.ErrorIs(t, err, ErrInsufficientSpendableFunds)
 	require.ErrorContains(t, err, "top 1")
 
 	// Requesting more than total live balance fails.
-	_, _, err = SelectAssetVTXOCandidates(candidates, assetA, 1_000, 8)
+	_, _, err = SelectAssetVTXOCandidates(
+		candidates, assetA, 1_000, 8, nil,
+	)
 	require.ErrorIs(t, err, ErrInsufficientSpendableFunds)
+}
+
+// errNoRoom stands in for the transfer builder's proof path refusal.
+var errNoRoom = errors.New("no proof path room")
+
+// roomExcept returns an AssetTransferRoom that refuses exactly the given
+// outpoints.
+func roomExcept(deep ...*Descriptor) AssetTransferRoom {
+	return func(desc *Descriptor) error {
+		for _, d := range deep {
+			if d.Outpoint == desc.Outpoint {
+				return errNoRoom
+			}
+		}
+
+		return nil
+	}
+}
+
+// TestSelectAssetVTXOCandidatesSkipsNoRoom verifies that selection skips a
+// VTXO the transfer builder would refuse for lack of proof path room. The
+// largest VTXO is too deep; selecting it made every retry fail even though
+// the two smaller ones cover the target.
+func TestSelectAssetVTXOCandidatesSkipsNoRoom(t *testing.T) {
+	t.Parallel()
+
+	const assetRef = "asset-a"
+
+	deep := makeAssetDescriptor(t, assetRef, 10, 1_000, 1)
+	shallow1 := makeAssetDescriptor(t, assetRef, 5, 1_000, 2)
+	shallow2 := makeAssetDescriptor(t, assetRef, 5, 1_000, 3)
+	candidates := []*Descriptor{deep, shallow1, shallow2}
+
+	selected, total, err := SelectAssetVTXOCandidates(
+		candidates, assetRef, 10, 2, roomExcept(deep),
+	)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, total)
+	require.Len(t, selected, 2)
+	require.NotContains(t, selected, deep)
+
+	// When only VTXOs without room could cover the target, the shortfall
+	// names the units set aside.
+	_, _, err = SelectAssetVTXOCandidates(
+		candidates, assetRef, 11, 3, roomExcept(deep),
+	)
+	require.ErrorIs(t, err, ErrInsufficientSpendableFunds)
+	require.ErrorContains(
+		t, err, "10 units in 1 VTXOs have no proof path room",
+	)
 }
 
 // TestManagerSelectAndReserveAssetSpend verifies that the manager selects,
@@ -119,4 +174,42 @@ func TestManagerSelectAndReserveAssetSpend(t *testing.T) {
 	)
 	require.True(t, res2.IsErr())
 	require.ErrorIs(t, res2.Err(), ErrVTXOLiquidityLocked)
+}
+
+// TestManagerSelectAndReserveAssetSpendSkipsNoRoom verifies the manager
+// applies its AssetTransferRoom to selection and reserves only VTXOs the
+// transfer builder can spend.
+func TestManagerSelectAndReserveAssetSpendSkipsNoRoom(t *testing.T) {
+	t.Parallel()
+
+	const assetRef = "asset-usd"
+
+	deep := makeAssetDescriptor(t, assetRef, 10, 1_000, 1)
+	shallow1 := makeAssetDescriptor(t, assetRef, 5, 1_000, 2)
+	shallow2 := makeAssetDescriptor(t, assetRef, 5, 1_000, 3)
+
+	all := []*Descriptor{deep, shallow1, shallow2}
+	mgr, store := newTestManager(t, all)
+	mgr.cfg.AssetTransferRoom = roomExcept(deep)
+
+	store.On("ListVTXOsByStatus", mock.Anything, VTXOStatusLive).
+		Return(all, nil).Once()
+
+	res := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			AssetRef:     assetRef,
+			TargetAmount: 10,
+			MaxInputs:    2,
+		},
+	)
+	require.True(t, res.IsOk(), "unexpected error: %v", res.Err())
+
+	respVal, _ := res.Unpack()
+	resp, ok := respVal.(*SelectAndReserveAssetSpendResponse)
+	require.True(t, ok)
+	require.EqualValues(t, 10, resp.TotalAssetSelected)
+	require.Len(t, resp.SelectedVTXOs, 2)
+	for _, sel := range resp.SelectedVTXOs {
+		require.NotEqual(t, deep.Outpoint, sel.Outpoint)
+	}
 }
