@@ -561,6 +561,32 @@ func (n *NativeNode) ConfirmBacking(txID chainhash.Hash) error {
 	return n.runtime.Funding().ConfirmBacking(txID)
 }
 
+// errChannelNotYetActive reports that this node's link is not up yet. An
+// inline caller leaves the action pending, and the resume worker retries it at
+// debug level and re-reads the row each time, so a newer action such as
+// source-expiry publication is never queued behind it.
+var errChannelNotYetActive = fmt.Errorf("channel link not active yet: %w",
+	arkchannel.ErrActionNotReady)
+
+// CheckChannelActive records ChannelActive once this node's own lnd link for
+// the exact channel can carry payments, and otherwise returns
+// errChannelNotYetActive without waiting. The funder's barrier also polls its
+// peer, but a peer whose reply was lost never sees that poll again, so the
+// endpoint drives its own half from its durable Activating row.
+func (n *NativeNode) CheckChannelActive(ctx context.Context, _ arkchannel.ID,
+	terms arkchannel.Terms, backing arkchannel.Backing) error {
+
+	active, err := n.fundingEndpoint.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return errChannelNotYetActive
+	}
+
+	return nil
+}
+
 // RestoreBacking registers one durable virtual funding transaction before the
 // native funding manager restores pending channels from lnd's database.
 func (n *NativeNode) RestoreBacking(terms arkchannel.Terms,

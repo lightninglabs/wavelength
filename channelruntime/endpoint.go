@@ -538,8 +538,9 @@ func (e *Endpoint) CommonHandlers(
 		log = btclog.Disabled
 	}
 	handlers := arkchannel.ActionHandlers{
-		ConfirmBacking: node.ConfirmBacking,
-		HandoffChannel: node.HandoffChannel,
+		ConfirmBacking:     node.ConfirmBacking,
+		CheckChannelActive: node.CheckChannelActive,
+		HandoffChannel:     node.HandoffChannel,
 		EnsureForceCloseChannel: func(channelPoint wire.OutPoint) error {
 			ctx := e.lifecycleCtx
 			log.InfoS(ctx, "Ensuring Ark channel force close",

@@ -67,6 +67,14 @@ type OORFinalized struct {
 
 func (*OORFinalized) eventSealed() {}
 
+// ErrActionNotReady is returned by an action handler that cannot finish yet
+// but has nothing to undo, such as an activation waiting for an lnd link. An
+// inline caller that just recorded an event leaves the action pending and
+// carries on, since its own protocol may wait for the same condition. A resume
+// replay reports it, so the worker retries and re-reads the row each time
+// instead of waiting inside the action.
+var ErrActionNotReady = errors.New("channel action not ready")
+
 // ErrOORPostPONRFailure means the funding OOR failed after its point of no
 // return. The source is no longer safe to release, but the channel-policy
 // output has not been proven to exist, so the channel stays at its commit gate
