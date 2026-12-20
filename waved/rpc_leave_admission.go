@@ -3,6 +3,7 @@ package waved
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/btcsuite/btcd/wire/v2"
@@ -10,6 +11,31 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// checkLeaveAdmission reports whether a leave or a sweep-all may reserve the
+// VTXO described by desc. Both reserve with a plain PendingForfeitEvent, which
+// carries no AllowAssetTransition, so the FSM refuses an asset VTXO that
+// CheckForfeitAdmission admits. CheckForfeitAdmission is right to admit it for
+// its other callers, which preserve the asset through the forfeit; a leave
+// pays the carrier's sats to a Bitcoin destination and would drop the units,
+// so it must refuse here. Refusing up front lets the "all" modes skip the
+// coin instead of failing the whole batch on the FSM's refusal.
+//
+// The status check runs first so that a committed or exiting asset VTXO still
+// reports what holds it, which is the more actionable answer.
+func checkLeaveAdmission(desc *vtxo.Descriptor) error {
+	if err := vtxo.CheckForfeitAdmission(desc); err != nil {
+		return err
+	}
+
+	if desc.TaprootAssetRoot != nil {
+		return fmt.Errorf("%w: outpoint %s carries asset units; move "+
+			"them with an asset transfer instead",
+			vtxo.ErrAssetVTXORequiresTransition, desc.Outpoint)
+	}
+
+	return nil
+}
 
 // admitLeaveTargets filters a cooperative-leave selection down to the VTXOs
 // that can actually be committed to a round, so the caller learns why a
@@ -76,10 +102,7 @@ func (r *RPCServer) admitLeaveTargets(ctx context.Context,
 				"VTXO %s: %v", op, err)
 		}
 
-		if admitErr := vtxo.CheckForfeitAdmission(
-			desc,
-		); admitErr != nil {
-
+		if admitErr := checkLeaveAdmission(desc); admitErr != nil {
 			if !strict {
 				skipped++
 
@@ -155,7 +178,7 @@ func (r *RPCServer) sweepAllTargets(ctx context.Context) ([]wire.OutPoint,
 	var skipped int
 	admitted := make([]wire.OutPoint, 0, len(liveVTXOs))
 	for _, desc := range liveVTXOs {
-		admitErr := vtxo.CheckForfeitAdmission(desc)
+		admitErr := checkLeaveAdmission(desc)
 		if admitErr == nil {
 			admitted = append(admitted, desc.Outpoint)
 
@@ -184,8 +207,9 @@ func (r *RPCServer) sweepAllTargets(ctx context.Context) ([]wire.OutPoint,
 
 	if len(admitted) == 0 {
 		return nil, status.Errorf(codes.FailedPrecondition, "no "+
-			"sweepable VTXOs: %d skipped (committed to a round or "+
-			"spend-reserved); retry once they resolve", skipped)
+			"sweepable VTXOs: %d skipped (committed to a round, "+
+			"spend-reserved, or holding asset units); retry once "+
+			"they resolve", skipped)
 	}
 
 	return admitted, nil

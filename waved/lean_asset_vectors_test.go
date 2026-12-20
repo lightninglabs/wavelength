@@ -24,19 +24,6 @@ import (
 // exact difference the replay reports. The model's expectation is the
 // intended rule where it differs from the transcription.
 var leanKnownDivergences = map[string]leanvectors.Divergence{
-	"leave/live-asset": {
-		Diff: `leave "", want "assetTransition"; swept true, ` +
-			`want false`,
-		Reason: "admitLeaveTargets and sweepAllTargets admit a live " +
-			"asset VTXO through CheckForfeitAdmission, then the " +
-			"wallet reserves it without AllowAssetTransition, " +
-			"which the FSM refuses, failing the whole leave",
-	},
-	"leave/expired-asset": {
-		Diff: `leave "", want "assetTransition"`,
-		Reason: "admitLeaveTargets admits an expired asset VTXO " +
-			"that the FSM then refuses the same way",
-	},
 	"boarding/zero-floor": {
 		Diff: "boarded (0, 10), want cannotFund",
 		Reason: "boardingAmounts does not fail closed on a zero " +

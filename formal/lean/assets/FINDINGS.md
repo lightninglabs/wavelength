@@ -49,6 +49,13 @@ tree shapes otherwise agrees.
 
 ## 2. Leave admission accepts asset VTXOs that the FSM then refuses
 
+Status: fixed. Both callers now admit through `checkLeaveAdmission`
+(`waved/rpc_leave_admission.go`), which refuses an asset VTXO that
+`CheckForfeitAdmission` admits. A leave of every VTXO and a sweep of every
+VTXO skip it, and an explicit leave of it fails with
+`ErrAssetVTXORequiresTransition`. The text below describes the code before
+the fix.
+
 Class: production bug (liveness). A leave of every VTXO, a sweep of every
 VTXO, or an explicit leave of an asset VTXO fails as a whole whenever an asset
 VTXO is among the targets.
@@ -84,14 +91,17 @@ Counterexample: a live asset VTXO. Both callers admit it, and
 returns `ErrAssetVTXORequiresTransition`. An expired asset VTXO is admitted by
 an explicit leave and refused the same way; a sweep does not list it.
 
-Theorems: `admission_unsound` (refutes `AdmissionSound`), `asset_guard` (no
+Theorems: `admission_sound` (proves `AdmissionSound` for the fixed callers;
+before the fix `admission_unsound` refuted it), `leaveAdmission_eq_intended`
+(the callers' rule is the intended one), `asset_guard` (no
 reservation without the flag moves an asset VTXO into a forfeit or a spend,
 from any state), `admission_sound_btc` (the callers' rule is sound for Bitcoin
 VTXOs), `leaveIntended_sound` (`Assets/Vtxo.lean`).
 
-Vectors: `leave/live-asset` and `leave/expired-asset`, known divergences in
-`waved/lean_asset_vectors_test.go`, which runs both callers over a stored
-VTXO in every status. Making the two callers refuse asset VTXOs clears both.
+Vectors: `leave/live-asset` and `leave/expired-asset` were known divergences
+in `waved/lean_asset_vectors_test.go`, which runs both callers over a stored
+VTXO in every status. The fix cleared both, and every `leave` vector now
+agrees.
 The `admission` vectors pin `CheckForfeitAdmission` to its own contract, and
 the FSM agrees with the model on all 36 `PendingForfeitEvent` and 36
 `SpendReserveEvent` combinations of state, kind, and flag.
