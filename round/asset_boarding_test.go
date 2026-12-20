@@ -332,6 +332,40 @@ func TestReserveAssetDepositClaim(t *testing.T) {
 	require.Len(t, h.serverMessages(), 1)
 }
 
+// TestReserveAssetDepositClaimPastSignedRound checks that a round that
+// already signed a deposit's input does not block its claim. The operator
+// holds the signature and may never answer, so the claim, which spends the
+// same outpoint as the round's commitment, decides with it which confirms.
+// The reserved deposit still cannot board again.
+func TestReserveAssetDepositClaimPastSignedRound(t *testing.T) {
+	t.Parallel()
+
+	h := newActorTestHarness(t)
+	h.setupMockRoundStoreForStart()
+	require.NoError(t, h.start())
+
+	_, operator := btcec.PrivKeyFromBytes([]byte{0x02})
+	deposit := newTestAssetBoarding(t, h.clientPubKey, operator)
+	intent, err := NewAssetBoardingIntent(
+		deposit, &chaincfg.RegressionNetParams,
+	)
+	require.NoError(t, err)
+
+	roundID := testRoundID("signed-asset-round")
+	h.injectRoundInState(roundID, &InputSigSentState{
+		RoundID: roundID,
+		Intents: Intents{
+			Boarding: []BoardingIntent{intent},
+		},
+	})
+
+	result := h.receive(&ReserveAssetDepositClaimRequest{
+		Outpoint: deposit.Outpoint,
+	})
+	require.True(t, result.IsOk(), "%v", result.Err())
+	require.Contains(t, h.actor.claimedDeposits, deposit.Outpoint)
+}
+
 // TestRegisterAssetBoardingSingleOutputDirect checks that a direct 1,000-sat
 // asset deposit with ChangeAmount == 0 joins a round requesting a single
 // asset VTXO marked IsChange=true (FixedAmount=false) so seal-time round fees

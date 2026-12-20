@@ -448,7 +448,7 @@ func (s *RoundPersistenceStore) CommitState(ctx context.Context, r *round.Round,
 			CommitmentTx:          commitmentTxBytes,
 			CommitmentTxid:        commitmentTxid,
 			VtxtTree:              vtxtTreeBytes,
-			Status:                "input_sig_sent",
+			Status:                RoundStatusInputSigSent,
 			CreationTime:          nowUnix,
 			LastUpdateTime:        nowUnix,
 			StartHeight:           int32(r.StartHeight),
@@ -1435,7 +1435,7 @@ func (s *RoundPersistenceStore) reconstructFSMState(ctx context.Context,
 	dbTrees []RoundClientTreeRow) (round.ClientState, error) {
 
 	switch dbRound.Status {
-	case "input_sig_sent":
+	case RoundStatusInputSigSent:
 		return s.reconstructInputSigSentState(
 			ctx, q, dbRound, dbIntents, dbTrees,
 		)

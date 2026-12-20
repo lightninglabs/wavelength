@@ -94,7 +94,7 @@ type assetDepositStore interface {
 
 	SetAssetDepositError(context.Context, string, string) error
 
-	AssetDepositRound(context.Context, string) (string, error)
+	AssetDepositRoundStatus(context.Context, string) (string, string, error)
 }
 
 // assetDepositService creates direct Taproot Assets V2 boarding addresses,
@@ -131,6 +131,11 @@ type assetDepositService struct {
 	claimer        assetClaimer
 	broadcastClaim claimBroadcaster
 	reserveClaim   claimReserver
+
+	// untrackClaim stops txconfirm tracking a claim that lost to its
+	// round. Without it, the retired claim's transaction is left to
+	// txconfirm until the process exits.
+	untrackClaim claimUntracker
 
 	// bestBlockHash checks the block a claim confirmed in against the
 	// best chain. Without it, the block the backend reports is trusted.
@@ -173,6 +178,7 @@ type assetDepositConfig struct {
 	claimer          assetClaimer
 	broadcastClaim   claimBroadcaster
 	reserveClaim     claimReserver
+	untrackClaim     claimUntracker
 	bestBlockHash    blockHashReader
 }
 
@@ -197,6 +203,7 @@ func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 		claimer:          cfg.claimer,
 		broadcastClaim:   cfg.broadcastClaim,
 		reserveClaim:     cfg.reserveClaim,
+		untrackClaim:     cfg.untrackClaim,
 		bestBlockHash:    cfg.bestBlockHash,
 		trackedClaims:    make(map[chainhash.Hash]struct{}),
 		poll:             make(chan struct{}, 1),
@@ -250,7 +257,7 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 			"deposit %s is %s, not confirmed", requestID,
 			deposit.Status)
 	}
-	roundID, err := d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "load asset deposit "+
 			"round: %v", err)
@@ -392,7 +399,9 @@ func sameConfirmedProofs(a, b *db.AssetDeposit) bool {
 func (d *assetDepositService) Round(ctx context.Context, requestID string) (
 	string, error) {
 
-	return d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
+
+	return roundID, err
 }
 
 // List returns every deposit.

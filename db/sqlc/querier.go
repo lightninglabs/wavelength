@@ -64,6 +64,9 @@ type Querier interface {
 	// activity. Callers delete these first to satisfy the activity_entries foreign
 	// key without weakening it for ordinary lifecycle rows.
 	DeleteActivityEventsByCanonicalID(ctx context.Context, canonicalID string) error
+	// DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+	// stays.
+	DeleteAssetDepositClaim(ctx context.Context, requestID string) (int64, error)
 	DeleteAssetEngineProof(ctx context.Context, arg DeleteAssetEngineProofParams) error
 	DeleteClientTreeTxids(ctx context.Context, arg DeleteClientTreeTxidsParams) error
 	DeleteManualExitOptions(ctx context.Context, arg DeleteManualExitOptionsParams) error
