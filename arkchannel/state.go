@@ -152,6 +152,7 @@ func PendingAction(snapshot Snapshot) (Action, error) {
 	case PhaseActivating:
 		return &ActivateChannel{
 			Terms:   snapshot.Terms.Clone(),
+			Source:  snapshot.Source.Clone(),
 			Backing: snapshot.Backing.Clone(),
 		}, nil
 

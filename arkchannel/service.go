@@ -21,6 +21,7 @@ type ChannelEventSink interface {
 // emit channel events, and register handlers with SetHandlers (or NewService).
 type ActionHandlers struct {
 	ConfirmBacking            func(chainhash.Hash) error
+	FinishActivation          func(context.Context, ID, Terms, VTXOBinding, Backing) error          //nolint:ll
 	CancelChannel             func(context.Context, ID, Terms, VTXOBinding, *Backing, string) error //nolint:ll
 	NegotiateChannel          func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
 	PrepareChannelRecovery    func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
@@ -706,7 +707,18 @@ func (s *Service) executeAction(ctx context.Context, id ID,
 		)
 
 	case *ActivateChannel:
-		return h.ConfirmBacking(action.Backing.ChannelPoint.Hash)
+		err := h.ConfirmBacking(action.Backing.ChannelPoint.Hash)
+		if err != nil || h.FinishActivation == nil ||
+			action.Terms.Funder != s.localParty {
+			return err
+		}
+
+		// The funder tells its peer that the OOR finalized and waits
+		// for both links here rather than in the funding call, so a
+		// restart or an expired caller resumes the same barrier.
+		return h.FinishActivation(
+			ctx, id, action.Terms, action.Source, action.Backing,
+		)
 
 	case *CancelFunding:
 		return h.CancelChannel(
