@@ -1717,3 +1717,81 @@ func TestUnresolvedOORRequiresCommitGate(t *testing.T) {
 	_, err = RestoreState(snapshot)
 	require.NoError(t, err)
 }
+
+// TestFailedCooperativeCloseFallsBackToForceClose proves a signed close whose
+// OOR failed before its point of no return can leave CoopCloseSigned at once
+// through materialization, keeping the authorization until chain evidence
+// decides which spend won.
+func TestFailedCooperativeCloseFallsBackToForceClose(t *testing.T) {
+	t.Parallel()
+
+	terms, source, request, clientKey, hubKey, operatorKey :=
+		testCooperativeCloseFixture(t, KindPromotion, 5_000)
+	template, err := NewCooperativeCloseTemplate(
+		terms, source, request, 70_000, 30_000, 5,
+	)
+	require.NoError(t, err)
+	settlement := completeTestCooperativeClose(
+		t, template, terms, source, request, clientKey, hubKey,
+		operatorKey,
+	)
+	coordinator := activeCooperativeChannel(t, terms, source)
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &RequestCooperativeClose{
+			Request: request,
+		},
+	)
+	require.NoError(t, err)
+
+	// Before the authorization is signed there is no close to fail.
+	failed := &CooperativeCloseFailed{TxID: settlement.TxID}
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.ErrorContains(t, err, "does not match authorization")
+
+	for _, event := range []Event{
+		&CooperativeCloseSigned{
+			Close: settlement,
+		},
+		&CooperativeCloseReady{
+			Receipt: settlement.AuthorizationReceipt(),
+		},
+	} {
+		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
+		require.NoError(t, err)
+	}
+
+	var other chainhash.Hash
+	other[0] = 1
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &CooperativeCloseFailed{
+			TxID: other,
+		},
+	)
+	require.ErrorContains(t, err, "does not match authorization")
+
+	record, actions, err := coordinator.Apply(
+		t.Context(), terms.ID, failed,
+	)
+	require.NoError(t, err)
+	require.Equal(t, PhaseMaterializing, record.Snapshot.Phase)
+	require.NotNil(t, record.Snapshot.CooperativeClose)
+	require.IsType(t, &PublishChannel{}, requireOneAction(t, actions))
+
+	// A replay is idempotent and keeps resuming the publication.
+	revision := record.Revision
+	record, actions, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.NoError(t, err)
+	require.Equal(t, revision, record.Revision)
+	require.IsType(t, &PublishChannel{}, requireOneAction(t, actions))
+
+	// The close may still be observed on chain if it somehow won.
+	record, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &CooperativeCloseObserved{
+			TxID: settlement.TxID,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, PhaseCoopClosePublished, record.Snapshot.Phase)
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.ErrorContains(t, err, "cannot fall back")
+}

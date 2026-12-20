@@ -517,12 +517,24 @@ func (p *ClientCooperativeCloseProcess) publishAndFinalize(ctx context.Context,
 		return fmt.Errorf("revalidate signed cooperative close: %w",
 			err)
 	}
-	if err := p.settle(
-		ctx, id, terms, source, request, settlement,
-	); err != nil {
+	service, err := p.stateSink()
+	if err != nil {
 		return err
 	}
-	service, err := p.stateSink()
+	err = p.settle(ctx, id, terms, source, request, settlement)
+	if errors.Is(err, arkchannel.ErrCooperativeCloseFailedPrePONR) {
+		// The fixed close session failed before its point of no
+		// return, so it can never settle and the channel VTXO is
+		// unspent. Fall back to force close now rather than wait for
+		// the source batch to near expiry.
+		_, err = service.ApplyLocalEvent(
+			ctx, id, &arkchannel.CooperativeCloseFailed{
+				TxID: settlement.TxID,
+			},
+		)
+
+		return err
+	}
 	if err != nil {
 		return err
 	}
