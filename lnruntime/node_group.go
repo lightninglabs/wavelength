@@ -29,6 +29,7 @@ type NativeNodeGroup struct {
 	peersMu     sync.RWMutex
 	nodes       map[[33]byte]*NativeNode
 	peerChanges chan struct{}
+	quarantined map[[33]byte]struct{}
 	started     bool
 	stopped     bool
 }
@@ -64,6 +65,9 @@ func (g *NativeNodeGroup) NewNode(cfg NativeNodeConfig) (*NativeNode, error) {
 	}
 	var remote [33]byte
 	copy(remote[:], cfg.RemoteNodeKey.SerializeCompressed())
+	if g.isQuarantined(remote) {
+		return nil, fmt.Errorf("native hub peer is quarantined")
+	}
 	if prior, err := g.node(remote); err == nil {
 		select {
 		case <-prior.peer.QuitSignal():
@@ -98,6 +102,81 @@ func (g *NativeNodeGroup) NewNode(cfg NativeNodeConfig) (*NativeNode, error) {
 	return node, nil
 }
 
+// Quarantine keeps one peer's pending channels out of the shared engine's
+// funding recovery, so a peer whose durable state the host could not restore
+// does not stop every other peer from starting. It must be called before the
+// first start. The channels stay in the database untouched: lnd never resumes,
+// times out or abandons them, and a later process start can serve them once
+// the host has repaired the peer and registers its node. A quarantined peer
+// cannot be registered in this process, because its pending channels were
+// not resumed.
+func (g *NativeNodeGroup) Quarantine(remote [33]byte) error {
+	g.createMu.Lock()
+	defer g.createMu.Unlock()
+	if g.started || g.stopped {
+		return fmt.Errorf("shared native engine already started")
+	}
+	if _, err := g.node(remote); err == nil {
+		return fmt.Errorf("native hub peer is already registered")
+	}
+	g.peersMu.Lock()
+	defer g.peersMu.Unlock()
+	if g.quarantined == nil {
+		g.quarantined = make(map[[33]byte]struct{})
+	}
+	g.quarantined[remote] = struct{}{}
+
+	return nil
+}
+
+// isQuarantined reports whether the host withheld this peer from the engine.
+func (g *NativeNodeGroup) isQuarantined(remote [33]byte) bool {
+	g.peersMu.RLock()
+	defer g.peersMu.RUnlock()
+	_, ok := g.quarantined[remote]
+
+	return ok
+}
+
+// quarantineStore is the channel store lnd's funding manager reads at start.
+// It hides the pending channels of quarantined peers, which keeps them out of
+// funding resumption and its confirmation timeout. Every other read and write
+// passes through to the shared database.
+type quarantineStore struct {
+	chanstate.Store
+
+	group *NativeNodeGroup
+}
+
+// FetchAllChannels omits pending channels that belong to quarantined peers.
+func (s *quarantineStore) FetchAllChannels() ([]*chanstate.OpenChannel, error) {
+	channels, err := s.Store.FetchAllChannels()
+	if err != nil {
+		return nil, err
+	}
+	kept := channels[:0]
+	for _, channel := range channels {
+		if channel.IsPending && s.group.isQuarantinedKey(
+			channel.IdentityPub,
+		) {
+
+			continue
+		}
+		kept = append(kept, channel)
+	}
+
+	return kept, nil
+}
+
+// isQuarantinedKey is isQuarantined for lnd's remote identity key.
+func (g *NativeNodeGroup) isQuarantinedKey(key *btcec.PublicKey) bool {
+	if key == nil {
+		return false
+	}
+
+	return g.isQuarantined([33]byte(key.SerializeCompressed()))
+}
+
 // start runs native restoration once, after all durable peers are prepared.
 func (g *NativeNodeGroup) start() error {
 	g.createMu.Lock()
@@ -123,8 +202,12 @@ func (g *NativeNodeGroup) start() error {
 }
 
 // validateOwnership keeps orphaned pending funding out of lnd's funding
-// timeout/abandon path. Active ownership admission and pending-close barriers
-// can be deferred and retried independently by the chain arbitrator.
+// timeout/abandon path: the funding manager resumes every pending channel in
+// the database at start, and would time out one that no peer serves.
+// Quarantined peers are the exception, because quarantineStore already hides
+// their pending channels from that path. Active ownership admission and
+// pending-close barriers can be deferred and retried independently by the
+// chain arbitrator.
 func (g *NativeNodeGroup) validateOwnership() error {
 	channels, err := g.db.ChannelStateDB().FetchAllChannels()
 	if err != nil {
@@ -132,6 +215,9 @@ func (g *NativeNodeGroup) validateOwnership() error {
 	}
 	for _, channel := range channels {
 		if !channel.IsPending {
+			continue
+		}
+		if g.isQuarantinedKey(channel.IdentityPub) {
 			continue
 		}
 		if _, err := g.nodeForKey(channel.IdentityPub); err != nil {
