@@ -144,8 +144,9 @@ func PendingAction(snapshot Snapshot) (Action, error) {
 		}
 
 		return &CommitOOR{
-			Terms:  snapshot.Terms.Clone(),
-			Source: snapshot.Source.Clone(),
+			Terms:      snapshot.Terms.Clone(),
+			Source:     snapshot.Source.Clone(),
+			Unresolved: snapshot.OORUnresolved,
 		}, nil
 
 	case PhaseActivating:
@@ -275,6 +276,9 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 
 	case *OORFinalized:
 		return applyOORFinalized(next, event.SessionID)
+
+	case *OORUnresolved:
+		return applyOORUnresolved(next, event.SessionID)
 
 	case *RecoveryPackageInstalled:
 		return applyRecoveryPackageInstalled(next, event.Party)
@@ -528,6 +532,37 @@ func applyOORFinalized(next *Snapshot, sessionID [32]byte) (bool, error) {
 	}
 
 	next.OORFinalized = true
+	next.OORUnresolved = false
+
+	return true, nil
+}
+
+// applyOORUnresolved parks the commit gate after a post-PONR failure. The
+// outcome is unknown, so it neither releases the source nor activates lnd. A
+// later OORFinalized still resolves it, for example when an incoming
+// self-transfer replaces the failed outgoing session.
+func applyOORUnresolved(next *Snapshot, sessionID [32]byte) (bool, error) {
+	if next.Source == nil {
+		return false, fmt.Errorf("cannot mark OOR unresolved before " +
+			"VTXO binding")
+	}
+	if next.Source.OORSessionID != sessionID {
+		return false, fmt.Errorf("unresolved OOR session does not " +
+			"match channel source")
+	}
+	if next.OORFinalized || next.OORAborted {
+		return false, fmt.Errorf("cannot mark a resolved OOR " +
+			"transfer unresolved")
+	}
+	if next.OORUnresolved {
+		return false, nil
+	}
+	if next.Phase != PhaseBackingReady || !backingReady(*next) {
+		return false, fmt.Errorf("cannot mark OOR unresolved from %s",
+			next.Phase)
+	}
+
+	next.OORUnresolved = true
 
 	return true, nil
 }
@@ -661,6 +696,10 @@ func applyOORAborted(next *Snapshot, sessionID [32]byte,
 	}
 	if next.OORAborted {
 		return false, nil
+	}
+	if next.OORUnresolved {
+		return false, fmt.Errorf("cannot abort an OOR transfer that " +
+			"failed after its point of no return")
 	}
 	if next.Phase != PhaseNegotiating && next.Phase != PhaseCancelling &&
 		next.Phase != PhaseBackingReady {
@@ -1077,6 +1116,11 @@ func validateSnapshot(snapshot Snapshot) error {
 	if snapshot.OORFinalized && snapshot.OORAborted {
 		return fmt.Errorf("OOR transfer cannot be finalized and " +
 			"aborted")
+	}
+	if snapshot.OORUnresolved && (snapshot.Phase != PhaseBackingReady ||
+		snapshot.OORFinalized || snapshot.OORAborted) {
+		return fmt.Errorf("unresolved OOR transfer requires an " +
+			"unfinished commit gate")
 	}
 	if (snapshot.ClientRecoveryReady || snapshot.HubRecoveryReady) &&
 		!backingReady(snapshot) {

@@ -1,6 +1,8 @@
 package arkchannel
 
 import (
+	"errors"
+
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -64,6 +66,23 @@ type OORFinalized struct {
 }
 
 func (*OORFinalized) eventSealed() {}
+
+// ErrOORPostPONRFailure means the funding OOR failed after its point of no
+// return. The source is no longer safe to release, but the channel-policy
+// output has not been proven to exist, so the channel stays at its commit gate
+// until the outcome is resolved.
+var ErrOORPostPONRFailure = errors.New("channel OOR failed after point of no " +
+	"return")
+
+// OORUnresolved records that the prepared funding OOR failed after the
+// operator co-signed it. The failure proves neither a releasable source nor a
+// finalized channel-policy output, so it parks the commit gate instead of
+// releasing or activating anything.
+type OORUnresolved struct {
+	SessionID [32]byte
+}
+
+func (*OORUnresolved) eventSealed() {}
 
 // RecoveryPackageInstalled records that one endpoint installed and watches the
 // complete source ancestry and OOR package chain.
@@ -212,6 +231,11 @@ func (*NegotiateFunding) actionSealed() {}
 type CommitOOR struct {
 	Terms  Terms
 	Source VTXOBinding
+
+	// Unresolved is set once a post-PONR failure was recorded. The replay
+	// then only re-observes the session, and a failure that is still
+	// unresolved is not reported again.
+	Unresolved bool
 }
 
 func (*CommitOOR) actionSealed() {}
