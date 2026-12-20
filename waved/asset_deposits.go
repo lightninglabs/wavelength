@@ -95,6 +95,8 @@ type assetDepositStore interface {
 	SetAssetDepositError(context.Context, string, string) error
 
 	AssetDepositRoundStatus(context.Context, string) (string, string, error)
+
+	AssetDepositRoundHeight(context.Context, string) (uint32, error)
 }
 
 // assetDepositService creates direct Taproot Assets V2 boarding addresses,
@@ -136,6 +138,13 @@ type assetDepositService struct {
 	// round. Without it, the retired claim's transaction is left to
 	// txconfirm until the process exits.
 	untrackClaim claimUntracker
+
+	// dropClaimTransfer removes the asset engine's pending transfer of a
+	// claim that lost to its round. The engine cannot cancel a transfer,
+	// so without it the transfer stays recorded, is followed on every
+	// restart and counts as unconfirmed, though it can never confirm. It
+	// fails with db.ErrAssetTransferAdvanced for a transfer past pending.
+	dropClaimTransfer claimTransferDropper
 
 	// bestBlockHash checks the block a claim confirmed in against the
 	// best chain. Without it, the block the backend reports is trusted.
@@ -180,33 +189,36 @@ type assetDepositConfig struct {
 	reserveClaim     claimReserver
 	untrackClaim     claimUntracker
 	bestBlockHash    blockHashReader
+
+	dropClaimTransfer claimTransferDropper
 }
 
 // newAssetDepositService returns a deposit service over its dependencies.
 func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 	return &assetDepositService{
-		log:              cfg.log,
-		store:            cfg.store,
-		backend:          cfg.backend,
-		journal:          cfg.journal,
-		deriveOwnerKey:   cfg.deriveOwnerKey,
-		courierAddr:      cfg.courierAddr,
-		addressesEnabled: cfg.addressesEnabled,
-		syncReceives:     cfg.syncReceives,
-		signSigHashNone:  cfg.signSigHashNone,
-		trustGroup:       cfg.trustGroup,
-		terms:            cfg.terms,
-		quoteBoardingFee: cfg.quoteBoardingFee,
-		chainParams:      cfg.chainParams,
-		registerBoarding: cfg.registerBoarding,
-		claims:           cfg.claims,
-		claimer:          cfg.claimer,
-		broadcastClaim:   cfg.broadcastClaim,
-		reserveClaim:     cfg.reserveClaim,
-		untrackClaim:     cfg.untrackClaim,
-		bestBlockHash:    cfg.bestBlockHash,
-		trackedClaims:    make(map[chainhash.Hash]struct{}),
-		poll:             make(chan struct{}, 1),
+		log:               cfg.log,
+		store:             cfg.store,
+		backend:           cfg.backend,
+		journal:           cfg.journal,
+		deriveOwnerKey:    cfg.deriveOwnerKey,
+		courierAddr:       cfg.courierAddr,
+		addressesEnabled:  cfg.addressesEnabled,
+		syncReceives:      cfg.syncReceives,
+		signSigHashNone:   cfg.signSigHashNone,
+		trustGroup:        cfg.trustGroup,
+		terms:             cfg.terms,
+		quoteBoardingFee:  cfg.quoteBoardingFee,
+		chainParams:       cfg.chainParams,
+		registerBoarding:  cfg.registerBoarding,
+		claims:            cfg.claims,
+		claimer:           cfg.claimer,
+		broadcastClaim:    cfg.broadcastClaim,
+		reserveClaim:      cfg.reserveClaim,
+		untrackClaim:      cfg.untrackClaim,
+		dropClaimTransfer: cfg.dropClaimTransfer,
+		bestBlockHash:     cfg.bestBlockHash,
+		trackedClaims:     make(map[chainhash.Hash]struct{}),
+		poll:              make(chan struct{}, 1),
 	}
 }
 

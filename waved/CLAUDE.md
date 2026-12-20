@@ -254,8 +254,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   by a round that confirmed is refused; one held by a round the client signed
   but has not seen confirm is claimed, since its operator may never broadcast
   or answer. The claim and the round's commitment then spend the same
-  outpoint, and if the round confirms the watcher retires the claim: it stops
-  txconfirm tracking the claim and deletes its row, so no restart resumes it.
+  outpoint, and once the round's confirmation is final the watcher retires
+  the claim: it deletes the asset engine's pending transfer for it (the engine
+  cannot cancel one; a transfer that already confirmed keeps the claim), stops
+  txconfirm tracking the claim, and deletes its row, so no restart resumes it.
   The claim goes directly to the required external Taproot Assets V2
   `destination_address` (validated for `authmailbox+universerpc` courier
   delivery and non-self boarding address). Direct V2 deposits use the embedded backend signer
