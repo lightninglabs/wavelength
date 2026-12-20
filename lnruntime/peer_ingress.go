@@ -264,9 +264,20 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	switch message := message.(type) {
 	case *lnwire.OpenChannel, *lnwire.AcceptChannel,
-		*lnwire.FundingCreated, *lnwire.FundingSigned,
-		*lnwire.ChannelReady, *lnwire.Warning, *lnwire.Error:
+		*lnwire.FundingCreated, *lnwire.Warning, *lnwire.Error:
 		return actorID + ":funding", true
+
+	// lnd parks channel_ready until the channel's backing is confirmed,
+	// which can take minutes. It gets its own lane, shared with the
+	// funding_signed it must follow, so it cannot hold up the peer's other
+	// funding messages.
+	// funding_signed no longer orders against warning and error; lnd
+	// reaches the same reservation state in either order.
+	case *lnwire.FundingSigned:
+		return peerMessageFundingLane(actorID, message.ChanID), true
+
+	case *lnwire.ChannelReady:
+		return peerMessageFundingLane(actorID, message.ChanID), true
 
 	case lnwire.LinkUpdater:
 		return peerMessageChannelLane(
@@ -283,6 +294,12 @@ func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// peerMessageFundingLane returns the FIFO key for one channel's funding_signed
+// and channel_ready.
+func peerMessageFundingLane(actorID string, channelID lnwire.ChannelID) string {
+	return actorID + ":funding:" + channelID.String()
 }
 
 // peerMessageChannelLane returns one stable per-channel FIFO key.
