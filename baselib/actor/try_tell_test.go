@@ -113,10 +113,13 @@ func TestTryTellDoesNotBurnCallerDeadline(t *testing.T) {
 
 	const deadline = 200 * time.Millisecond
 
+	// Read the clock before the context takes its deadline. The deadline
+	// runs from WithTimeout, so a start read after it can trail the
+	// deadline by a few microseconds and make a correct Tell look early.
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
 
-	start := time.Now()
 	err := a.Ref().Tell(ctx, newTestMsg("blocking"))
 	blockingElapsed := time.Since(start)
 
