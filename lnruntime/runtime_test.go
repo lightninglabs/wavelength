@@ -187,9 +187,10 @@ func TestRuntimeStaleFunding(t *testing.T) {
 	require.NoError(
 		t,
 		hub.runtime.HandleChannelReestablish(
-			&lnwire.ChannelReestablish{
+			t.Context(), &lnwire.ChannelReestablish{
 				ChanID: id,
 			},
+			false,
 			hub.peer,
 			func(*chanstate.OpenChannel) (LinkConfig, error) {
 				t.Fatal("closed channel reached link config")

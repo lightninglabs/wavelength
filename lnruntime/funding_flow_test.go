@@ -55,6 +55,9 @@ type fundingFlowNode struct {
 	notifier *VirtualFundingNotifier
 	peer     *Peer
 
+	// outbox carries this node's messages to its peer.
+	outbox *fundingFlowTransport
+
 	finalized chan fundingFinalization
 	links     chan *chanstate.OpenChannel
 	failures  chan error
@@ -334,9 +337,26 @@ func (s *fundingNegotiationSink) ApplyPeerEvent(ctx context.Context,
 type fundingFlowTransport struct {
 	remote *fundingFlowNode
 	queue  chan []lnwire.Message
-	quit   chan struct{}
-	wg     sync.WaitGroup
-	stop   sync.Once
+
+	// reestablishes feeds one goroutine that hands each
+	// channel_reestablish to the remote in order, as the durable
+	// ingress's per-channel lane does, retrying while the remote link
+	// is rebuilt.
+	reestablishes chan fundingFlowReestablish
+	quit          chan struct{}
+	wg            sync.WaitGroup
+	stop          sync.Once
+
+	// held models an offline receiver: admitted batches wait in pending,
+	// as they would in the durable mailbox, until release.
+	holdMu  sync.Mutex
+	held    bool
+	pending [][]lnwire.Message
+
+	// plainReestablish and replyReestablish count the channel_reestablish
+	// messages handed to the remote runtime.
+	plainReestablish atomic.Int32
+	replyReestablish atomic.Int32
 }
 
 // newFundingFlowTransport starts a FIFO delivery loop that models the
@@ -344,12 +364,14 @@ type fundingFlowTransport struct {
 // lnd subsystem handles the message.
 func newFundingFlowTransport(remote *fundingFlowNode) *fundingFlowTransport {
 	transport := &fundingFlowTransport{
-		remote: remote,
-		queue:  make(chan []lnwire.Message, 100),
-		quit:   make(chan struct{}),
+		remote:        remote,
+		queue:         make(chan []lnwire.Message, 100),
+		reestablishes: make(chan fundingFlowReestablish, 100),
+		quit:          make(chan struct{}),
 	}
-	transport.wg.Add(1)
+	transport.wg.Add(2)
 	go transport.deliver()
+	go transport.deliverReestablishes()
 
 	return transport
 }
@@ -360,6 +382,20 @@ func (t *fundingFlowTransport) SendMessages(_ bool,
 	messages ...lnwire.Message) error {
 
 	batch := append([]lnwire.Message(nil), messages...)
+
+	t.holdMu.Lock()
+	defer t.holdMu.Unlock()
+	if t.held {
+		t.pending = append(t.pending, batch)
+
+		return nil
+	}
+
+	return t.enqueue(batch)
+}
+
+// enqueue hands one batch to the delivery loop.
+func (t *fundingFlowTransport) enqueue(batch []lnwire.Message) error {
 	select {
 	case t.queue <- batch:
 		return nil
@@ -367,6 +403,50 @@ func (t *fundingFlowTransport) SendMessages(_ bool,
 	case <-t.quit:
 		return fmt.Errorf("funding flow transport stopped")
 	}
+}
+
+// hold keeps later batches from reaching the remote until release.
+func (t *fundingFlowTransport) hold() {
+	t.holdMu.Lock()
+	defer t.holdMu.Unlock()
+
+	t.held = true
+}
+
+// release delivers held batches in their admission order and resumes direct
+// delivery.
+func (t *fundingFlowTransport) release() error {
+	t.holdMu.Lock()
+	defer t.holdMu.Unlock()
+
+	t.held = false
+	for _, batch := range t.pending {
+		if err := t.enqueue(batch); err != nil {
+			return err
+		}
+	}
+	t.pending = nil
+
+	return nil
+}
+
+// heldReestablishes counts the channel_reestablish messages waiting for
+// release.
+func (t *fundingFlowTransport) heldReestablishes() int {
+	t.holdMu.Lock()
+	defer t.holdMu.Unlock()
+
+	count := 0
+	for _, batch := range t.pending {
+		for _, message := range batch {
+			switch message.(type) {
+			case *lnwire.ChannelReestablish, *ReestablishReply:
+				count++
+			}
+		}
+	}
+
+	return count
 }
 
 // Stop terminates the delivery loop.
@@ -420,7 +500,12 @@ func (t *fundingFlowTransport) dispatch(messages ...lnwire.Message) error {
 			}
 
 		case *lnwire.ChannelReestablish:
-			go t.deliverReestablish(message)
+			t.plainReestablish.Add(1)
+			t.queueReestablish(message, false)
+
+		case *ReestablishReply:
+			t.replyReestablish.Add(1)
+			t.queueReestablish(message.ChannelReestablish, true)
 
 		case *lnwire.NodeAnnouncement1, *lnwire.ChannelAnnouncement1,
 			*lnwire.ChannelUpdate1:
@@ -435,10 +520,52 @@ func (t *fundingFlowTransport) dispatch(messages ...lnwire.Message) error {
 	return nil
 }
 
+// fail reports a delivery failure unless the transport is stopping.
+func (t *fundingFlowTransport) fail(err error) {
+	select {
+	case t.remote.failures <- err:
+	case <-t.quit:
+	}
+}
+
+// fundingFlowReestablish is one channel_reestablish awaiting delivery.
+type fundingFlowReestablish struct {
+	message *lnwire.ChannelReestablish
+	reply   bool
+}
+
+// queueReestablish hands one channel_reestablish to the ordered reestablish
+// delivery loop, so it never blocks the loop for other messages.
+func (t *fundingFlowTransport) queueReestablish(
+	message *lnwire.ChannelReestablish, reply bool) {
+
+	select {
+	case t.reestablishes <- fundingFlowReestablish{message, reply}:
+	case <-t.quit:
+	}
+}
+
+// deliverReestablishes delivers queued reestablishes one at a time. Two
+// reestablishes for one channel must not race inside the remote runtime,
+// because production delivers them serially on the channel's lane.
+func (t *fundingFlowTransport) deliverReestablishes() {
+	defer t.wg.Done()
+
+	for {
+		select {
+		case next := <-t.reestablishes:
+			t.deliverReestablish(next.message, next.reply)
+
+		case <-t.quit:
+			return
+		}
+	}
+}
+
 // deliverReestablish models durable mailbox retry while the remote runtime is
 // still rebuilding its link during a simultaneous restart.
 func (t *fundingFlowTransport) deliverReestablish(
-	message *lnwire.ChannelReestablish) {
+	message *lnwire.ChannelReestablish, reply bool) {
 
 	deadline := time.After(5 * time.Second)
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -446,7 +573,7 @@ func (t *fundingFlowTransport) deliverReestablish(
 
 	for {
 		err := t.remote.runtime.HandleChannelReestablish(
-			message, t.remote.peer,
+			context.Background(), message, reply, t.remote.peer,
 			func(*chanstate.OpenChannel) (LinkConfig, error) {
 				cfg := testLinkConfig(
 					t.remote.peer, t.remote.failures,
@@ -461,7 +588,7 @@ func (t *fundingFlowTransport) deliverReestablish(
 			return
 		}
 		if !errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
-			t.remote.failures <- err
+			t.fail(err)
 
 			return
 		}
@@ -469,8 +596,11 @@ func (t *fundingFlowTransport) deliverReestablish(
 		select {
 		case <-ticker.C:
 		case <-deadline:
-			t.remote.failures <- err
+			t.fail(err)
 
+			return
+
+		case <-t.quit:
 			return
 		}
 	}
@@ -1749,6 +1879,7 @@ func newFundingFlowPeer(t *testing.T, local, remote *fundingFlowNode) *Peer {
 
 	transport := newFundingFlowTransport(remote)
 	t.Cleanup(transport.Stop)
+	local.outbox = transport
 
 	var peer *Peer
 	peer, err := NewPeer(PeerConfig{

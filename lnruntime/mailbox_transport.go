@@ -10,11 +10,12 @@ import (
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"
+	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 	"github.com/lightninglabs/wavelength/serverconn"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/wrapperspb"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const (
@@ -48,7 +49,22 @@ func ArkChannelHubMailboxID(clientIdentity string) string {
 type PeerEvent struct {
 	Identity       string
 	CorrelationKey string
-	Payload        []byte
+
+	// Payload is one BOLT message, including its message type.
+	Payload []byte
+
+	// ReestablishReply marks a channel_reestablish that a replacement
+	// link sent in answer to the peer's own.
+	ReestablishReply bool
+}
+
+// Envelope returns the protobuf body that carries this event over the peer
+// mailbox.
+func (e PeerEvent) Envelope() *arkchannelrpc.PeerMessageEnvelope {
+	return &arkchannelrpc.PeerMessageEnvelope{
+		BoltMessage:      append([]byte(nil), e.Payload...),
+		ReestablishReply: e.ReestablishReply,
+	}
 }
 
 // PeerEventSender persists one peer event in the application's authenticated
@@ -123,10 +139,14 @@ func (t *DurablePeerTransport) SendMessages(_ bool,
 			return fmt.Errorf("lnd peer message identity is empty")
 		}
 
+		// The reply mark has no place in lnd's encoding, so it
+		// travels in the envelope beside the BOLT bytes.
+		_, reply := message.(*ReestablishReply)
 		event := PeerEvent{
-			Identity:       identity,
-			CorrelationKey: t.cfg.CorrelationKey,
-			Payload:        payload,
+			Identity:         identity,
+			CorrelationKey:   t.cfg.CorrelationKey,
+			Payload:          payload,
+			ReestablishReply: reply,
 		}
 		if err := t.cfg.Sender.SendPeerEvent(
 			context.Background(), event,
@@ -170,6 +190,44 @@ func UnmarshalPeerMessage(payload []byte) (lnwire.Message, error) {
 	return message, nil
 }
 
+// DecodePeerMessageBody checks that a mailbox body is a peer message envelope
+// and decodes the one lnd wire message it carries.
+func DecodePeerMessageBody(body *anypb.Any) (lnwire.Message, error) {
+	if body == nil {
+		return nil, fmt.Errorf("lnd peer event body is required")
+	}
+	if !body.MessageIs(&arkchannelrpc.PeerMessageEnvelope{}) {
+		return nil, fmt.Errorf("lnd peer event body has type %q",
+			body.GetTypeUrl())
+	}
+
+	return UnmarshalPeerEnvelope(body.GetValue())
+}
+
+// UnmarshalPeerEnvelope decodes one serialized peer message envelope and the
+// lnd wire message inside it. A channel_reestablish marked as a reply is
+// returned as a ReestablishReply.
+func UnmarshalPeerEnvelope(payload []byte) (lnwire.Message, error) {
+	envelope := &arkchannelrpc.PeerMessageEnvelope{}
+	if err := proto.Unmarshal(payload, envelope); err != nil {
+		return nil, fmt.Errorf("decode lnd peer envelope: %w", err)
+	}
+	message, err := UnmarshalPeerMessage(envelope.GetBoltMessage())
+	if err != nil {
+		return nil, fmt.Errorf("decode lnd peer message: %w", err)
+	}
+	if !envelope.GetReestablishReply() {
+		return message, nil
+	}
+
+	reestablish, ok := message.(*lnwire.ChannelReestablish)
+	if !ok {
+		return nil, fmt.Errorf("lnd peer reply mark on %T", message)
+	}
+
+	return &ReestablishReply{ChannelReestablish: reestablish}, nil
+}
+
 // PeerMessageRoute returns the mailbox service and method used for native lnd
 // peer traffic.
 func PeerMessageRoute() mailboxrpc.ServiceMethod {
@@ -188,17 +246,13 @@ func NewPeerMessageDispatcher(
 		if handler == nil {
 			return fmt.Errorf("lnd peer event handler is required")
 		}
-		if env == nil || env.Body == nil {
+		if env == nil {
 			return fmt.Errorf("lnd peer event body is required")
 		}
 
-		body := &wrapperspb.BytesValue{}
-		if err := env.Body.UnmarshalTo(body); err != nil {
-			return fmt.Errorf("decode lnd peer event body: %w", err)
-		}
-		message, err := UnmarshalPeerMessage(body.Value)
+		message, err := DecodePeerMessageBody(env.Body)
 		if err != nil {
-			return fmt.Errorf("decode lnd peer message: %w", err)
+			return err
 		}
 
 		return handler(ctx, message)
@@ -242,11 +296,9 @@ type peerServerMessage struct {
 	event PeerEvent
 }
 
-// ToProto wraps the ordinary BOLT bytes in a registered protobuf scalar.
+// ToProto wraps the BOLT bytes in the peer message envelope.
 func (m *peerServerMessage) ToProto() fn.Result[proto.Message] {
-	return fn.Ok[proto.Message](&wrapperspb.BytesValue{
-		Value: append([]byte(nil), m.event.Payload...),
-	})
+	return fn.Ok[proto.Message](m.event.Envelope())
 }
 
 // ServiceMethod returns the native lnd peer mailbox route.
