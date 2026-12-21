@@ -103,6 +103,7 @@ func newOnchainRuntime(runtime *Runtime,
 		Estimator:  runtime.cfg.FeeEstimator,
 		Notifier:   runtime.cfg.Notifier,
 		AuxSweeper: noAuxSweeper,
+		Store:      sweeperStore,
 	})
 	genSweepScript := newSweepScriptGenerator(
 		runtime.funding.wallet.WalletController,
@@ -144,17 +145,14 @@ func newOnchainRuntime(runtime *Runtime,
 
 				runtime.RemoveLink(*channelPoint)
 			},
-			DB: stateDB, Estimator: runtime.cfg.FeeEstimator,
-			GenSweepScript: genSweepScript,
-			Notifier:       runtime.cfg.Notifier,
-			PublishTransaction: lightningWallet.
-				PublishTransaction,
+			DB:               stateDB,
+			Notifier:         runtime.cfg.Notifier,
 			ContractBreaches: contractBreaches,
-			Signer:           runtime.cfg.Signer,
 			Store: contractcourt.NewRetributionStore(
 				runtime.cfg.DB.Backend,
 			),
-			AuxSweeper: noAuxSweeper,
+			Sweeper: utxoSweeper,
+			Budget:  *budget,
 		},
 	)
 

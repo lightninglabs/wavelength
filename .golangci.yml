@@ -88,6 +88,8 @@ linters:
         - github.com/golang-migrate/migrate/v4
         # Allow forked protobuf for hex display support.
         - google.golang.org/protobuf
+        # Use the external SQL driver hooks from wavelength-chans.
+        - github.com/lightningnetwork/lnd/kvdb
         # Allow btcwallet to follow the 0.21 lnd/lndclient stack while
         # taproot-assets still requires the released v0.16.17 tag.
         - github.com/btcsuite/btcwallet
