@@ -93,8 +93,13 @@ type cooperativeCloseOperationLock struct {
 	locks map[arkchannel.ID]*cooperativeCloseOperation
 }
 
+// cooperativeCloseOperation is one channel's close lock. sem holds a token
+// while an action runs; it is a channel rather than a mutex so a waiter can
+// give up when its context ends. A close action can hold the lock across a wait
+// on the operator, and a caller queued behind it must not hang past its own
+// deadline.
 type cooperativeCloseOperation struct {
-	mu   sync.Mutex
+	sem  chan struct{}
 	refs uint32
 }
 
@@ -108,7 +113,10 @@ func (l *cooperativeCloseOperationLock) lockAction(ctx context.Context,
 	sink CooperativeCloseStateSink, id arkchannel.ID,
 	phases ...arkchannel.Phase) (arkchannel.Record, func(), error) {
 
-	unlock := l.lock(id)
+	unlock, err := l.lock(ctx, id)
+	if err != nil {
+		return arkchannel.Record{}, nil, err
+	}
 	record, err := sink.GetChannel(ctx, id)
 	if err != nil {
 		unlock()
@@ -124,30 +132,49 @@ func (l *cooperativeCloseOperationLock) lockAction(ctx context.Context,
 	return record, unlock, nil
 }
 
-func (l *cooperativeCloseOperationLock) lock(id arkchannel.ID) func() {
+// lock takes the channel's close lock, or returns the context's error if ctx
+// ends first. The returned function releases it.
+func (l *cooperativeCloseOperationLock) lock(ctx context.Context,
+	id arkchannel.ID) (func(), error) {
+
 	l.mu.Lock()
 	if l.locks == nil {
 		l.locks = make(map[arkchannel.ID]*cooperativeCloseOperation)
 	}
 	op := l.locks[id]
 	if op == nil {
-		op = &cooperativeCloseOperation{}
+		op = &cooperativeCloseOperation{sem: make(chan struct{}, 1)}
 		l.locks[id] = op
 	}
 	op.refs++
 	l.mu.Unlock()
 
-	op.mu.Lock()
+	select {
+	case op.sem <- struct{}{}:
+		return func() {
+			<-op.sem
+			l.release(id, op)
+		}, nil
 
-	return func() {
-		op.mu.Unlock()
+	case <-ctx.Done():
+		l.release(id, op)
 
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		op.refs--
-		if op.refs == 0 {
-			delete(l.locks, id)
-		}
+		return nil, fmt.Errorf("wait for cooperative close lock: %w",
+			ctx.Err())
+	}
+}
+
+// release drops one reference to a channel's lock entry and forgets the entry
+// once nothing holds or waits for it.
+func (l *cooperativeCloseOperationLock) release(id arkchannel.ID,
+	op *cooperativeCloseOperation) {
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	op.refs--
+	if op.refs == 0 {
+		delete(l.locks, id)
 	}
 }
 
@@ -384,7 +411,10 @@ func (p *ClientCooperativeCloseProcess) recordCloseRequest(ctx context.Context,
 	service CooperativeCloseStateSink, id arkchannel.ID) (arkchannel.Record,
 	error) {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return arkchannel.Record{}, err
+	}
 	defer unlock()
 
 	record, err := service.GetChannel(ctx, id)
@@ -790,7 +820,10 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 	proposal arkchannel.CooperativeCloseProposal) (
 	arkchannel.CooperativeClose, error) {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return arkchannel.CooperativeClose{}, err
+	}
 	defer unlock()
 
 	service, err := p.stateSink()
@@ -948,7 +981,10 @@ func (p *HubCooperativeCloseProcess) CompleteCooperativeClose(
 func (p *HubCooperativeCloseProcess) ConfirmCooperativeClose(
 	ctx context.Context, id arkchannel.ID, receipt chainhash.Hash) error {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	service, err := p.stateSink()
@@ -1011,7 +1047,10 @@ func (p *HubCooperativeCloseProcess) PublishCooperativeClose(
 func (p *HubCooperativeCloseProcess) resumeSettlement(ctx context.Context,
 	id arkchannel.ID, txID chainhash.Hash, notified bool) (bool, error) {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return false, err
+	}
 	defer unlock()
 
 	service, err := p.stateSink()
@@ -1078,7 +1117,10 @@ func (p *HubCooperativeCloseProcess) resumeSettlement(ctx context.Context,
 func (p *HubCooperativeCloseProcess) AbortCooperativeClose(ctx context.Context,
 	id arkchannel.ID) error {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	service, err := p.stateSink()
@@ -1181,7 +1223,10 @@ func (p *HubCooperativeCloseProcess) DefendCooperativeClose(ctx context.Context,
 	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
 	settlement arkchannel.CooperativeClose) error {
 
-	unlock := p.locks.lock(id)
+	unlock, err := p.locks.lock(ctx, id)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	service, err := p.stateSink()
