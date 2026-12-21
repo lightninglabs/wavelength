@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightningnetwork/lnd/chanacceptor"
 	"github.com/lightningnetwork/lnd/lnwallet"
@@ -25,6 +26,18 @@ type channelAcceptResponse = chanacceptor.ChannelAcceptResponse
 type IntentAcceptor struct {
 	localParty arkchannel.Party
 	intents    ChannelIntentSource
+
+	// log reports policy rejections. It is never nil.
+	log btclog.Logger
+}
+
+// SetLogger directs the acceptor's rejection logs to log. A nil logger
+// restores the silent default.
+func (a *IntentAcceptor) SetLogger(log btclog.Logger) {
+	if log == nil {
+		log = btclog.Disabled
+	}
+	a.log = log
 }
 
 // NewIntentAcceptor constructs an intent-backed native lnd channel acceptor.
@@ -42,6 +55,7 @@ func NewIntentAcceptor(localParty arkchannel.Party,
 	return &IntentAcceptor{
 		localParty: localParty,
 		intents:    intents,
+		log:        btclog.Disabled,
 	}, nil
 }
 
@@ -52,6 +66,11 @@ func (a *IntentAcceptor) Accept(
 
 	terms, err := a.terms(req)
 	if err != nil {
+		// lnd reports every acceptor rejection to the remote peer as an
+		// internal error, so this is the only place the reason is
+		// visible. A rejection is a policy decision, not an alert.
+		a.logRejection(req, err)
+
 		return chanacceptor.NewChannelAcceptResponse(
 			false, err, nil, 0, 0, 0, 0, 0, 0, false,
 		)
@@ -64,6 +83,29 @@ func (a *IntentAcceptor) Accept(
 		true, nil, nil, nativeChannelCSVDelay, nativeChannelMaxHTLCs, 1,
 		reserve, defaultRemoteMaxValue(terms.Capacity),
 		nativeChannelMinHTLC, false,
+	)
+}
+
+// logRejection records why an inbound open_channel was refused, keyed by the
+// pending channel ID and the remote key so it can be matched to the opener.
+func (a *IntentAcceptor) logRejection(req *chanacceptor.ChannelAcceptRequest,
+	err error) {
+
+	var (
+		pendingID [32]byte
+		remote    []byte
+	)
+	if req != nil && req.OpenChanMsg != nil {
+		pendingID = req.OpenChanMsg.PendingChannelID
+	}
+	if req != nil && req.Node != nil {
+		remote = req.Node.SerializeCompressed()
+	}
+	a.log.InfoS(context.Background(), "Rejected inbound Ark channel open",
+		btclog.Hex("pending_channel_id", pendingID[:]),
+		btclog.Hex("remote_key", remote),
+		btclog.Fmt("local_party", "%v", a.localParty),
+		btclog.Fmt("reason", "%v", err),
 	)
 }
 

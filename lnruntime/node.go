@@ -14,6 +14,7 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/channeldb"
@@ -113,6 +114,10 @@ type NativeNodeConfig struct {
 	Transport        MessageTransport
 	Intents          ChannelIntentSource
 	EventSink        FundingEventSink
+
+	// Log receives channel acceptor rejection logs. Nil disables them.
+	Log btclog.Logger
+
 	// MaterializationDelta reserves the source-recovery window before
 	// native Lightning publication deadlines. Zero preserves stock timing
 	// for ordinary, already-on-chain runtime users.
@@ -299,6 +304,7 @@ func newNativeRuntime(cfg NativeNodeConfig, shared *NativeNodeGroup,
 	if err != nil {
 		return nil, nil, err
 	}
+	acceptor.SetLogger(cfg.Log)
 
 	runtime, err := NewRuntime(RuntimeConfig{
 		DB:       cfg.DB,
