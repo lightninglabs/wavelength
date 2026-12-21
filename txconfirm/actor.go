@@ -777,7 +777,12 @@ func (a *TxBroadcasterActor) prepareInitialBroadcast(ctx context.Context,
 		return fmt.Errorf("register conf: %w", err)
 	}
 
-	return a.advanceTrackedTxFSM(ctx, entry, &trackedTxBroadcastStarted{})
+	err := a.advanceTrackedTxFSM(ctx, entry, &trackedTxBroadcastStarted{})
+	if err != nil {
+		return fmt.Errorf("start broadcast: %w", err)
+	}
+
+	return nil
 }
 
 // cleanupFailedBlockSubscription removes a block subscription actor whose
