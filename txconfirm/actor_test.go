@@ -1483,6 +1483,7 @@ func TestEnsureCanceledBeforeBroadcast(t *testing.T) {
 		RetryUntilAccepted: true,
 	}
 	resp, err := behavior.handleEnsure(ctx, req)
+	require.ErrorContains(t, err, "start broadcast:")
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, resp)
 	deliverConfirmation()
