@@ -1424,6 +1424,89 @@ func TestEnsureCanceledSetupCleanupAllowsRetry(t *testing.T) {
 	entry.fsm.Stop()
 }
 
+// TestEnsureCanceledBeforeBroadcast queues a historical confirmation while
+// registration succeeds, then cancels the caller before the first broadcast.
+// The queued event must not reach a tracker stranded in New.
+func TestEnsureCanceledBeforeBroadcast(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tx := makeTestTx(false)
+	txid := tx.TxHash()
+	chain := newFakeChainSourceRef(100)
+	chain.alreadyConfirmed[txid] = chainsource.ConfirmationEvent{
+		Txid:        txid,
+		BlockHeight: 99,
+		NumConfs:    1,
+	}
+	chain.broadcastErr = fmt.Errorf("already in block chain")
+	source := &staticChainSourceRef{
+		handler: func(ctx context.Context,
+			msg chainsource.ChainSourceMsg) (
+			chainsource.ChainSourceResp, error) {
+
+			resp, err := chain.handleAsk(ctx, msg)
+			switch msg.(type) {
+			case *chainsource.RegisterConfRequest:
+				cancel()
+
+			case *chainsource.UnregisterConfRequest:
+				require.NoError(t, ctx.Err())
+			}
+
+			return resp, err
+		},
+	}
+	behavior := NewTxBroadcasterActor(Config{ChainSource: source})
+	self := actor.NewChannelTellOnlyRef[Msg]("self", 4)
+	behavior.SetSelfRef(self)
+	defer func() {
+		require.NoError(t, behavior.OnStop(t.Context()))
+	}()
+
+	// Deliver each queued confirmation in its own turn, after Ensure
+	// returns, just as the actor mailbox would.
+	deliverConfirmation := func() {
+		t.Helper()
+
+		msg, ok := self.AwaitMessage(testTimeout)
+		require.True(t, ok)
+		require.IsType(t, &confirmationObservedMsg{}, msg)
+		_, err := behavior.Receive(t.Context(), msg).Unpack()
+		require.NoError(t, err)
+	}
+
+	sub := actor.NewChannelTellOnlyRef[Notification]("sub", 4)
+	req := &EnsureConfirmedReq{
+		Tx:                 tx,
+		Subscriber:         sub,
+		RetryUntilAccepted: true,
+	}
+	resp, err := behavior.handleEnsure(ctx, req)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, resp)
+	deliverConfirmation()
+	require.Empty(t, behavior.tracked)
+	require.Equal(t, 1, chain.unregisterConfCount())
+	require.Zero(t, chain.broadcastCallCount())
+
+	// A fresh request must be able to register and confirm the same tx.
+	retry := actor.NewChannelTellOnlyRef[Notification]("retry", 4)
+	req.Subscriber = retry
+	resp, err = behavior.handleEnsure(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, resp.Created)
+	require.Equal(t, 1, chain.subscribeBlockCount())
+	require.Equal(t, 2, chain.registerConfCount())
+	require.Equal(t, 1, chain.broadcastCallCount())
+	deliverConfirmation()
+	confirmed, ok := mustAwaitNotification(t, retry).(*TxConfirmed)
+	require.True(t, ok)
+	require.Equal(t, txid, confirmed.Txid)
+	require.Equal(t, int32(99), confirmed.BlockHeight)
+	mustHaveNoNotification(t, sub)
+}
+
 // TestPendingFailureRetriesBeforeBroadcast verifies that a canceled background
 // transition is retried on the next tick without broadcasting a structurally
 // invalid transaction again. Subscribers are notified only after that retry
