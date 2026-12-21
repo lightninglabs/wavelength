@@ -657,6 +657,10 @@ type SelectAndLockAssetVTXOsRequest struct {
 
 	// MaxInputs bounds how many asset VTXOs may be merged in one transfer.
 	MaxInputs int
+
+	// Outpoints optionally pins exact live asset VTXOs to lock instead of
+	// running wallet coin selection.
+	Outpoints []wire.OutPoint
 }
 
 // MessageType returns the message type identifier for logging and debugging.

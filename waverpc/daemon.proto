@@ -108,8 +108,9 @@ service DaemonService {
     rpc SendOOR (SendOORRequest) returns (SendOORResponse);
 
     // SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
-    // between the client and operator, merging up to eight live asset VTXOs
-    // and leasing an operator carrier float for the new asset leaves.
+    // between the client and operator, merging up to eight live wallet asset
+    // VTXOs or explicit custom_inputs and leasing an operator carrier float
+    // for the new asset leaves.
     rpc SendAssetOOR (SendAssetOORRequest) returns (SendAssetOORResponse);
 
     // PrepareOOR builds the deterministic OOR package without submitting it.
@@ -1291,32 +1292,68 @@ message CustomOORInput {
     // outpoint identifies the VTXO to spend in "txid:vout" format.
     string outpoint = 1;
 
-    // vtxo_policy_template is the serialized arkscript policy for the spent
-    // input VTXO. When empty, the daemon derives the standard Ark policy from
-    // the local descriptor.
+    // vtxo_policy_template is the serialized uncomposed arkscript policy for
+    // the spent input VTXO. Required for SendAssetOOR custom_inputs (the
+    // daemon composes it with taproot_asset_root to verify pk_script). For
+    // SendOOR, when empty, the daemon derives the standard Ark policy from the
+    // local descriptor.
     bytes vtxo_policy_template = 2;
 
     // spend_path is the serialized arkscript spend path selected for the
-    // checkpoint spend of the input VTXO.
+    // checkpoint spend of the input VTXO. For SendAssetOOR custom_inputs, this
+    // must be derived from the composed policy (vtxo_policy_template composed
+    // with taproot_asset_root) and its locktime and sequence must match the
+    // selected leaf's AST node.
     bytes spend_path = 3;
 
-    // amount_sat is the VTXO value in satoshis.
+    // amount_sat is the VTXO Bitcoin value in satoshis. For SendAssetOOR
+    // custom_inputs, this is the carrier output value reclaimed into the
+    // operator's carrier pool (required together with pk_script when the VTXO
+    // is not in the local store).
     int64 amount_sat = 4;
 
-    // pk_script is the VTXO taproot output script.
+    // pk_script is the VTXO taproot output script (composed with
+    // taproot_asset_root for SendAssetOOR custom_inputs).
     bytes pk_script = 5;
 
     // external_signatures are taproot script-spend signatures produced by
     // other parties required by the selected spend path. The local daemon still
     // validates the policy/spend-path binding and adds its own signature before
-    // assembling the final witness.
+    // assembling the final witness. Rejected by SendAssetOOR.
     repeated TaprootScriptSignature external_signatures = 6;
 
     // Preserve the exact funded multisig leaf on the checkpoint output.
+    // Rejected by SendAssetOOR.
     bool preserve_source_owners = 7;
 
-    // Independent co-owner signatures on the final Ark payout.
+    // Independent co-owner signatures on the final Ark payout. Rejected by
+    // SendAssetOOR.
     repeated TaprootScriptSignature payout_signatures = 8;
+
+    // taproot_asset_root is the optional 32-byte non-zero Taproot Asset
+    // commitment sibling root (TapCommitment.TapscriptRoot(nil) in internal
+    // byte order) composed beside vtxo_policy_template. Must be set together
+    // with taproot_asset_ref and taproot_asset_amount, or all three must be
+    // omitted (falling back to a live local VTXO descriptor for SendAssetOOR).
+    // Rejected with InvalidArgument by plain Bitcoin OOR RPCs.
+    bytes taproot_asset_root = 9;
+
+    // taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+    // or group key) carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_amount.
+    string taproot_asset_ref = 10;
+
+    // taproot_asset_amount is the optional positive number of Taproot Asset
+    // units carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_ref.
+    uint64 taproot_asset_amount = 11;
+
+    // taproot_asset_sealed_package is the optional sealed Ark asset package
+    // carrying the input VTXO's asset transition proof (not a raw transfer
+    // container). Required for SendAssetOOR custom_inputs when the local VTXO
+    // store does not already hold the sealed package. Rejected with
+    // InvalidArgument by plain Bitcoin OOR RPCs.
+    bytes taproot_asset_sealed_package = 12;
 }
 
 // TaprootScriptSignature carries one externally produced tapscript signature
@@ -1386,18 +1423,30 @@ message SendAssetOORRequest {
         bytes policy_template = 4;
     }
 
-    // dry_run validates the request, operator terms, and asset input
-    // availability without leasing a carrier float or submitting a transfer.
+    // dry_run runs the full request, operator-terms, and input validation
+    // pipeline (including custom_inputs policy, maturity, sealed-package, and
+    // proof checks) without reserving VTXOs, leasing a carrier float, or
+    // submitting a transfer.
     bool dry_run = 5;
 
     // idempotency_key is an optional caller-provided key that identifies
-    // this send intent across crashes and retries.
+    // this send intent (including any custom_inputs outpoints and spend paths)
+    // across crashes and retries.
     string idempotency_key = 6;
 
     // admission_deadline_unix_nanos is the latest wall-clock time at which
     // the daemon may admit a new transfer for this request. Zero leaves
     // admission unbounded.
     int64 admission_deadline_unix_nanos = 7;
+
+    // custom_inputs overrides wallet asset VTXO selection (at most 8 inputs).
+    // When set, the daemon spends these explicitly described asset VTXOs
+    // instead of selecting from the wallet, reserving any locally stored Live
+    // inputs through the VTXO manager and rejecting non-Live stored rows. This
+    // enables non-standard asset spend paths such as composed vHTLC claims and
+    // timeout refunds. Outpoint-only selection, preserve_source_owners,
+    // payout_signatures, and external_signatures are not supported.
+    repeated CustomOORInput custom_inputs = 8;
 }
 
 message SendAssetOORResponse {
@@ -1412,8 +1461,8 @@ message SendAssetOORResponse {
     // recipient asset output. Empty on dry_run or when unavailable.
     string recipient_outpoint = 3;
 
-    // selected_input_count is the number of live asset VTXOs merged by this
-    // transfer.
+    // selected_input_count is the number of asset VTXOs (wallet-selected or
+    // explicit custom_inputs) merged by this transfer.
     uint32 selected_input_count = 4;
 
     // asset_change_amount is the surplus asset units returned to the sender
@@ -1448,6 +1497,13 @@ message SendAssetOORResponse {
     // instead. On dry_run it is the carrier value of the VTXOs the transfer
     // would spend. Zero on a replay.
     int64 reclaimed_carrier_sat = 10;
+
+    // spent_outpoints are the asset VTXO outpoints ("txid:vout") selected or
+    // explicitly provided for this transfer, in input order. Populated on
+    // submitted sends, dry_run previews, and v4 custom-input replays so
+    // callers can confirm custom_inputs were honored rather than silently
+    // replaced by wallet selection on an older daemon.
+    repeated string spent_outpoints = 11;
 }
 
 message PrepareOORRequest {

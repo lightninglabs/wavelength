@@ -239,7 +239,9 @@ func (b *sessionBehavior) completeSpend(ctx context.Context,
 		known = make([]wire.OutPoint, 0, len(outpoints))
 		for _, op := range outpoints {
 			_, err := b.cfg.VTXOStore.GetVTXO(ctx, op)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) ||
+				errors.Is(err, vtxo.ErrVTXONotFound) {
+
 				continue
 			}
 			if err != nil {
@@ -295,7 +297,9 @@ func (b *sessionBehavior) releaseSpend(ctx context.Context,
 		known = make([]wire.OutPoint, 0, len(outpoints))
 		for _, op := range outpoints {
 			_, err := b.cfg.VTXOStore.GetVTXO(ctx, op)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) ||
+				errors.Is(err, vtxo.ErrVTXONotFound) {
+
 				continue
 			}
 			if err != nil {

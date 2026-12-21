@@ -96,6 +96,11 @@ type SelectAndReserveAssetSpendRequest struct {
 
 	// MaxInputs bounds how many asset VTXOs may be merged in one transfer.
 	MaxInputs int
+
+	// Outpoints optionally pins exact live asset VTXOs to reserve instead
+	// of running coin selection. Every listed outpoint must exist in
+	// VTXOStatusLive, carry AssetRef, and not already be reserved.
+	Outpoints []wire.OutPoint
 }
 
 // VTXOManagerMsg implements VTXOManagerMsg marker interface.

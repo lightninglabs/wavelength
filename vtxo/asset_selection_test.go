@@ -6,6 +6,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -212,4 +213,90 @@ func TestManagerSelectAndReserveAssetSpendSkipsNoRoom(t *testing.T) {
 	for _, sel := range resp.SelectedVTXOs {
 		require.NotEqual(t, deep.Outpoint, sel.Outpoint)
 	}
+}
+
+// TestManagerSelectAndReserveAssetSpendExactOutpoints verifies exact-outpoint
+// asset reservation assigns real epochs, blocks double-reservation, and
+// rejects non-live, plain Bitcoin, missing, and duplicate inputs.
+func TestManagerSelectAndReserveAssetSpendExactOutpoints(t *testing.T) {
+	t.Parallel()
+
+	const assetRef = "asset-usd"
+
+	liveAsset := makeAssetDescriptor(t, assetRef, 400, 1_000, 1)
+	spentAsset := makeAssetDescriptor(t, assetRef, 300, 1_000, 2)
+	spentAsset.Status = VTXOStatusSpent
+	exitingAsset := makeAssetDescriptor(t, assetRef, 200, 1_000, 3)
+	exitingAsset.Status = VTXOStatusUnilateralExit
+	btcOnly := makeDescriptor(t, 50_000, 4)
+
+	mgr, store := newTestManager(t, []*Descriptor{liveAsset})
+
+	store.On("GetVTXO", mock.Anything, liveAsset.Outpoint).
+		Return(liveAsset, nil)
+	store.On("GetVTXO", mock.Anything, spentAsset.Outpoint).
+		Return(spentAsset, nil)
+	store.On("GetVTXO", mock.Anything, exitingAsset.Outpoint).
+		Return(exitingAsset, nil)
+	store.On("GetVTXO", mock.Anything, btcOnly.Outpoint).
+		Return(btcOnly, nil)
+
+	// Non-live stored rows are rejected.
+	resSpent := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{spentAsset.Outpoint},
+		},
+	)
+	require.True(t, resSpent.IsErr())
+	require.ErrorIs(t, resSpent.Err(), ErrInsufficientSpendableFunds)
+
+	resExit := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{exitingAsset.Outpoint},
+		},
+	)
+	require.True(t, resExit.IsErr())
+	require.ErrorIs(t, resExit.Err(), ErrInsufficientSpendableFunds)
+
+	// Plain Bitcoin VTXOs are rejected.
+	resBTC := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{btcOnly.Outpoint},
+		},
+	)
+	require.True(t, resBTC.IsErr())
+
+	// Duplicate outpoints are rejected.
+	resDup := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{
+				liveAsset.Outpoint, liveAsset.Outpoint,
+			},
+		},
+	)
+	require.True(t, resDup.IsErr())
+
+	// Live asset VTXO reserves with a non-zero epoch.
+	resOK := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{liveAsset.Outpoint},
+		},
+	)
+	require.True(t, resOK.IsOk(), "unexpected error: %v", resOK.Err())
+	respVal, _ := resOK.Unpack()
+	resp, ok := respVal.(*SelectAndReserveAssetSpendResponse)
+	require.True(t, ok)
+	require.Len(t, resp.SelectedVTXOs, 1)
+	require.Equal(t, liveAsset.Outpoint, resp.SelectedVTXOs[0].Outpoint)
+	require.NotZero(t, resp.SelectedVTXOs[0].ReserveEpoch)
+	require.EqualValues(t, 400, resp.TotalAssetSelected)
+
+	// Re-reserving the same outpoint fails with ErrVTXOLiquidityLocked.
+	resAgain := mgr.handleSelectAndReserveAssetSpend(
+		t.Context(), &SelectAndReserveAssetSpendRequest{
+			Outpoints: []wire.OutPoint{liveAsset.Outpoint},
+		},
+	)
+	require.True(t, resAgain.IsErr())
+	require.ErrorIs(t, resAgain.Err(), ErrVTXOLiquidityLocked)
 }

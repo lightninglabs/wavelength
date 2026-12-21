@@ -177,6 +177,19 @@ func applyReserveEpochs(inputs []oor.TransferInput,
 	}
 }
 
+// customInputHasAssetFields reports whether ci carries any optional Taproot
+// Asset metadata or sealed package field.
+func customInputHasAssetFields(ci *waverpc.CustomOORInput) bool {
+	if ci == nil {
+		return false
+	}
+
+	return len(ci.GetTaprootAssetRoot()) > 0 ||
+		ci.GetTaprootAssetRef() != "" ||
+		ci.GetTaprootAssetAmount() != 0 ||
+		len(ci.GetTaprootAssetSealedPackage()) > 0
+}
+
 // BuildCustomTransferInputs constructs OOR transfer inputs from
 // explicit custom input specifications. This bypasses wallet VTXO
 // selection for non-standard spend paths (e.g., vHTLC claims).
@@ -190,6 +203,9 @@ func BuildCustomTransferInputs(ctx context.Context, store vtxo.VTXOStore,
 	for _, ci := range customInputs {
 		if ci == nil {
 			return nil, fmt.Errorf("missing custom input")
+		}
+		if customInputHasAssetFields(ci) {
+			return nil, vtxo.ErrAssetVTXORequiresTransition
 		}
 		if !ci.PreserveSourceOwners && len(ci.PayoutSignatures) != 0 {
 			return nil, fmt.Errorf("payout signatures require " +

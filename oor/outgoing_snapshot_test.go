@@ -352,6 +352,76 @@ func TestOutgoingAssetReplayV3RoundTripAndRejectsMalformed(t *testing.T) {
 	require.ErrorContains(t, err, "trailing bytes")
 }
 
+// TestOutgoingAssetReplayV4CustomInputsRoundTrip verifies v4 asset replay
+// proofs persist explicit custom input identities (outpoint + spend-path hash)
+// alongside the recipient root and reject truncation or trailing bytes.
+func TestOutgoingAssetReplayV4CustomInputsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	root := chainhash.HashH([]byte("asset-oor-v4-root"))
+	orig := OutgoingAssetReplay{
+		OutputIndex:        0,
+		SelectedInputCount: 2,
+		AssetRef:           "asset-usd",
+		AssetAmount:        500,
+		AssetChangeAmount:  0,
+		RecipientPolicy: []byte{
+			0x01,
+			0x02,
+			0x03,
+			0x04,
+		},
+		TaprootAssetRoot: &root,
+		CustomInputs: []OutgoingAssetReplayCustomInput{
+			{
+				Outpoint: wire.OutPoint{
+					Hash: chainhash.Hash{
+						0xaa,
+					},
+					Index: 0,
+				},
+				SpendPathHash: chainhash.HashH([]byte("claim")),
+			},
+			{
+				Outpoint: wire.OutPoint{
+					Hash: chainhash.Hash{
+						0xbb,
+					},
+					Index: 2,
+				},
+				SpendPathHash: chainhash.HashH(
+					[]byte("refund"),
+				),
+			},
+		},
+	}
+
+	raw, err := NewOutgoingAssetReplayData(orig)
+	require.NoError(t, err)
+	require.True(t, IsOutgoingAssetReplayData(raw))
+
+	decoded, err := DecodeOutgoingAssetReplayData(raw)
+	require.NoError(t, err)
+	require.Equal(t, orig, decoded)
+
+	// Without TaprootAssetRoot, v4 still encodes and round-trips cleanly.
+	noRoot := orig
+	noRoot.TaprootAssetRoot = nil
+	rawNoRoot, err := NewOutgoingAssetReplayData(noRoot)
+	require.NoError(t, err)
+	decodedNoRoot, err := DecodeOutgoingAssetReplayData(rawNoRoot)
+	require.NoError(t, err)
+	require.Equal(t, noRoot, decodedNoRoot)
+
+	// Truncation and trailing bytes are rejected.
+	_, err = DecodeOutgoingAssetReplayData(raw[:len(raw)-1])
+	require.ErrorContains(t, err, "truncated")
+
+	trailing := append(append([]byte(nil), raw...), 0x00)
+	_, err = DecodeOutgoingAssetReplayData(trailing)
+	require.ErrorContains(t, err, "trailing bytes")
+}
+
 // TestSnapshotRetryMetadataRoundTrip verifies that RetryAfter and retry
 // reason survive TLV encode/decode. This is essential for restart-safe
 // retry scheduling: the actor persists retry metadata alongside the real
