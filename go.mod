@@ -8,14 +8,14 @@ godebug multipathtcp=0
 replace github.com/golang-migrate/migrate/v4 => github.com/lightninglabs/migrate/v4 v4.18.2-9023d66a-fork-pr-2.0.20251211093704-71c1eef09789
 
 require (
-	github.com/btcsuite/btcd v0.27.1-0.20261214191209-ad0f28ecd0c3
+	github.com/btcsuite/btcd v0.28.0
 	github.com/btcsuite/btcd/address/v2 v2.0.1
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1
-	github.com/btcsuite/btcd/btcutil/v2 v2.0.2
-	github.com/btcsuite/btcd/chaincfg/v2 v2.0.0
+	github.com/btcsuite/btcd/btcutil/v2 v2.0.3
+	github.com/btcsuite/btcd/chaincfg/v2 v2.0.1
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0
-	github.com/btcsuite/btcd/psbt/v2 v2.0.0
-	github.com/btcsuite/btcd/txscript/v2 v2.0.1
+	github.com/btcsuite/btcd/psbt/v2 v2.0.2
+	github.com/btcsuite/btcd/txscript/v2 v2.0.2
 	github.com/btcsuite/btcd/wire/v2 v2.0.2
 	github.com/btcsuite/btclog v1.0.0
 	github.com/btcsuite/btclog/v2 v2.0.1-0.20250728225537-6090e87c6c5b
@@ -40,17 +40,17 @@ require (
 	github.com/lightninglabs/tap-sdk v0.3.1-0.20261215142642-427ad92c4951
 	github.com/lightninglabs/taproot-assets v0.7.1-0.20261124144251-84ab2642333d
 	github.com/lightninglabs/wavelength/baselib v0.0.0-00010101000000-000000000000
-	github.com/lightningnetwork/lightning-onion v1.4.0
-	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20261216115934-916c2a918665
+	github.com/lightningnetwork/lightning-onion v1.4.1
+	github.com/lightningnetwork/lnd v0.22.0-beta.0.20261221124639-788452b1193b
 	github.com/lightningnetwork/lnd/actor v0.0.9
 	github.com/lightningnetwork/lnd/cert v1.3.0
 	github.com/lightningnetwork/lnd/clock v1.2.0
 	github.com/lightningnetwork/lnd/fn/v2 v2.0.10
-	github.com/lightningnetwork/lnd/kvdb v1.7.3-0.20261216115934-916c2a918665
+	github.com/lightningnetwork/lnd/kvdb v1.7.4
 	github.com/lightningnetwork/lnd/sqldb v1.1.3
 	github.com/lightningnetwork/lnd/sqldb/v2 v2.0.0-20260504151100-6fd5b7bb27d7
 	github.com/lightningnetwork/lnd/ticker v1.2.0
-	github.com/lightningnetwork/lnd/tlv v1.4.1
+	github.com/lightningnetwork/lnd/tlv v1.4.2
 	github.com/mattn/go-sqlite3 v1.14.52
 	github.com/modelcontextprotocol/go-sdk v1.4.0
 	github.com/ory/dockertest/v3 v3.12.0
@@ -61,11 +61,11 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
 	github.com/takimoto3/app-attest v1.4.2
-	golang.org/x/crypto v0.57.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20251113190631-e25ba8c21ef6
 	golang.org/x/oauth2 v0.36.0
-	golang.org/x/sync v0.23.0
-	golang.org/x/term v0.46.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/term v0.49.0
 	golang.org/x/time v0.16.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
 	google.golang.org/grpc v1.83.2
@@ -89,7 +89,7 @@ require (
 	github.com/aead/siphash v1.0.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/btcsuite/btcd/btcutil v1.2.0 // indirect
-	github.com/btcsuite/btcd/v2transport v1.1.0 // indirect
+	github.com/btcsuite/btcd/v2transport v1.1.1 // indirect
 	github.com/btcsuite/btcwallet/wallet/txauthor v1.5.0 // indirect
 	github.com/btcsuite/btcwallet/wallet/txsizes v1.4.0 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
@@ -215,11 +215,11 @@ require (
 	go.uber.org/zap v1.27.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/mod v0.41.0 // indirect
-	golang.org/x/net v0.60.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
-	golang.org/x/tools v0.49.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/genproto v0.0.0-20250603155806-513f23925822 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.0.0 // indirect
@@ -230,7 +230,11 @@ require (
 	sigs.k8s.io/yaml v1.2.0 // indirect
 )
 
-replace google.golang.org/protobuf => github.com/lightninglabs/protobuf-go-hex-display v1.33.0-hex-display
+replace google.golang.org/protobuf => github.com/lightninglabs/protobuf-go-hex-display v1.36.11-hex-display
 
 // Use local baselib for development and CI.
 replace github.com/lightninglabs/wavelength/baselib => ./baselib
+
+// LND requires kvdb v1.7.4, which sorts above the wavelength-chans
+// pseudo-version. Use the same revision for the external SQL driver hooks.
+replace github.com/lightningnetwork/lnd/kvdb v1.7.4 => github.com/lightningnetwork/lnd/kvdb v1.7.4-0.20261221124639-788452b1193b
