@@ -45,7 +45,7 @@ const (
 	// tx does not flood the log.
 	broadcastEscalationReminder = 10 * time.Minute
 
-	// setupCleanupTimeout bounds cleanup after a subscription setup error.
+	// setupCleanupTimeout bounds cleanup after a tracker setup error.
 	// Cleanup must outlive the failed Ask context because that context may
 	// already be cancelled. Keep it within the actor's existing one-second
 	// blocking budget so backend failures cannot stall unrelated work.
@@ -727,8 +727,7 @@ func (a *TxBroadcasterActor) handleEnsure(ctx context.Context,
 		return nil, setupErr
 	}
 
-	if err := a.registerConfWatch(ctx, entry); err != nil {
-		setupErr := fmt.Errorf("register conf: %w", err)
+	if err := a.prepareInitialBroadcast(ctx, entry); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(
 			actor.WithoutTx(
 				context.WithoutCancel(ctx),
@@ -750,10 +749,10 @@ func (a *TxBroadcasterActor) handleEnsure(ctx context.Context,
 		a.discardIncompleteTrackedTx(cleanupCtx, entry)
 		cancel()
 
-		return nil, setupErr
+		return nil, err
 	}
 
-	_, err = a.broadcastTrackedTx(ctx, entry, TxStateBroadcasting)
+	_, err = a.submitTrackedTx(ctx, entry, false)
 	state, err := a.recordInitialBroadcastOutcome(ctx, entry, err)
 	if err != nil {
 		// An Ask error never promises future notifications. Keep the
@@ -765,6 +764,20 @@ func (a *TxBroadcasterActor) handleEnsure(ctx context.Context,
 	}
 
 	return a.ensureRespForState(entry, state, true), nil
+}
+
+// prepareInitialBroadcast keeps the first transition inside setup. Registration
+// can queue a historical confirmation just as the caller times out. If the FSM
+// cannot leave New, unwind the watch before the next actor turn. No submission
+// has been attempted yet, so there is no ambiguous outcome to reconcile.
+func (a *TxBroadcasterActor) prepareInitialBroadcast(ctx context.Context,
+	entry *trackedTx) error {
+
+	if err := a.registerConfWatch(ctx, entry); err != nil {
+		return fmt.Errorf("register conf: %w", err)
+	}
+
+	return a.advanceTrackedTxFSM(ctx, entry, &trackedTxBroadcastStarted{})
 }
 
 // cleanupFailedBlockSubscription removes a block subscription actor whose
@@ -790,8 +803,8 @@ func (a *TxBroadcasterActor) cleanupFailedBlockSubscription(ctx context.Context,
 	}
 }
 
-// discardIncompleteTrackedTx releases an entry that never finished chain
-// subscription setup. The caller must separately remove any deterministic
+// discardIncompleteTrackedTx releases an entry that never finished setup
+// before submission. The caller must separately remove any deterministic
 // chainsource subscription actor that the failed setup call may have created.
 func (a *TxBroadcasterActor) discardIncompleteTrackedTx(ctx context.Context,
 	entry *trackedTx) {
@@ -817,7 +830,7 @@ func (a *TxBroadcasterActor) discardIncompleteTrackedTx(ctx context.Context,
 //
 // The outcome is routed by error class:
 //
-//   - nil: broadcastTrackedTx already advanced the FSM to
+//   - nil: submitTrackedTx already advanced the FSM to
 //     AwaitingConfirmation, so there is nothing left to do.
 //
 //   - ErrParentAlreadyBroadcast: a live parent genuinely exists on another
@@ -2057,9 +2070,7 @@ func (a *TxBroadcasterActor) broadcastTrackedTxOpts(ctx context.Context,
 	// regardless of its outcome (including an early FSM-advance failure
 	// below), so clear it on every exit path: a failed forced bump must not
 	// silently pin the operator's rate onto later interval-paced bumps.
-	targetFeeRate := entry.data.InitialFeeRateSatPerVByte
 	if isFeeBump {
-		targetFeeRate = entry.pendingTargetFeeRate
 		defer func() {
 			entry.pendingTargetFeeRate = 0
 		}()
@@ -2067,6 +2078,19 @@ func (a *TxBroadcasterActor) broadcastTrackedTxOpts(ctx context.Context,
 
 	if err := a.advanceTrackedTxFSM(ctx, entry, startEvent); err != nil {
 		return nil, err
+	}
+
+	return a.submitTrackedTx(ctx, entry, isFeeBump)
+}
+
+// submitTrackedTx submits an attempt that has already entered Broadcasting
+// or FeeBumping and records acceptance in the FSM.
+func (a *TxBroadcasterActor) submitTrackedTx(ctx context.Context,
+	entry *trackedTx, isFeeBump bool) (*BroadcastResult, error) {
+
+	targetFeeRate := entry.data.InitialFeeRateSatPerVByte
+	if isFeeBump {
+		targetFeeRate = entry.pendingTargetFeeRate
 	}
 
 	// A fee-bump pass is what builds a CPFP child for a funded-anchor
