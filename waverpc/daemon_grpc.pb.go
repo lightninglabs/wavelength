@@ -70,6 +70,7 @@ const (
 	DaemonService_Unroll_FullMethodName                                         = "/waverpc.DaemonService/Unroll"
 	DaemonService_GetUnrollStatus_FullMethodName                                = "/waverpc.DaemonService/GetUnrollStatus"
 	DaemonService_ArmVHTLCRecovery_FullMethodName                               = "/waverpc.DaemonService/ArmVHTLCRecovery"
+	DaemonService_CheckInArkAssetSwapReadiness_FullMethodName                   = "/waverpc.DaemonService/CheckInArkAssetSwapReadiness"
 	DaemonService_EscalateVHTLCRecovery_FullMethodName                          = "/waverpc.DaemonService/EscalateVHTLCRecovery"
 	DaemonService_CancelVHTLCRecovery_FullMethodName                            = "/waverpc.DaemonService/CancelVHTLCRecovery"
 	DaemonService_GetVHTLCRecoveryStatus_FullMethodName                         = "/waverpc.DaemonService/GetVHTLCRecoveryStatus"
@@ -307,6 +308,11 @@ type DaemonServiceClient interface {
 	// ArmVHTLCRecovery persists a dormant vHTLC on-chain recovery job. The
 	// job does not start unroll until EscalateVHTLCRecovery is called.
 	ArmVHTLCRecovery(ctx context.Context, in *ArmVHTLCRecoveryRequest, opts ...grpc.CallOption) (*ArmVHTLCRecoveryResponse, error)
+	// CheckInArkAssetSwapReadiness verifies that the daemon has Taproot Assets
+	// enabled, supports in-Ark asset swap primitives (existing_only,
+	// recipient_carrier_sat, verified lookups), and has a valid
+	// assets.defaultexitaddress configured for the target asset reference.
+	CheckInArkAssetSwapReadiness(ctx context.Context, in *CheckInArkAssetSwapReadinessRequest, opts ...grpc.CallOption) (*CheckInArkAssetSwapReadinessResponse, error)
 	// EscalateVHTLCRecovery starts or resumes the unroll job for a previously
 	// armed vHTLC recovery.
 	EscalateVHTLCRecovery(ctx context.Context, in *EscalateVHTLCRecoveryRequest, opts ...grpc.CallOption) (*EscalateVHTLCRecoveryResponse, error)
@@ -855,6 +861,16 @@ func (c *daemonServiceClient) ArmVHTLCRecovery(ctx context.Context, in *ArmVHTLC
 	return out, nil
 }
 
+func (c *daemonServiceClient) CheckInArkAssetSwapReadiness(ctx context.Context, in *CheckInArkAssetSwapReadinessRequest, opts ...grpc.CallOption) (*CheckInArkAssetSwapReadinessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckInArkAssetSwapReadinessResponse)
+	err := c.cc.Invoke(ctx, DaemonService_CheckInArkAssetSwapReadiness_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) EscalateVHTLCRecovery(ctx context.Context, in *EscalateVHTLCRecoveryRequest, opts ...grpc.CallOption) (*EscalateVHTLCRecoveryResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(EscalateVHTLCRecoveryResponse)
@@ -1144,6 +1160,11 @@ type DaemonServiceServer interface {
 	// ArmVHTLCRecovery persists a dormant vHTLC on-chain recovery job. The
 	// job does not start unroll until EscalateVHTLCRecovery is called.
 	ArmVHTLCRecovery(context.Context, *ArmVHTLCRecoveryRequest) (*ArmVHTLCRecoveryResponse, error)
+	// CheckInArkAssetSwapReadiness verifies that the daemon has Taproot Assets
+	// enabled, supports in-Ark asset swap primitives (existing_only,
+	// recipient_carrier_sat, verified lookups), and has a valid
+	// assets.defaultexitaddress configured for the target asset reference.
+	CheckInArkAssetSwapReadiness(context.Context, *CheckInArkAssetSwapReadinessRequest) (*CheckInArkAssetSwapReadinessResponse, error)
 	// EscalateVHTLCRecovery starts or resumes the unroll job for a previously
 	// armed vHTLC recovery.
 	EscalateVHTLCRecovery(context.Context, *EscalateVHTLCRecoveryRequest) (*EscalateVHTLCRecoveryResponse, error)
@@ -1325,6 +1346,9 @@ func (UnimplementedDaemonServiceServer) GetUnrollStatus(context.Context, *GetUnr
 }
 func (UnimplementedDaemonServiceServer) ArmVHTLCRecovery(context.Context, *ArmVHTLCRecoveryRequest) (*ArmVHTLCRecoveryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ArmVHTLCRecovery not implemented")
+}
+func (UnimplementedDaemonServiceServer) CheckInArkAssetSwapReadiness(context.Context, *CheckInArkAssetSwapReadinessRequest) (*CheckInArkAssetSwapReadinessResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CheckInArkAssetSwapReadiness not implemented")
 }
 func (UnimplementedDaemonServiceServer) EscalateVHTLCRecovery(context.Context, *EscalateVHTLCRecoveryRequest) (*EscalateVHTLCRecoveryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method EscalateVHTLCRecovery not implemented")
@@ -2276,6 +2300,24 @@ func _DaemonService_ArmVHTLCRecovery_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_CheckInArkAssetSwapReadiness_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckInArkAssetSwapReadinessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).CheckInArkAssetSwapReadiness(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_CheckInArkAssetSwapReadiness_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).CheckInArkAssetSwapReadiness(ctx, req.(*CheckInArkAssetSwapReadinessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_EscalateVHTLCRecovery_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(EscalateVHTLCRecoveryRequest)
 	if err := dec(in); err != nil {
@@ -2590,6 +2632,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ArmVHTLCRecovery",
 			Handler:    _DaemonService_ArmVHTLCRecovery_Handler,
+		},
+		{
+			MethodName: "CheckInArkAssetSwapReadiness",
+			Handler:    _DaemonService_CheckInArkAssetSwapReadiness_Handler,
 		},
 		{
 			MethodName: "EscalateVHTLCRecovery",
