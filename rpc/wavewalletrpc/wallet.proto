@@ -1025,6 +1025,20 @@ message BalanceResponse {
     // credit_reserved_sat is the server-authoritative in-flight credit
     // reservation amount.
     uint64 credit_reserved_sat = 5;
+
+    // channel_sat is the wallet's own money inside Ark channels. Wallet
+    // totals should add it to confirmed_sat, which stays limited to VTXOs
+    // because swaps and on-chain sends cannot use channel money.
+    int64 channel_sat = 6;
+
+    // channel_spendable_sat is the part of channel_sat that can be sent
+    // over Lightning now. It is zero while a channel opens or closes.
+    int64 channel_spendable_sat = 7;
+
+    // channel_incomplete reports that a channel balance could not be read
+    // yet, so channel_sat is too low. Clients should keep showing the last
+    // known total instead of the drop.
+    bool channel_incomplete = 8;
 }
 
 // StatusRequest is the empty request for WalletService.Status.
