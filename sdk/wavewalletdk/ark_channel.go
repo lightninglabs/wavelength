@@ -28,7 +28,10 @@ type PromoteVTXOResult struct {
 
 // PayOnActiveChannelRequest pays a BOLT-11 invoice from channel liquidity.
 type PayOnActiveChannelRequest struct {
-	Invoice   string
+	Invoice string
+
+	// MaxFeeSat caps the fee added to the invoice amount. Zero accepts
+	// only a payment with no fee.
 	MaxFeeSat uint64
 }
 
