@@ -312,7 +312,7 @@ func (r *Runtime) attachCreditPreimage(op credit.CreditOpSummary,
 	case r.rootCtx.Err() != nil:
 		return false
 
-	case isTransientLookupErr(err):
+	case isTransientSwapErr(err):
 		r.creditLookupFails[hash]++
 		if r.creditLookupFails[hash] >= creditLookupWarnAfter {
 			log.WarnS(r.rootCtx, "Credit projector preimage "+
@@ -333,9 +333,9 @@ func (r *Runtime) attachCreditPreimage(op credit.CreditOpSummary,
 	return true
 }
 
-// isTransientLookupErr reports whether a swap-summary lookup error is worth
-// retrying on the next poll.
-func isTransientLookupErr(err error) bool {
+// isTransientSwapErr reports whether the swap service may answer the same
+// request later.
+func isTransientSwapErr(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

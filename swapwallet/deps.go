@@ -242,6 +242,10 @@ type Deps struct {
 	// explain. Nil disables keyed correlation and keeps the legacy
 	// behavior.
 	OORDispatch OORDispatchLookup
+
+	// ChannelPayments pays Lightning invoices from the wallet's own Ark
+	// channel. Nil sends every invoice as a swap.
+	ChannelPayments ChannelPayments
 }
 
 // OORDispatchLookup resolves the idempotency key an outgoing OOR session

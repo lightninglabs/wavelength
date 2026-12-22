@@ -37,6 +37,7 @@ type preparedSendKind uint8
 const (
 	preparedSendInvoice preparedSendKind = iota + 1
 	preparedSendOnchain
+	preparedSendChannel
 )
 
 type preparedSendIntent struct {
@@ -45,11 +46,13 @@ type preparedSendIntent struct {
 	expiresAt time.Time
 
 	invoice           string
+	paymentHash       string
 	onchainAddress    string
 	amountSat         uint64
 	callerAmountSat   uint64
 	note              string
 	maxFeeSat         uint64
+	quotedFeeSat      uint64
 	maxCreditSat      uint64
 	maxCreditTopupSat uint64
 	creditEarmarkSat  uint64
