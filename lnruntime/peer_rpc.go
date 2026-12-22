@@ -455,6 +455,7 @@ func (p *MailboxPeerClient) CompleteCooperativeClose(ctx context.Context,
 		CommitmentHeight:     proposal.CommitmentHeight,
 		ClientBalanceSat:     int64(proposal.ClientBalance),
 		HubBalanceSat:        int64(proposal.HubBalance),
+		HubOutputFloorSat:    int64(request.HubOutputFloor),
 	}
 	resp, err := p.client.CooperativeClose(
 		ctx, &arkchannelrpc.CooperativeCloseRPCRequest{
@@ -1138,6 +1139,9 @@ func (s *PeerRPCServer) CooperativeClose(ctx context.Context,
 			HubDeliveryScript: append(
 				[]byte(nil),
 				step.Sign.GetHubDeliveryScript()...,
+			),
+			HubOutputFloor: btcutil.Amount(
+				step.Sign.GetHubOutputFloorSat(),
 			),
 		}
 		if err := closeReq.Validate(); err != nil {

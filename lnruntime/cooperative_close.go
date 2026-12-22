@@ -332,6 +332,10 @@ type ClientCooperativeCloseConfig struct {
 	Delivery         func(context.Context, arkchannel.ID) ([]byte, error)
 	ValidateDelivery func(context.Context, arkchannel.ID, []byte) error
 	ValidateOutputs  func(arkchannel.CooperativeCloseProposal) error
+
+	// OutputFloor returns the smallest VTXO the operator accepts. The
+	// client tops the hub's payout up to it.
+	OutputFloor func() (btcutil.Amount, error)
 }
 
 // ClientCooperativeCloseProcess drives an in-Ark OOR close from the client.
@@ -341,6 +345,7 @@ type ClientCooperativeCloseProcess struct {
 	peer     ProcessCooperativeClosePeer
 	settle   func(context.Context, arkchannel.ID, arkchannel.Terms, arkchannel.VTXOBinding, arkchannel.CooperativeCloseRequest, arkchannel.CooperativeClose) error //nolint:ll
 	delivery func(context.Context, arkchannel.ID) ([]byte, error)
+	floor    func() (btcutil.Amount, error)
 
 	locks cooperativeCloseOperationLock
 }
@@ -367,6 +372,10 @@ func NewClientCooperativeCloseProcess(cfg ClientCooperativeCloseConfig) (
 		return nil, fmt.Errorf("client cooperative close delivery " +
 			"callbacks are required")
 	}
+	if cfg.OutputFloor == nil {
+		return nil, fmt.Errorf("client cooperative close output " +
+			"floor is required")
+	}
 
 	return &ClientCooperativeCloseProcess{
 		coopCloseEndpoint: coopCloseEndpoint{
@@ -379,6 +388,7 @@ func NewClientCooperativeCloseProcess(cfg ClientCooperativeCloseConfig) (
 		peer:     cfg.Peer,
 		settle:   cfg.Settle,
 		delivery: cfg.Delivery,
+		floor:    cfg.OutputFloor,
 	}, nil
 }
 
@@ -436,6 +446,13 @@ func (p *ClientCooperativeCloseProcess) recordCloseRequest(ctx context.Context,
 	if !bytes.Equal(request.ClientDeliveryScript, clientScript) {
 		return arkchannel.Record{}, fmt.Errorf("hub changed client " +
 			"cooperative close terms")
+	}
+
+	// Store the floor with the request. Every replay must rebuild the same
+	// payout, even if the operator's terms change in between.
+	request.HubOutputFloor, err = p.floor()
+	if err != nil {
+		return arkchannel.Record{}, err
 	}
 
 	return service.RecordLocalEvent(
@@ -1362,6 +1379,7 @@ func validateLocalCooperativeClose(record arkchannel.Record,
 	}
 	localRequest := snapshot.CooperativeCloseRequest
 	if localRequest == nil || localRequest.Initiator != request.Initiator ||
+		localRequest.HubOutputFloor != request.HubOutputFloor ||
 		!bytes.Equal(
 			localRequest.ClientDeliveryScript,
 			request.ClientDeliveryScript,

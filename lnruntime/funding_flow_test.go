@@ -1346,6 +1346,9 @@ func TestNativeFundingFlowInArkCooperativeClose(t *testing.T) {
 				request.ClientDeliveryScript,
 			),
 			Settle: publisher.SettleCooperativeClose,
+			OutputFloor: func() (btcutil.Amount, error) {
+				return 0, nil
+			},
 		},
 	)
 	require.NoError(t, err)

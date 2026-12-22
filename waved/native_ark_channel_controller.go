@@ -288,6 +288,7 @@ func (c *ClientArkChannelController) startClient(ctx context.Context) error {
 			Delivery:         delivery.CooperativeCloseDelivery,
 			ValidateDelivery: delivery.ValidateCooperativeCloseDelivery, //nolint:ll
 			ValidateOutputs:  delivery.ValidateCooperativeCloseOutputs,  //nolint:ll
+			OutputFloor:      delivery.CooperativeCloseOutputFloor,
 			Settle: func(ctx context.Context, id arkchannel.ID,
 				terms arkchannel.Terms,
 				source arkchannel.VTXOBinding,
