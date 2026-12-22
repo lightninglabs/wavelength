@@ -431,6 +431,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   `enterForeground` arms them once and asks the manager for a pass on every
   return. The manager does nothing while `serverConnected` is false, because
   opens and closes wait for operator answers that paused intake cannot deliver.
+- **A background work window closes a channel that is due, and never opens
+  one.** `closeChannelInWindow` runs next to the window's pump and is joined
+  before the window ends. The channel workers that it starts belong to the
+  daemon. It may use only operator answers that `receiptIngressPolicy` admits,
+  so the payout address is registered when the channel opens
+  (`registerPayout`), for longer than the channel can live.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

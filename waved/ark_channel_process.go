@@ -573,14 +573,54 @@ func (s *Server) startArkChannels(ctx context.Context) {
 // and looks at the automatic channel at once. A phone may show the app for only
 // a few seconds, so waiting for the next regular pass could miss every session.
 func (s *Server) enterForeground() {
-	if s.cfg.HostDrivenIngress {
-		s.hostArkChannels.Do(func() {
-			s.startArkChannels(s.runCtx)
-		})
-	}
+	s.startHostArkChannels()
 	if manager := s.getArkChannelAutoManager(); manager != nil {
 		manager.requestPass()
 	}
+}
+
+// startHostArkChannels starts channels once for a host that drives mailbox
+// intake itself. Any other daemon started them at launch.
+func (s *Server) startHostArkChannels() {
+	if !s.cfg.HostDrivenIngress {
+		return
+	}
+	s.hostArkChannels.Do(func() {
+		s.startArkChannels(s.runCtx)
+	})
+}
+
+// runChannelWindow gives the automatic channel its share of a background
+// window.
+func (s *Server) runChannelWindow(ctx context.Context) {
+	err := s.closeChannelInWindow(ctx)
+	if err != nil && ctx.Err() == nil {
+		s.log.InfoS(ctx, "Ark channel stays open in this window",
+			"err", err,
+		)
+	}
+}
+
+// closeChannelInWindow closes the automatic channel while the app is in the
+// background, if its forced exit is near. Otherwise the wallet's whole balance
+// would go on chain because the user did not open the app for a while. Reading
+// the plan needs no running channel, so a window that has nothing to close
+// starts nothing.
+func (s *Server) closeChannelInWindow(ctx context.Context) error {
+	if s.cfg.Swap == nil || s.arkChannelStore == nil {
+		return nil
+	}
+	plan, err := newArkChannelAutoManager(s).plan(ctx)
+	if err != nil || !plan.closes() {
+		return err
+	}
+	s.startHostArkChannels()
+	manager := s.getArkChannelAutoManager()
+	if manager == nil {
+		return nil
+	}
+
+	return manager.closeInWindow(ctx)
 }
 
 // armArkChannelStartup creates no workers for a fresh wallet, even if it
