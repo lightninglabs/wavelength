@@ -84,6 +84,11 @@ type ArkChannel struct {
 	UpdatedAt             int64
 }
 
+type ArkChannelMode struct {
+	ID   int64
+	Mode int32
+}
+
 type AssetDeposit struct {
 	RequestID          string
 	Status             string

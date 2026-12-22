@@ -259,6 +259,79 @@ func (s *ArkChannelStoreDB) ListNonTerminal(ctx context.Context) (
 	return records, nil
 }
 
+// Mode reads who opens and closes the wallet's channels.
+func (s *ArkChannelStoreDB) Mode(ctx context.Context) (arkchannel.Mode, error) {
+	var mode int32
+	err := s.ExecTx(ctx, ReadTxOption(), func(q *sqlc.Queries) error {
+		var err error
+		mode, err = q.GetArkChannelMode(ctx)
+		if errors.Is(err, sql.ErrNoRows) {
+			mode = int32(arkchannel.ModeManual)
+
+			return nil
+		}
+
+		return err
+	})
+
+	return arkchannel.Mode(mode), err
+}
+
+// SetMode stores who opens and closes the wallet's channels.
+func (s *ArkChannelStoreDB) SetMode(ctx context.Context,
+	mode arkchannel.Mode) error {
+
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		return q.SetArkChannelMode(ctx, int32(mode))
+	})
+}
+
+// FinishClosing returns a wallet whose last channel has closed to manual mode.
+// It changes nothing if the user turned channels on again in the meantime.
+func (s *ArkChannelStoreDB) FinishClosing(ctx context.Context) error {
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		_, err := q.FinishArkChannelClosing(ctx)
+
+		return err
+	})
+}
+
+// TransferTxIDs lists the out-of-round transfers that only moved the wallet's
+// money into or out of a channel. Finished channels are included, because the
+// wallet's history outlives them.
+func (s *ArkChannelStoreDB) TransferTxIDs(ctx context.Context) (
+	[]chainhash.Hash, error) {
+
+	var txids []chainhash.Hash
+	err := s.ExecTx(ctx, ReadTxOption(), func(q *sqlc.Queries) error {
+		rows, err := q.ListArkChannelTransfers(ctx)
+		if err != nil {
+			return err
+		}
+		txids = nil
+		for _, row := range rows {
+			record, err := arkChannelRecordFromRow(row)
+			if err != nil {
+				return err
+			}
+			snapshot := record.Snapshot
+			txids = append(
+				txids,
+				chainhash.Hash(snapshot.Source.OORSessionID),
+			)
+			if snapshot.CooperativeClose != nil {
+				txids = append(
+					txids, snapshot.CooperativeClose.TxID,
+				)
+			}
+		}
+
+		return nil
+	})
+
+	return txids, err
+}
+
 // BindFundingTxID claims the canonical backing at the same revision whose
 // terms, source and phase authorized signing. It cannot replace a prior claim.
 func (s *ArkChannelStoreDB) BindFundingTxID(ctx context.Context,

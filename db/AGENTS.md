@@ -537,6 +537,10 @@ when adding one.
   after its signature checkpoint keeps the asset each requested output
   carries. The amount is an eight-byte big-endian uint64 like every other
   asset amount column. Older rows read as Bitcoin requests.
+- `000045_ark_channel_mode` — creates the one-row `ark_channel_mode` table with
+  the wallet's choice of who opens and closes channels. A missing row reads as
+  manual. `FinishClosing` moves closing to manual with a conditional update, so
+  it cannot undo a user who turned channels on again.
 
 - `000021_round_admission_deadlines` — records accepted attempt expiry and
   closure separately from signature checkpoints. Deadline constraints only

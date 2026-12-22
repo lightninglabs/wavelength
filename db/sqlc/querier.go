@@ -117,12 +117,15 @@ type Querier interface {
 	FailRound(ctx context.Context, arg FailRoundParams) (int64, error)
 	FailVHTLCRecoveryJob(ctx context.Context, arg FailVHTLCRecoveryJobParams) (int64, error)
 	FinalizeRound(ctx context.Context, arg FinalizeRoundParams) error
+	// Closing (2) becomes manual (0) unless the user turned channels on again.
+	FinishArkChannelClosing(ctx context.Context) (int64, error)
 	// GetActivityEntry returns one entry by its canonical id.
 	GetActivityEntry(ctx context.Context, canonicalID string) (ActivityEntry, error)
 	GetArkChannel(ctx context.Context, channelID []byte) (ArkChannel, error)
 	GetArkChannelByChannelPoint(ctx context.Context, arg GetArkChannelByChannelPointParams) (ArkChannel, error)
 	GetArkChannelByPendingID(ctx context.Context, pendingChannelID []byte) (ArkChannel, error)
 	GetArkChannelBySCID(ctx context.Context, reservedScid []byte) (ArkChannel, error)
+	GetArkChannelMode(ctx context.Context) (int32, error)
 	GetAssetDeposit(ctx context.Context, requestID string) (AssetDeposit, error)
 	GetAssetDepositByOutpoint(ctx context.Context, arg GetAssetDepositByOutpointParams) (AssetDeposit, error)
 	GetAssetDepositClaim(ctx context.Context, requestID string) (AssetDepositClaim, error)
@@ -303,6 +306,7 @@ type Querier interface {
 	ListAllCreditOperations(ctx context.Context) ([]CreditOperation, error)
 	ListAllOORSessionRegistry(ctx context.Context) ([]OorSessionRegistry, error)
 	ListAllVTXOs(ctx context.Context) ([]Vtxo, error)
+	ListArkChannelTransfers(ctx context.Context) ([]ArkChannel, error)
 	ListArkRecoveryPeers(ctx context.Context) ([][]byte, error)
 	ListAssetDepositClaimsByStatus(ctx context.Context, status string) ([]AssetDepositClaim, error)
 	ListAssetDeposits(ctx context.Context) ([]AssetDeposit, error)
@@ -656,6 +660,7 @@ type Querier interface {
 	RevertRoundAdoptedBoardingIntents(ctx context.Context, arg RevertRoundAdoptedBoardingIntentsParams) error
 	SaveTxConfirmFeeInput(ctx context.Context, arg SaveTxConfirmFeeInputParams) error
 	SaveWalletFeeSplit(ctx context.Context, candidate []byte) (int64, error)
+	SetArkChannelMode(ctx context.Context, mode int32) error
 	// SetAssetDepositError records the latest failure of a deposit that has not
 	// confirmed.
 	SetAssetDepositError(ctx context.Context, arg SetAssetDepositErrorParams) error
