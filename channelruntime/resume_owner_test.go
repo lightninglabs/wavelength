@@ -55,7 +55,7 @@ func TestResumeOwnerDrivesCommittedFundingOOR(t *testing.T) {
 			return err
 
 		case *arkchannel.PrepareRecovery:
-			recovered <- struct{}{}
+			signalReplay(recovered)
 
 			return nil
 
@@ -124,7 +124,7 @@ func TestResumeOwnerDrivesActivatingChannel(t *testing.T) {
 				if !ok {
 					return errors.New("unexpected action")
 				}
-				activations <- struct{}{}
+				signalReplay(activations)
 
 				return nil
 			}),
@@ -248,7 +248,7 @@ func TestActivatingLinkDownDoesNotBlockSourceExpiry(t *testing.T) {
 					arkchannel.VTXOBinding,
 					arkchannel.Backing) error {
 
-					published <- struct{}{}
+					signalReplay(published)
 
 					return nil
 				}
@@ -331,6 +331,16 @@ func TestInlineActivationLeavesDownLinkPending(t *testing.T) {
 
 	_, err = service.ResumeChannelAction(t.Context(), terms.ID)
 	require.ErrorIs(t, err, arkchannel.ErrActionNotReady)
+}
+
+// signalReplay records that a stub action ran. An action whose fact is never
+// recorded stays pending and is replayed on every scan, so the send must not
+// block: a stuck stub would hold its resume worker and hang Endpoint.Stop.
+func signalReplay(replayed chan<- struct{}) {
+	select {
+	case replayed <- struct{}{}:
+	default:
+	}
 }
 
 // persistActivatingChannel stores a channel whose OOR finalized and whose
