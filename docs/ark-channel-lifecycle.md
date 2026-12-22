@@ -211,6 +211,36 @@ channel, and sends go through swaps.
 The transfers that fund and close a channel move the wallet's own money. The
 activity feed hides them.
 
+## Channels in a mobile app
+
+A mobile app sets `HostDrivenIngress`: mailbox intake stays paused until the app
+calls `SetHostForeground(true)`. Channels need the operator, so they follow it.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Daemon as waved
+    participant Channel as Channel process
+    App->>Daemon: start, unlock
+    Note over Daemon: intake paused, only recovery on chain
+    App->>Daemon: SetHostForeground(true)
+    Daemon->>Channel: start once, recover open channels
+    Daemon->>Channel: look at the automatic channel now
+    App->>Daemon: SetHostForeground(false)
+    Note over Channel: open channels stay up, nothing new opens or closes
+    App->>Daemon: SetHostForeground(true)
+    Daemon->>Channel: look at the automatic channel now
+```
+
+A channel that is already going on chain does not wait for the foreground. The
+daemon restores its unroll jobs and chain watches at every launch, before it
+contacts the operator.
+
+A background window pumps the ordinary mailbox only. It does not start channels
+and does not close one. A channel therefore needs the app in the foreground
+between 144 blocks before its forced exit and the exit itself, or its money
+goes on chain. `BlocksUntilOnChain` tells the app when to remind the user.
+
 ## Two boundaries to keep
 
 **Transport.** Ark commands still need authenticated, durable delivery. A
