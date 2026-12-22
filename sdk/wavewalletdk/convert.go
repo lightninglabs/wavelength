@@ -158,6 +158,9 @@ func sendRailFromProto(rail wavewalletrpc.SendRail) SendRail {
 	case wavewalletrpc.SendRail_SEND_RAIL_MIXED:
 		return SendRailMixed
 
+	case wavewalletrpc.SendRail_SEND_RAIL_CHANNEL:
+		return SendRailChannel
+
 	default:
 		return SendRailUnspecified
 	}

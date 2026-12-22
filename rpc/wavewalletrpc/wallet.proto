@@ -257,6 +257,10 @@ enum SendRail {
     // SEND_RAIL_MIXED is settlement that combines credit with the
     // normal vHTLC path.
     SEND_RAIL_MIXED = 6;
+
+    // SEND_RAIL_CHANNEL is a Lightning payment from the wallet's own Ark
+    // channel. It needs no swap and no credit.
+    SEND_RAIL_CHANNEL = 7;
 }
 
 // SendQuoteStatus describes how complete the prepare-time quote is.
@@ -2105,6 +2109,16 @@ message LightningInvoiceRequest {
     // payment_hash identifies the invoice and remains stable after the
     // invoice itself is no longer convenient to display.
     string payment_hash = 2;
+
+    // rail is set to SEND_RAIL_CHANNEL while a channel pays the invoice, and
+    // stays set once it has. A payment that continues as a swap clears it.
+    // Every other rail leaves it unspecified.
+    SendRail rail = 3;
+
+    // max_fee_sat is the fee cap the caller set for a channel payment, or
+    // zero for the wallet default. It is kept so that a payment resumed after
+    // a restart honors the same cap.
+    uint64 max_fee_sat = 4;
 }
 
 // OnchainAddressRequest captures the onchain address associated with an

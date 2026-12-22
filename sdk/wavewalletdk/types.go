@@ -331,6 +331,7 @@ const (
 	SendRailOnchain         SendRail = "onchain"
 	SendRailCredit          SendRail = "credit"
 	SendRailMixed           SendRail = "mixed"
+	SendRailChannel         SendRail = "channel"
 )
 
 // SendQuoteStatus describes how complete the prepare-time quote is.

@@ -239,6 +239,9 @@ const (
 	// SEND_RAIL_MIXED is settlement that combines credit with the
 	// normal vHTLC path.
 	SendRail_SEND_RAIL_MIXED SendRail = 6
+	// SEND_RAIL_CHANNEL is a Lightning payment from the wallet's own Ark
+	// channel. It needs no swap and no credit.
+	SendRail_SEND_RAIL_CHANNEL SendRail = 7
 )
 
 // Enum value maps for SendRail.
@@ -251,6 +254,7 @@ var (
 		4: "SEND_RAIL_ONCHAIN",
 		5: "SEND_RAIL_CREDIT",
 		6: "SEND_RAIL_MIXED",
+		7: "SEND_RAIL_CHANNEL",
 	}
 	SendRail_value = map[string]int32{
 		"SEND_RAIL_UNSPECIFIED":      0,
@@ -260,6 +264,7 @@ var (
 		"SEND_RAIL_ONCHAIN":          4,
 		"SEND_RAIL_CREDIT":           5,
 		"SEND_RAIL_MIXED":            6,
+		"SEND_RAIL_CHANNEL":          7,
 	}
 )
 
@@ -7290,7 +7295,15 @@ type LightningInvoiceRequest struct {
 	Invoice string `protobuf:"bytes,1,opt,name=invoice,proto3" json:"invoice,omitempty"`
 	// payment_hash identifies the invoice and remains stable after the
 	// invoice itself is no longer convenient to display.
-	PaymentHash   string `protobuf:"bytes,2,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
+	PaymentHash string `protobuf:"bytes,2,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
+	// rail is set to SEND_RAIL_CHANNEL while a channel pays the invoice, and
+	// stays set once it has. A payment that continues as a swap clears it.
+	// Every other rail leaves it unspecified.
+	Rail SendRail `protobuf:"varint,3,opt,name=rail,proto3,enum=wavewalletrpc.SendRail" json:"rail,omitempty"`
+	// max_fee_sat is the fee cap the caller set for a channel payment, or
+	// zero for the wallet default. It is kept so that a payment resumed after
+	// a restart honors the same cap.
+	MaxFeeSat     uint64 `protobuf:"varint,4,opt,name=max_fee_sat,json=maxFeeSat,proto3" json:"max_fee_sat,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7337,6 +7350,20 @@ func (x *LightningInvoiceRequest) GetPaymentHash() string {
 		return x.PaymentHash
 	}
 	return ""
+}
+
+func (x *LightningInvoiceRequest) GetRail() SendRail {
+	if x != nil {
+		return x.Rail
+	}
+	return SendRail_SEND_RAIL_UNSPECIFIED
+}
+
+func (x *LightningInvoiceRequest) GetMaxFeeSat() uint64 {
+	if x != nil {
+		return x.MaxFeeSat
+	}
+	return 0
 }
 
 // OnchainAddressRequest captures the onchain address associated with an
@@ -8127,10 +8154,12 @@ const file_wallet_proto_rawDesc = "" +
 	"\x0fonchain_address\x18\x02 \x01(\v2$.wavewalletrpc.OnchainAddressRequestH\x00R\x0eonchainAddress\x12C\n" +
 	"\vark_address\x18\x03 \x01(\v2 .wavewalletrpc.ArkAddressRequestH\x00R\n" +
 	"arkAddressB\t\n" +
-	"\arequest\"V\n" +
+	"\arequest\"\xa3\x01\n" +
 	"\x17LightningInvoiceRequest\x12\x18\n" +
 	"\ainvoice\x18\x01 \x01(\tR\ainvoice\x12!\n" +
-	"\fpayment_hash\x18\x02 \x01(\tR\vpaymentHash\"N\n" +
+	"\fpayment_hash\x18\x02 \x01(\tR\vpaymentHash\x12+\n" +
+	"\x04rail\x18\x03 \x01(\x0e2\x17.wavewalletrpc.SendRailR\x04rail\x12\x1e\n" +
+	"\vmax_fee_sat\x18\x04 \x01(\x04R\tmaxFeeSat\"N\n" +
 	"\x15OnchainAddressRequest\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1b\n" +
 	"\tsweep_all\x18\x02 \x01(\bR\bsweepAll\"-\n" +
@@ -8167,7 +8196,7 @@ const file_wallet_proto_rawDesc = "" +
 	"\x15LIST_VIEW_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12LIST_VIEW_ACTIVITY\x10\x01\x12\x13\n" +
 	"\x0fLIST_VIEW_VTXOS\x10\x02\x12\x15\n" +
-	"\x11LIST_VIEW_ONCHAIN\x10\x03*\xb6\x01\n" +
+	"\x11LIST_VIEW_ONCHAIN\x10\x03*\xcd\x01\n" +
 	"\bSendRail\x12\x19\n" +
 	"\x15SEND_RAIL_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSEND_RAIL_OFFCHAIN_UNKNOWN\x10\x01\x12\x14\n" +
@@ -8175,7 +8204,8 @@ const file_wallet_proto_rawDesc = "" +
 	"\x13SEND_RAIL_LIGHTNING\x10\x03\x12\x15\n" +
 	"\x11SEND_RAIL_ONCHAIN\x10\x04\x12\x14\n" +
 	"\x10SEND_RAIL_CREDIT\x10\x05\x12\x13\n" +
-	"\x0fSEND_RAIL_MIXED\x10\x06*v\n" +
+	"\x0fSEND_RAIL_MIXED\x10\x06\x12\x15\n" +
+	"\x11SEND_RAIL_CHANNEL\x10\a*v\n" +
 	"\x0fSendQuoteStatus\x12!\n" +
 	"\x1dSEND_QUOTE_STATUS_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSEND_QUOTE_STATUS_COMPLETE\x10\x01\x12 \n" +
@@ -8425,63 +8455,64 @@ var file_wallet_proto_depIdxs = []int32{
 	84, // 57: wavewalletrpc.WalletEntryRequest.lightning_invoice:type_name -> wavewalletrpc.LightningInvoiceRequest
 	85, // 58: wavewalletrpc.WalletEntryRequest.onchain_address:type_name -> wavewalletrpc.OnchainAddressRequest
 	86, // 59: wavewalletrpc.WalletEntryRequest.ark_address:type_name -> wavewalletrpc.ArkAddressRequest
-	10, // 60: wavewalletrpc.WalletEntryProgress.phase:type_name -> wavewalletrpc.WalletEntryPhase
-	87, // 61: wavewalletrpc.WalletEntryProgress.batch_window:type_name -> wavewalletrpc.ScheduledBatchWindow
-	12, // 62: wavewalletrpc.WalletService.Create:input_type -> wavewalletrpc.CreateRequest
-	14, // 63: wavewalletrpc.WalletService.Unlock:input_type -> wavewalletrpc.UnlockRequest
-	16, // 64: wavewalletrpc.WalletService.PrepareSend:input_type -> wavewalletrpc.PrepareSendRequest
-	18, // 65: wavewalletrpc.WalletService.Send:input_type -> wavewalletrpc.SendRequest
-	20, // 66: wavewalletrpc.WalletService.Recv:input_type -> wavewalletrpc.RecvRequest
-	21, // 67: wavewalletrpc.WalletService.LookupRecv:input_type -> wavewalletrpc.LookupRecvRequest
-	20, // 68: wavewalletrpc.WalletService.RecvOnActiveChannel:input_type -> wavewalletrpc.RecvRequest
-	25, // 69: wavewalletrpc.WalletService.List:input_type -> wavewalletrpc.ListRequest
-	37, // 70: wavewalletrpc.WalletService.Deposit:input_type -> wavewalletrpc.DepositRequest
-	39, // 71: wavewalletrpc.WalletService.Balance:input_type -> wavewalletrpc.BalanceRequest
-	41, // 72: wavewalletrpc.WalletService.Status:input_type -> wavewalletrpc.StatusRequest
-	52, // 73: wavewalletrpc.WalletService.Refresh:input_type -> wavewalletrpc.RefreshRequest
-	55, // 74: wavewalletrpc.WalletService.GetExitPlan:input_type -> wavewalletrpc.GetExitPlanRequest
-	55, // 75: wavewalletrpc.WalletService.PreviewUnilateralExit:input_type -> wavewalletrpc.GetExitPlanRequest
-	43, // 76: wavewalletrpc.WalletService.ExportExit:input_type -> wavewalletrpc.ExportExitRequest
-	45, // 77: wavewalletrpc.WalletService.ExportExits:input_type -> wavewalletrpc.ExportExitsRequest
-	60, // 78: wavewalletrpc.WalletService.SweepWallet:input_type -> wavewalletrpc.SweepWalletRequest
-	63, // 79: wavewalletrpc.WalletService.Exit:input_type -> wavewalletrpc.ExitRequest
-	65, // 80: wavewalletrpc.WalletService.ExitBatch:input_type -> wavewalletrpc.ExitBatchRequest
-	66, // 81: wavewalletrpc.WalletService.SubmitExitBatch:input_type -> wavewalletrpc.SubmitExitBatchRequest
-	67, // 82: wavewalletrpc.WalletService.ResolveExitBatch:input_type -> wavewalletrpc.ResolveExitBatchRequest
-	71, // 83: wavewalletrpc.WalletService.ExitStatus:input_type -> wavewalletrpc.ExitStatusRequest
-	76, // 84: wavewalletrpc.WalletService.ExitSummary:input_type -> wavewalletrpc.ExitSummaryRequest
-	79, // 85: wavewalletrpc.WalletService.SubscribeWallet:input_type -> wavewalletrpc.SubscribeWalletRequest
-	32, // 86: wavewalletrpc.WalletInspectionService.InspectActivity:input_type -> wavewalletrpc.InspectActivityRequest
-	13, // 87: wavewalletrpc.WalletService.Create:output_type -> wavewalletrpc.CreateResponse
-	15, // 88: wavewalletrpc.WalletService.Unlock:output_type -> wavewalletrpc.UnlockResponse
-	17, // 89: wavewalletrpc.WalletService.PrepareSend:output_type -> wavewalletrpc.PrepareSendResponse
-	19, // 90: wavewalletrpc.WalletService.Send:output_type -> wavewalletrpc.SendResponse
-	22, // 91: wavewalletrpc.WalletService.Recv:output_type -> wavewalletrpc.RecvResponse
-	22, // 92: wavewalletrpc.WalletService.LookupRecv:output_type -> wavewalletrpc.RecvResponse
-	22, // 93: wavewalletrpc.WalletService.RecvOnActiveChannel:output_type -> wavewalletrpc.RecvResponse
-	26, // 94: wavewalletrpc.WalletService.List:output_type -> wavewalletrpc.ListResponse
-	38, // 95: wavewalletrpc.WalletService.Deposit:output_type -> wavewalletrpc.DepositResponse
-	40, // 96: wavewalletrpc.WalletService.Balance:output_type -> wavewalletrpc.BalanceResponse
-	42, // 97: wavewalletrpc.WalletService.Status:output_type -> wavewalletrpc.StatusResponse
-	53, // 98: wavewalletrpc.WalletService.Refresh:output_type -> wavewalletrpc.RefreshResponse
-	57, // 99: wavewalletrpc.WalletService.GetExitPlan:output_type -> wavewalletrpc.GetExitPlanResponse
-	58, // 100: wavewalletrpc.WalletService.PreviewUnilateralExit:output_type -> wavewalletrpc.PreviewUnilateralExitResponse
-	44, // 101: wavewalletrpc.WalletService.ExportExit:output_type -> wavewalletrpc.ExportExitResponse
-	46, // 102: wavewalletrpc.WalletService.ExportExits:output_type -> wavewalletrpc.ExportExitsResponse
-	62, // 103: wavewalletrpc.WalletService.SweepWallet:output_type -> wavewalletrpc.SweepWalletResponse
-	64, // 104: wavewalletrpc.WalletService.Exit:output_type -> wavewalletrpc.ExitResponse
-	70, // 105: wavewalletrpc.WalletService.ExitBatch:output_type -> wavewalletrpc.ExitBatchResponse
-	70, // 106: wavewalletrpc.WalletService.SubmitExitBatch:output_type -> wavewalletrpc.ExitBatchResponse
-	68, // 107: wavewalletrpc.WalletService.ResolveExitBatch:output_type -> wavewalletrpc.ResolveExitBatchResponse
-	75, // 108: wavewalletrpc.WalletService.ExitStatus:output_type -> wavewalletrpc.ExitStatusResponse
-	78, // 109: wavewalletrpc.WalletService.ExitSummary:output_type -> wavewalletrpc.ExitSummaryResponse
-	80, // 110: wavewalletrpc.WalletService.SubscribeWallet:output_type -> wavewalletrpc.SubscribeWalletResponse
-	33, // 111: wavewalletrpc.WalletInspectionService.InspectActivity:output_type -> wavewalletrpc.InspectActivityResponse
-	87, // [87:112] is the sub-list for method output_type
-	62, // [62:87] is the sub-list for method input_type
-	62, // [62:62] is the sub-list for extension type_name
-	62, // [62:62] is the sub-list for extension extendee
-	0,  // [0:62] is the sub-list for field type_name
+	3,  // 60: wavewalletrpc.LightningInvoiceRequest.rail:type_name -> wavewalletrpc.SendRail
+	10, // 61: wavewalletrpc.WalletEntryProgress.phase:type_name -> wavewalletrpc.WalletEntryPhase
+	87, // 62: wavewalletrpc.WalletEntryProgress.batch_window:type_name -> wavewalletrpc.ScheduledBatchWindow
+	12, // 63: wavewalletrpc.WalletService.Create:input_type -> wavewalletrpc.CreateRequest
+	14, // 64: wavewalletrpc.WalletService.Unlock:input_type -> wavewalletrpc.UnlockRequest
+	16, // 65: wavewalletrpc.WalletService.PrepareSend:input_type -> wavewalletrpc.PrepareSendRequest
+	18, // 66: wavewalletrpc.WalletService.Send:input_type -> wavewalletrpc.SendRequest
+	20, // 67: wavewalletrpc.WalletService.Recv:input_type -> wavewalletrpc.RecvRequest
+	21, // 68: wavewalletrpc.WalletService.LookupRecv:input_type -> wavewalletrpc.LookupRecvRequest
+	20, // 69: wavewalletrpc.WalletService.RecvOnActiveChannel:input_type -> wavewalletrpc.RecvRequest
+	25, // 70: wavewalletrpc.WalletService.List:input_type -> wavewalletrpc.ListRequest
+	37, // 71: wavewalletrpc.WalletService.Deposit:input_type -> wavewalletrpc.DepositRequest
+	39, // 72: wavewalletrpc.WalletService.Balance:input_type -> wavewalletrpc.BalanceRequest
+	41, // 73: wavewalletrpc.WalletService.Status:input_type -> wavewalletrpc.StatusRequest
+	52, // 74: wavewalletrpc.WalletService.Refresh:input_type -> wavewalletrpc.RefreshRequest
+	55, // 75: wavewalletrpc.WalletService.GetExitPlan:input_type -> wavewalletrpc.GetExitPlanRequest
+	55, // 76: wavewalletrpc.WalletService.PreviewUnilateralExit:input_type -> wavewalletrpc.GetExitPlanRequest
+	43, // 77: wavewalletrpc.WalletService.ExportExit:input_type -> wavewalletrpc.ExportExitRequest
+	45, // 78: wavewalletrpc.WalletService.ExportExits:input_type -> wavewalletrpc.ExportExitsRequest
+	60, // 79: wavewalletrpc.WalletService.SweepWallet:input_type -> wavewalletrpc.SweepWalletRequest
+	63, // 80: wavewalletrpc.WalletService.Exit:input_type -> wavewalletrpc.ExitRequest
+	65, // 81: wavewalletrpc.WalletService.ExitBatch:input_type -> wavewalletrpc.ExitBatchRequest
+	66, // 82: wavewalletrpc.WalletService.SubmitExitBatch:input_type -> wavewalletrpc.SubmitExitBatchRequest
+	67, // 83: wavewalletrpc.WalletService.ResolveExitBatch:input_type -> wavewalletrpc.ResolveExitBatchRequest
+	71, // 84: wavewalletrpc.WalletService.ExitStatus:input_type -> wavewalletrpc.ExitStatusRequest
+	76, // 85: wavewalletrpc.WalletService.ExitSummary:input_type -> wavewalletrpc.ExitSummaryRequest
+	79, // 86: wavewalletrpc.WalletService.SubscribeWallet:input_type -> wavewalletrpc.SubscribeWalletRequest
+	32, // 87: wavewalletrpc.WalletInspectionService.InspectActivity:input_type -> wavewalletrpc.InspectActivityRequest
+	13, // 88: wavewalletrpc.WalletService.Create:output_type -> wavewalletrpc.CreateResponse
+	15, // 89: wavewalletrpc.WalletService.Unlock:output_type -> wavewalletrpc.UnlockResponse
+	17, // 90: wavewalletrpc.WalletService.PrepareSend:output_type -> wavewalletrpc.PrepareSendResponse
+	19, // 91: wavewalletrpc.WalletService.Send:output_type -> wavewalletrpc.SendResponse
+	22, // 92: wavewalletrpc.WalletService.Recv:output_type -> wavewalletrpc.RecvResponse
+	22, // 93: wavewalletrpc.WalletService.LookupRecv:output_type -> wavewalletrpc.RecvResponse
+	22, // 94: wavewalletrpc.WalletService.RecvOnActiveChannel:output_type -> wavewalletrpc.RecvResponse
+	26, // 95: wavewalletrpc.WalletService.List:output_type -> wavewalletrpc.ListResponse
+	38, // 96: wavewalletrpc.WalletService.Deposit:output_type -> wavewalletrpc.DepositResponse
+	40, // 97: wavewalletrpc.WalletService.Balance:output_type -> wavewalletrpc.BalanceResponse
+	42, // 98: wavewalletrpc.WalletService.Status:output_type -> wavewalletrpc.StatusResponse
+	53, // 99: wavewalletrpc.WalletService.Refresh:output_type -> wavewalletrpc.RefreshResponse
+	57, // 100: wavewalletrpc.WalletService.GetExitPlan:output_type -> wavewalletrpc.GetExitPlanResponse
+	58, // 101: wavewalletrpc.WalletService.PreviewUnilateralExit:output_type -> wavewalletrpc.PreviewUnilateralExitResponse
+	44, // 102: wavewalletrpc.WalletService.ExportExit:output_type -> wavewalletrpc.ExportExitResponse
+	46, // 103: wavewalletrpc.WalletService.ExportExits:output_type -> wavewalletrpc.ExportExitsResponse
+	62, // 104: wavewalletrpc.WalletService.SweepWallet:output_type -> wavewalletrpc.SweepWalletResponse
+	64, // 105: wavewalletrpc.WalletService.Exit:output_type -> wavewalletrpc.ExitResponse
+	70, // 106: wavewalletrpc.WalletService.ExitBatch:output_type -> wavewalletrpc.ExitBatchResponse
+	70, // 107: wavewalletrpc.WalletService.SubmitExitBatch:output_type -> wavewalletrpc.ExitBatchResponse
+	68, // 108: wavewalletrpc.WalletService.ResolveExitBatch:output_type -> wavewalletrpc.ResolveExitBatchResponse
+	75, // 109: wavewalletrpc.WalletService.ExitStatus:output_type -> wavewalletrpc.ExitStatusResponse
+	78, // 110: wavewalletrpc.WalletService.ExitSummary:output_type -> wavewalletrpc.ExitSummaryResponse
+	80, // 111: wavewalletrpc.WalletService.SubscribeWallet:output_type -> wavewalletrpc.SubscribeWalletResponse
+	33, // 112: wavewalletrpc.WalletInspectionService.InspectActivity:output_type -> wavewalletrpc.InspectActivityResponse
+	88, // [88:113] is the sub-list for method output_type
+	63, // [63:88] is the sub-list for method input_type
+	63, // [63:63] is the sub-list for extension type_name
+	63, // [63:63] is the sub-list for extension extendee
+	0,  // [0:63] is the sub-list for field type_name
 }
 
 func init() { file_wallet_proto_init() }
