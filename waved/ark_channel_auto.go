@@ -3,6 +3,7 @@ package waved
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -263,6 +264,7 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		maxVTXO: terms.MaxVTXOAmount,
 		exitDelay: terms.VTXOExitDelay +
 			arkscript.DefaultChannelReactionWindow,
+		maxHistory: int64(terms.MaxOORLineageVBytes),
 	}
 
 	records, err := s.arkChannelStore.ListNonTerminal(ctx)
@@ -287,7 +289,16 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		view.channels = append(view.channels, channel)
 	}
 
-	view.coins, err = s.channelCoins(ctx)
+	// Only a new channel needs the histories, also one that replaces a
+	// used-up channel. A phone should not read them at every pass.
+	active := slices.DeleteFunc(
+		slices.Clone(view.channels), func(c autoChannel) bool {
+			return c.phase != arkchannel.PhaseActive
+		},
+	)
+	mayOpen := mode == arkchannel.ModeAutomatic && (len(active) == 0 ||
+		slices.ContainsFunc(active, autoChannel.usedUp))
+	view.coins, err = s.channelCoins(ctx, mayOpen)
 	if err != nil {
 		return autoChannelView{}, err
 	}

@@ -3,6 +3,7 @@ package waved
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -33,6 +34,13 @@ const (
 	// autoChannelLowFraction refreshes a channel whose spendable balance is
 	// below one part in this many of its capacity.
 	autoChannelLowFraction = 10
+
+	// autoTransferInputVBytes and autoTransferVBytes are what one more
+	// off-chain transfer adds to a coin's history: a checkpoint and an
+	// input for each coin it spends, and two outputs with an anchor. The
+	// operator sizes these transactions without their witnesses.
+	autoTransferInputVBytes = 150
+	autoTransferVBytes      = 110
 )
 
 type autoChannelState = arkchannelrpc.AutomaticChannelState
@@ -56,6 +64,9 @@ type autoCoin struct {
 	outpoint wire.OutPoint
 	amount   btcutil.Amount
 	expiry   int32
+
+	// history is nil if it could not be read.
+	history coinHistory
 }
 
 // autoChannel is one of the wallet's channels.
@@ -89,6 +100,10 @@ type autoChannelView struct {
 	// exitDelay is how many blocks before its batch expires a new channel
 	// is forced on chain. The hub derives it from the same operator terms.
 	exitDelay uint32
+
+	// maxHistory is the longest history, in virtual bytes, that the
+	// operator accepts for a coin. Zero means that there is no limit.
+	maxHistory int64
 }
 
 // autoChannelPlan is what to show the user and the one thing to do next. At
@@ -197,10 +212,7 @@ func planActiveChannel(v autoChannelView, active autoChannel) autoChannelPlan {
 
 	// Replacing a used-up channel helps only if the wallet can fund another
 	// one now. Otherwise the last sats in it stay useful.
-	low := active.spendable != nil &&
-		*active.spendable < active.capacity/autoChannelLowFraction &&
-		planNewChannel(v).open > 0
-	if due || low {
+	if due || active.usedUp() && planNewChannel(v).open > 0 {
 		plan.state = autoRefreshing
 		plan.close = &active.id
 	}
@@ -208,9 +220,17 @@ func planActiveChannel(v autoChannelView, active autoChannel) autoChannelPlan {
 	return plan
 }
 
+// usedUp reports whether little is left to send. It is false while lnd cannot
+// say.
+func (c autoChannel) usedUp() bool {
+	return c.spendable != nil &&
+		*c.spendable < c.capacity/autoChannelLowFraction
+}
+
 // planNewChannel puts the whole balance into a channel, up to the operator's
 // limit, or says what the wallet is waiting for. Coins that would end the
-// channel early stay out until they are refreshed.
+// channel early, or keep it from closing in Ark, stay out until they are
+// refreshed.
 func planNewChannel(v autoChannelView) autoChannelPlan {
 	var (
 		balance, usable btcutil.Amount
@@ -218,7 +238,9 @@ func planNewChannel(v autoChannelView) autoChannelPlan {
 	)
 	for _, coin := range v.coins {
 		balance += coin.amount
-		if coin.fundsChannel(v.height, v.exitDelay) {
+		if coin.fundsChannel(v.height, v.exitDelay) &&
+			leavesRoomToClose([]autoCoin{coin}, v.maxHistory) {
+
 			usable += coin.amount
 			coins = append(coins, coin)
 		}
@@ -245,9 +267,15 @@ func planNewChannel(v autoChannelView) autoChannelPlan {
 	if capacity < autoChannelMinCapacity {
 		return autoChannelPlan{state: autoNeedsBalance}
 	}
-	_, err := selectChannelCoins(coins, funding, v.minVTXO)
+	selected, err := selectChannelCoins(coins, funding, v.minVTXO)
 	if err != nil {
 		return autoChannelPlan{state: autoNeedsBalance}
+	}
+
+	// If the operator refuses to close a channel in Ark, the whole balance
+	// goes on chain. Do not open one that it could not close.
+	if !leavesRoomToClose(selected, v.maxHistory) {
+		return autoChannelPlan{state: autoWaitingRefresh}
 	}
 
 	return autoChannelPlan{state: autoSettingUp, open: capacity}
@@ -286,4 +314,28 @@ func selectChannelCoins(coins []autoCoin, funding, minChange btcutil.Amount) (
 	}
 
 	return nil, fmt.Errorf("VTXOs of %v cannot fund %v", total, funding)
+}
+
+// leavesRoomToClose reports whether the operator would still accept the close
+// of a channel funded by the coins. Its history is theirs, the transfer that
+// opens it, and the one that closes it. A zero maxHistory means that there is
+// no limit.
+func leavesRoomToClose(coins []autoCoin, maxHistory int64) bool {
+	if maxHistory == 0 {
+		return true
+	}
+	merged := make(coinHistory)
+	for _, coin := range coins {
+		if coin.history == nil {
+			return false
+		}
+		maps.Copy(merged, coin.history)
+	}
+	inputs := int64(len(coins)) + 1
+	size := inputs*autoTransferInputVBytes + 2*autoTransferVBytes
+	for _, vbytes := range merged {
+		size += vbytes
+	}
+
+	return size <= maxHistory
 }

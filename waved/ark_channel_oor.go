@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -13,8 +14,8 @@ import (
 	"github.com/lightninglabs/wavelength/arkchannel/oorbridge"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
+	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/oor"
-	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 )
 
@@ -88,9 +89,7 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 		return arkchannel.VTXOBinding{}, err
 	}
 	target := terms.Capacity + backingFee
-	selected, err := s.selectArkChannelCoins(
-		ctx, target, operatorTerms.MinVTXOAmountFloor(),
-	)
+	selected, err := s.selectArkChannelCoins(ctx, target, operatorTerms)
 	if err != nil {
 		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
 			"channel VTXOs: %w", err)
@@ -253,17 +252,29 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 }
 
 // selectArkChannelCoins picks the wallet's coins for a new channel. The caller
-// still has to reserve them.
+// still has to reserve them. A coin can have arrived since the channel was
+// planned, so this checks again that the operator would accept the close.
 func (s *Server) selectArkChannelCoins(ctx context.Context,
-	funding, minChange btcutil.Amount) ([]wire.OutPoint, error) {
+	funding btcutil.Amount, terms *types.OperatorTerms) ([]wire.OutPoint,
+	error) {
 
-	coins, err := s.channelCoins(ctx)
+	coins, err := s.channelCoins(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := selectChannelCoins(coins, funding, minChange)
+	maxHistory := int64(terms.MaxOORLineageVBytes)
+	coins = slices.DeleteFunc(coins, func(coin autoCoin) bool {
+		return !leavesRoomToClose([]autoCoin{coin}, maxHistory)
+	})
+	selected, err := selectChannelCoins(
+		coins, funding, terms.MinVTXOAmountFloor(),
+	)
 	if err != nil {
 		return nil, err
+	}
+	if !leavesRoomToClose(selected, maxHistory) {
+		return nil, fmt.Errorf("history of the VTXOs leaves no room " +
+			"to close the channel")
 	}
 	outpoints := make([]wire.OutPoint, 0, len(selected))
 	for _, coin := range selected {
@@ -271,28 +282,6 @@ func (s *Server) selectArkChannelCoins(ctx context.Context,
 	}
 
 	return outpoints, nil
-}
-
-// channelCoins lists the wallet's VTXOs that could fund a channel.
-func (s *Server) channelCoins(ctx context.Context) ([]autoCoin, error) {
-	live, err := s.vtxoStore.ListVTXOsByStatusLight(
-		ctx, vtxo.VTXOStatusLive,
-	)
-	if err != nil {
-		return nil, err
-	}
-	coins := make([]autoCoin, 0, len(live))
-	for _, desc := range live {
-		if desc.TaprootAssetRoot != nil {
-			continue
-		}
-		coins = append(coins, autoCoin{
-			outpoint: desc.Outpoint, amount: desc.Amount,
-			expiry: desc.BatchExpiry,
-		})
-	}
-
-	return coins, nil
 }
 
 // validateArkChannelSourceLifetime admits only inputs whose earliest batch

@@ -48,6 +48,12 @@ func TestPlanNewAutoChannel(t *testing.T) {
 	t.Parallel()
 
 	oldCoin := autoCoin{amount: 100_000, expiry: autoTestHeight + 800}
+
+	// The two transfers of a channel funded by one coin are 520 vbytes.
+	longHistory := freshCoin(100_000)
+	longHistory.history = coinHistory{{1}: 300, {2}: 200}
+	refreshed := freshCoin(50_000)
+	refreshed.history = coinHistory{}
 	tests := []struct {
 		name  string
 		view  autoChannelView
@@ -135,6 +141,66 @@ func TestPlanNewAutoChannel(t *testing.T) {
 			name:  "old coin stays out",
 			view:  autoView(oldCoin, freshCoin(50_000)),
 			state: autoSettingUp, open: 49_000,
+		},
+		{
+			name:  "history without a limit",
+			view:  autoView(longHistory),
+			state: autoSettingUp, open: 99_000,
+		},
+		{
+			name: "history leaves room to close",
+			view: func() autoChannelView {
+				v := autoView(longHistory)
+				v.maxHistory = 1_020
+
+				return v
+			}(),
+			state: autoSettingUp, open: 99_000,
+		},
+		{
+			name: "history unknown",
+			view: func() autoChannelView {
+				v := autoView(freshCoin(100_000))
+				v.maxHistory = 1_020
+
+				return v
+			}(),
+			state: autoWaitingRefresh,
+		},
+		{
+			name: "history leaves no room to close",
+			view: func() autoChannelView {
+				v := autoView(longHistory)
+				v.maxHistory = 1_019
+
+				return v
+			}(),
+			state: autoWaitingRefresh,
+		},
+		{
+			name: "long and unknown histories stay out",
+			view: func() autoChannelView {
+				v := autoView(
+					longHistory, freshCoin(100_000),
+					refreshed,
+				)
+				v.maxHistory = 1_019
+
+				return v
+			}(),
+			state: autoSettingUp, open: 49_000,
+		},
+		{
+			// Each coin alone would do. The two together add 670
+			// vbytes for the transfers.
+			name: "histories add up",
+			view: func() autoChannelView {
+				v := autoView(longHistory, refreshed)
+				v.maxHistory = 1_169
+
+				return v
+			}(),
+			state: autoWaitingRefresh,
 		},
 	}
 	for _, test := range tests {

@@ -193,6 +193,7 @@ stateDiagram-v2
 | Largest channel | operator VTXO maximum less the backing fee | One VTXO funds the channel. The rest stays next to it. |
 | Close | 144 blocks before the forced exit | A phone runs in the background only now and then. |
 | Life left when opening | 144 blocks before that close | A channel should not close right after it opens. Older VTXOs stay out until they are refreshed. |
+| History when opening | room for the opening and the closing transfer | The operator refuses a transfer whose history is too long. |
 | Replace a used-up channel | less than a tenth is spendable | Only when the wallet can fund the next one. |
 | Retry after a failure | 10 minutes | A hub that refuses is not asked at every pass. |
 
@@ -207,6 +208,15 @@ fee, because that fee has to cover a small hub payout at a close.
 Closing early has a cost. The money returns as an ordinary VTXO, and the wallet
 refreshes it when the operator's free window opens. Until then there may be no
 channel, and sends go through swaps.
+
+The history of a VTXO is every off-chain transaction since the round it came
+from, because all of them would go on chain in a unilateral exit. Opening and
+closing a channel each add one transfer, and a refresh starts over. The wallet
+adds up the history the way the operator does before it opens. If only the
+opening fit, the operator would refuse the close and the whole channel would go
+on chain. A VTXO whose history is too long stays next to the channel until its
+next refresh. The wallet checks again when it reserves the VTXOs, because
+another one may have arrived meanwhile.
 
 The transfers that fund and close a channel move the wallet's own money. The
 activity feed hides them.
