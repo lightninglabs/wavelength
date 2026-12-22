@@ -28,6 +28,12 @@ type CooperativeCloseRequest struct {
 	Initiator            Party
 	ClientDeliveryScript []byte
 	HubDeliveryScript    []byte
+
+	// HubOutputFloor is the smallest VTXO the client wants to pay the hub.
+	// The operator refuses smaller ones, so without it a channel that sent
+	// only a few hundred satoshis could never close inside Ark. The client
+	// pays the difference, see topUpHubOutput. Zero pays the exact balance.
+	HubOutputFloor btcutil.Amount
 }
 
 // Clone returns a request without aliases to owner keys.
@@ -43,6 +49,10 @@ func (r CooperativeCloseRequest) Clone() CooperativeCloseRequest {
 func (r CooperativeCloseRequest) Validate() error {
 	if r.Initiator != PartyClient {
 		return fmt.Errorf("cooperative close must be client initiated")
+	}
+	if r.HubOutputFloor < 0 || r.HubOutputFloor > btcutil.MaxSatoshi {
+		return fmt.Errorf("hub output floor %d is out of range",
+			r.HubOutputFloor)
 	}
 	client, err := decodeCloseDelivery(
 		"client", r.ClientDeliveryScript,
@@ -69,6 +79,21 @@ func (r CooperativeCloseRequest) Validate() error {
 	}
 
 	return nil
+}
+
+// topUpHubOutput returns what the client adds to lift a small hub balance to
+// the floor. It spends only the backing reserve, never the client's Lightning
+// balance. When the reserve is too small it adds nothing, and the endpoints'
+// output checks then refuse the close.
+func (r CooperativeCloseRequest) topUpHubOutput(
+	hubBalance, reserve btcutil.Amount) btcutil.Amount {
+
+	topUp := r.HubOutputFloor - hubBalance
+	if hubBalance == 0 || topUp <= 0 || topUp > reserve {
+		return 0
+	}
+
+	return topUp
 }
 
 // checkpointPolicy resolves the session terms fixed by both destinations.
@@ -623,8 +648,9 @@ func buildCooperativeCloseProposal(terms Terms, source VTXOBinding,
 	}
 	// Promotion is client-funded. The unused backing reserve returns
 	// to the client; it was never part of the Lightning capacity.
-	clientOutput := clientBalance + reserve
-	hubOutput := hubBalance
+	topUp := request.topUpHubOutput(hubBalance, reserve)
+	clientOutput := clientBalance + reserve - topUp
+	hubOutput := hubBalance + topUp
 
 	checkpointPolicy, err := request.checkpointPolicy(terms)
 	if err != nil {
