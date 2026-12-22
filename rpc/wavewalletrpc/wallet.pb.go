@@ -3490,8 +3490,9 @@ type BalanceResponse struct {
 	// reservation amount.
 	CreditReservedSat uint64 `protobuf:"varint,5,opt,name=credit_reserved_sat,json=creditReservedSat,proto3" json:"credit_reserved_sat,omitempty"`
 	// channel_sat is the wallet's own money inside Ark channels. Wallet
-	// totals should add it to confirmed_sat, which stays limited to VTXOs
-	// because swaps and on-chain sends cannot use channel money.
+	// totals should add it to confirmed_sat, which stays limited to VTXOs.
+	// With the automatic channel on, a send that needs this money closes the
+	// channel first, so the total is what the wallet can send.
 	ChannelSat int64 `protobuf:"varint,6,opt,name=channel_sat,json=channelSat,proto3" json:"channel_sat,omitempty"`
 	// channel_spendable_sat is the part of channel_sat that can be sent
 	// over Lightning now. It is zero while a channel opens or closes.
