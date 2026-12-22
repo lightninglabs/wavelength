@@ -35,6 +35,9 @@ type autoHarness struct {
 
 	// refused is what the swap server says about new channels.
 	refused error
+
+	// registerErr is what the operator says to a payout registration.
+	registerErr error
 }
 
 func newAutoHarness(t *testing.T) *autoHarness {
@@ -87,6 +90,9 @@ func (h *autoHarness) restart() {
 	h.manager = newArkChannelAutoManager(h.server)
 	h.manager.incoming = func(context.Context) (btcutil.Amount, error) {
 		return 0, nil
+	}
+	h.manager.registerPayout = func(context.Context) error {
+		return h.registerErr
 	}
 	h.server.arkChannelAuto = h.manager
 }

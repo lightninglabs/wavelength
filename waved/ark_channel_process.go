@@ -2,11 +2,13 @@ package waved
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
@@ -36,6 +38,18 @@ const arkChannelControllerPollInterval = 25 * time.Millisecond
 const arkChannelStartupRetryInterval = time.Second
 
 const arkChannelRefreshReceiveScriptLabel = "ark channel refresh"
+
+// arkChannelRefreshMinLife is how long the registration of a close payout must
+// still hold for a close to rely on it. The payout itself takes minutes.
+const arkChannelRefreshMinLife = 24 * time.Hour
+
+// arkChannelOpenMinLife is the same for a channel that opens. It may close only
+// weeks later, in a background window that cannot register, so it starts out
+// with nearly the longest registration there is. That covers operators whose
+// batches live up to four weeks. A wallet that opens several channels in a day
+// still registers once.
+const arkChannelOpenMinLife = defaultOORRegistrationTTL -
+	arkChannelRefreshMinLife
 
 // ArkChannelLifecycleController owns channel creation, inspection, refresh,
 // and on-chain close.
@@ -809,7 +823,7 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 				Materializer:          materializer,
 				Recovery:              recovery,
 				OperatorTermsSource:   s.loadOperatorTerms,
-				RegisterRefreshPolicy: s.registerRefreshPolicy,
+				RegisterRefreshPolicy: s.closePayoutPolicy,
 				IdentityKey:           identityDesc,
 				OORDestination:        identityDesc.PubKey,
 				NetParams:             s.chainParams,
@@ -837,10 +851,18 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 	return controller, nil
 }
 
+// closePayoutPolicy registers the payout of a channel that closes now.
+func (s *Server) closePayoutPolicy(ctx context.Context) (*types.OperatorTerms,
+	error) {
+
+	return s.registerRefreshPolicy(ctx, arkChannelRefreshMinLife)
+}
+
 // registerRefreshPolicy returns exactly the operator policy used
-// for registration, not the policy that originally funded the channel.
-func (s *Server) registerRefreshPolicy(ctx context.Context) (
-	*types.OperatorTerms, error) {
+// for registration, not the policy that originally funded the channel. The
+// registration holds for at least minLife.
+func (s *Server) registerRefreshPolicy(ctx context.Context,
+	minLife time.Duration) (*types.OperatorTerms, error) {
 
 	operatorTerms, err := s.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -849,7 +871,7 @@ func (s *Server) registerRefreshPolicy(ctx context.Context) (
 	}
 
 	if err := s.ensureArkChannelRefreshDelivery(
-		ctx, operatorTerms,
+		ctx, operatorTerms, minLife,
 	); err != nil {
 		return nil, err
 	}
@@ -859,9 +881,12 @@ func (s *Server) registerRefreshPolicy(ctx context.Context) (
 
 // ensureArkChannelRefreshDelivery registers the durable identity-backed VTXO
 // script before a refresh request can advertise it. The ordinary incoming OOR
-// actor then owns materialization and fraud recovery for the replacement.
+// actor then owns materialization and fraud recovery for the replacement. A
+// registration that still holds for minLife is used again, so that a close in a
+// background window needs no answer from the operator that the window would
+// refuse.
 func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
-	operatorTerms *types.OperatorTerms) error {
+	operatorTerms *types.OperatorTerms, minLife time.Duration) error {
 
 	if s.indexer == nil {
 		return fmt.Errorf("Ark channel refresh requires the indexer")
@@ -880,6 +905,12 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 			err)
 	}
 	identityDesc := s.loadClientKeyDesc()
+	registered, err := s.refreshDeliveryRegistered(
+		ctx, store, identityDesc.PubKey, operatorTerms, minLife,
+	)
+	if err != nil || registered {
+		return err
+	}
 	_, err = RegisterOwnedOORReceiveScript(
 		ctx, s.indexer, store, identityDesc, signerFactory,
 		operatorTerms.PubKey, operatorTerms.VTXOExitDelay,
@@ -891,6 +922,34 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	}
 
 	return nil
+}
+
+// refreshDeliveryRegistered reports whether the operator will announce payouts
+// to the wallet's identity key for more than minLife.
+func (s *Server) refreshDeliveryRegistered(ctx context.Context,
+	store ownedReceiveScriptLookup, identity *btcec.PublicKey,
+	terms *types.OperatorTerms, minLife time.Duration) (bool, error) {
+
+	script, err := BuildPubKeyVTXOReceiveScript(
+		identity, terms.PubKey, terms.VTXOExitDelay,
+	)
+	if err != nil {
+		return false, err
+	}
+	registration, err := store.LookupOwnedReceiveScript(ctx, script)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("look up Ark channel refresh "+
+			"destination: %w", err)
+	}
+
+	return registration.RegistrationCompletedAt.IsSome() &&
+		registration.UnregisteredAt.IsNone() &&
+		registration.RegistrationExpiresAt.After(
+			s.clk.Now().Add(minLife),
+		), nil
 }
 
 // setArkChannelProcess publishes the controller and its transport together.
