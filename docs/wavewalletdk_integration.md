@@ -284,7 +284,9 @@ retrying.
    `client.PayOnActiveChannel(ctx, wavewalletdk.PayOnActiveChannelRequest{Invoice: bolt11, MaxFeeSat: 10})`.
    Success returns the payment hash, preimage, channel ID, private amount and
    fee. Spending shifts balance to the hub side, creating inbound capacity.
-   Ordinary `PrepareSend` / `SendPrepared` do not spend this channel balance.
+   `PrepareSend` also prefers the channel and reports rail `channel` when it
+   can pay the invoice. If that payment moves no money, the wallet continues it
+   as a swap. `PayOnActiveChannel` never falls back.
 3. **Receive into the channel.** Call
    `client.ReceiveOnActiveChannel(ctx, wavewalletdk.ReceiveRequest{AmountSat: 1000, Memo: "refund"})`.
    Hand out the returned `Invoice` only on success. The hub needs an existing

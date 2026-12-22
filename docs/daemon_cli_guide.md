@@ -155,7 +155,7 @@ waved \
 | `--swap.serveraddress` | network default | Swap server address override for swapruntime builds |
 | `--swap.servertransport` | `grpc` | Swap server transport: `grpc` or `rest` |
 | `--maxpaymentcltv` | `480` in swap-enabled builds | Largest total Lightning payment CLTV reserved by automatic VTXO refresh; `0` disables the payment reserve |
-| `--swap.arkchannelsenabled` | `false` | Permit explicit channel open, pay and receive; ordinary send and receive are unchanged |
+| `--swap.arkchannelsenabled` | `false` | Permit explicit channel open, pay and receive; `send` uses an active channel when it can pay the invoice, and `recv` is unchanged |
 | `--swap.disablearkchannelruntime` | `false` | Disable protection only if the local recovery inventory is readable and empty |
 
 Empty Ark and swap addresses resolve from the selected network and transport.

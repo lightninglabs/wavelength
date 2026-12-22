@@ -84,8 +84,8 @@ func (c *Client) PromoteVTXO(ctx context.Context, req PromoteVTXORequest) (
 	}, nil
 }
 
-// PayOnActiveChannel spends channel liquidity without changing the rail used
-// by PrepareSend and SendPrepared. It never falls back to a wallet swap.
+// PayOnActiveChannel spends channel liquidity only. Unlike PrepareSend and
+// SendPrepared, it never falls back to a wallet swap.
 func (c *Client) PayOnActiveChannel(ctx context.Context,
 	req PayOnActiveChannelRequest) (*PayOnActiveChannelResult, error) {
 

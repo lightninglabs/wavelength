@@ -134,6 +134,7 @@ returns `PaymentHash`, `Preimage`, `ChannelID`, `PrivateAmountSat`, and
 invoice, entry and receipt reference as `Receive`, with the same deadline
 and uncertainty contract. Never retry a timed-out payment on a different rail.
 Neither receiving nor ordinary prepared sends will implicitly promote funds.
+An ordinary prepared send does spend an active channel that can pay it.
 See the [ordered payment flow](wavewalletdk_integration.md#payments-on-an-existing-ark-channel).
 
 ## Maximum send

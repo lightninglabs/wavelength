@@ -775,7 +775,8 @@ type SwapConfig struct {
 	MaxActiveReceiveSwaps int `mapstructure:"maxactivereceiveswaps"`
 
 	// ArkChannelsEnabled admits explicit open, pay and receive requests.
-	// It neither starts the peer nor redirects ordinary swaps.
+	// It opens nothing by itself. While a channel is active, the wallet's
+	// ordinary invoice sends use it when it can pay, and swaps otherwise.
 	ArkChannelsEnabled bool `mapstructure:"arkchannelsenabled"`
 
 	// SuppressArkChannelRuntime disables the recovery runtime. Startup
