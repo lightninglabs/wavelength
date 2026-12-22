@@ -411,6 +411,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   stored commitment through `ClientFunds` and must not start the endpoint: a
   balance query cannot wait on the hub. An unreadable channel sets
   `ark_channel_incomplete` instead of failing the request.
+- **The automatic channel stores only its setting.** `arkChannelAutoManager`
+  reads the wallet on each pass, and the pure `planAutoChannel` picks at most
+  one open or close. Keep decisions in the planner, where property tests cover
+  them, and do not store progress. In manual mode, the default, the manager
+  must not act: channels opened by hand belong to whoever opened them. Turning
+  the setting on hands all of the wallet's channels to the manager.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

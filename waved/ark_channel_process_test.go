@@ -34,6 +34,8 @@ type arkChannelControllerStub struct {
 	remoteBalance btcutil.Amount
 	balanceErr    error
 	funds         map[arkchannel.ID]lnruntime.ClientFunds
+	opened        []btcutil.Amount
+	closed        []arkchannel.ID
 }
 
 // ClientFunds returns the configured funds, or an error for a channel that has
@@ -49,9 +51,11 @@ func (s *arkChannelControllerStub) ClientFunds(record arkchannel.Record) (
 	return funds, nil
 }
 
-// PromoteVTXO is not used by close RPC tests.
-func (s *arkChannelControllerStub) PromoteVTXO(context.Context, btcutil.Amount,
-	string) (arkchannel.Record, error) {
+// PromoteVTXO records the requested capacity.
+func (s *arkChannelControllerStub) PromoteVTXO(_ context.Context,
+	amount btcutil.Amount, _ string) (arkchannel.Record, error) {
+
+	s.opened = append(s.opened, amount)
 
 	return s.record, s.err
 }
@@ -139,6 +143,7 @@ func (s *arkChannelControllerStub) RefreshChannel(_ context.Context,
 	id arkchannel.ID) (arkchannel.Record, error) {
 
 	s.id = id
+	s.closed = append(s.closed, id)
 
 	return s.record, s.err
 }
