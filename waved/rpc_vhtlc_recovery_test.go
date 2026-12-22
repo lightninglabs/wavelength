@@ -12,6 +12,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
+	"github.com/lightninglabs/tap-sdk/embedded"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
 	"github.com/lightninglabs/wavelength/unroll"
@@ -687,4 +688,71 @@ func TestArmVHTLCRecoveryAssetScriptChecks(t *testing.T) {
 	_, err = rpcServer.ArmVHTLCRecovery(ctx, good)
 	require.NoError(t, err)
 	require.Len(t, store.jobs, 1)
+}
+
+// TestCheckInArkAssetSwapReadiness verifies that CheckInArkAssetSwapReadiness
+// fails closed when Taproot Assets are disabled or assets.defaultexitaddress
+// does not cover the requested asset, and succeeds when configured.
+func TestCheckInArkAssetSwapReadiness(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	var assetID tapsdk.AssetID
+	assetID[0] = 0x33
+	parsedRef := tapsdk.AssetRefFromAssetID(assetID)
+	assetRef := parsedRef.String()
+
+	walletReady := make(chan struct{})
+	close(walletReady)
+
+	// Assets disabled -> FailedPrecondition.
+	srv := &Server{
+		walletReady: walletReady,
+		cfg:         &Config{},
+	}
+	rpcSrv := NewRPCServer(srv)
+	_, err := rpcSrv.CheckInArkAssetSwapReadiness(
+		ctx, &waverpc.CheckInArkAssetSwapReadinessRequest{
+			AssetRef: assetRef,
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Empty asset_ref -> InvalidArgument.
+	_, err = rpcSrv.CheckInArkAssetSwapReadiness(
+		ctx, &waverpc.CheckInArkAssetSwapReadinessRequest{},
+	)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Assets enabled without defaultexitaddress -> FailedPrecondition.
+	f := newDepositFixture(t)
+	defaultDest := "taprt1qreadinessvalidv2"
+	f.backend.decoded[defaultDest] = &tapsdk.Address{
+		Encoded:          defaultDest,
+		AssetRef:         parsedRef,
+		Amount:           0,
+		ProofCourierAddr: testCourierAddr,
+		AddressVersion:   tapsdk.AddressVersionV2,
+	}
+	srv.assetClient = &fakeV2AddrDecoder{backend: f.backend}
+	srv.embeddedAssets = &embedded.Client{}
+	srv.assetJournal = f.journal
+	srv.cfg.Assets = &AssetsConfig{Enabled: true}
+
+	_, err = rpcSrv.CheckInArkAssetSwapReadiness(
+		ctx, &waverpc.CheckInArkAssetSwapReadinessRequest{
+			AssetRef: assetRef,
+		},
+	)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	// Default exit address configured for assetRef -> Ready=true.
+	srv.cfg.Assets.DefaultExitAddresses = []string{defaultDest}
+	resp, err := rpcSrv.CheckInArkAssetSwapReadiness(
+		ctx, &waverpc.CheckInArkAssetSwapReadinessRequest{
+			AssetRef: assetRef,
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, resp.GetReady())
 }
