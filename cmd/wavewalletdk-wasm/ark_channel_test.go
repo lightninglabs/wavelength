@@ -86,6 +86,14 @@ func TestWASMArkChannelDispatch(t *testing.T) {
 		"Invoice": "ln-pay",
 	})
 	require.ErrorContains(t, err, "operations are disabled")
+	_, err = callWalletJS("setAutomaticChannel", map[string]any{
+		"Enabled": false,
+	})
+	require.ErrorContains(t, err, "not ready")
+	automatic, err := callWalletJS("automaticChannel", nil)
+	require.NoError(t, err)
+	require.False(t, automatic.Get("Available").Bool())
+	require.Equal(t, "off", automatic.Get("State").String())
 	_, err = callWalletJS("stop", nil)
 	require.NoError(t, err)
 	cfg["ark_channels_enabled"] = true

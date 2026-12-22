@@ -2,7 +2,13 @@
 
 package mobile
 
-import "github.com/lightninglabs/wavelength/sdk/wavewalletdk"
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/lightninglabs/wavelength/sdk/wavewalletdk"
+)
 
 // PromoteVTXO promotes wallet liquidity using a caller-owned idempotency key.
 // The JSON types are wavewalletdk.PromoteVTXORequest and PromoteVTXOResult.
@@ -35,6 +41,51 @@ func PayOnActiveChannel(reqJSON []byte) ([]byte, error) {
 		return nil, err
 	}
 	result, err := client.PayOnActiveChannel(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(result)
+}
+
+// SetAutomaticChannel turns the automatic channel on or off. JSON is
+// wavewalletdk.SetAutomaticChannelRequest and AutomaticChannelStatus. A request
+// must name Enabled, because turning channels off closes them.
+func SetAutomaticChannel(reqJSON []byte) ([]byte, error) {
+	client, ctx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		Enabled *bool
+	}
+	if err := decode(reqJSON, &req); err != nil {
+		return nil, err
+	}
+	if req.Enabled == nil {
+		return nil, fmt.Errorf("Enabled is required")
+	}
+	result, err := client.SetAutomaticChannel(
+		ctx, wavewalletdk.SetAutomaticChannelRequest{
+			Enabled: *req.Enabled,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshal(result)
+}
+
+// AutomaticChannel returns a wavewalletdk.AutomaticChannelStatus as JSON.
+func AutomaticChannel() ([]byte, error) {
+	client, parentCtx, err := activeClient()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	defer cancel()
+	result, err := client.AutomaticChannel(ctx)
 	if err != nil {
 		return nil, err
 	}
