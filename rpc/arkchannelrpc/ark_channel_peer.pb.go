@@ -1019,8 +1019,13 @@ type CooperativeCloseSign struct {
 	CommitmentHeight     uint64                 `protobuf:"varint,3,opt,name=commitment_height,json=commitmentHeight,proto3" json:"commitment_height,omitempty"`
 	ClientBalanceSat     int64                  `protobuf:"varint,4,opt,name=client_balance_sat,json=clientBalanceSat,proto3" json:"client_balance_sat,omitempty"`
 	HubBalanceSat        int64                  `protobuf:"varint,5,opt,name=hub_balance_sat,json=hubBalanceSat,proto3" json:"hub_balance_sat,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// hub_output_floor_sat is the smallest payout the client wants the hub to
+	// get. A smaller hub balance is topped up from the client's backing
+	// reserve, because the operator refuses VTXOs below its minimum. Zero pays
+	// the exact balance.
+	HubOutputFloorSat int64 `protobuf:"varint,6,opt,name=hub_output_floor_sat,json=hubOutputFloorSat,proto3" json:"hub_output_floor_sat,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CooperativeCloseSign) Reset() {
@@ -1084,6 +1089,13 @@ func (x *CooperativeCloseSign) GetClientBalanceSat() int64 {
 func (x *CooperativeCloseSign) GetHubBalanceSat() int64 {
 	if x != nil {
 		return x.HubBalanceSat
+	}
+	return 0
+}
+
+func (x *CooperativeCloseSign) GetHubOutputFloorSat() int64 {
+	if x != nil {
+		return x.HubOutputFloorSat
 	}
 	return 0
 }
@@ -1882,13 +1894,14 @@ const file_ark_channel_peer_proto_rawDesc = "" +
 	"\x04sign\x18\x03 \x01(\v2#.arkchannelrpc.CooperativeCloseSignH\x00R\x04sign\x12)\n" +
 	"\x0fconfirm_receipt\x18\x04 \x01(\fH\x00R\x0econfirmReceipt\x12#\n" +
 	"\fpublish_txid\x18\x05 \x01(\fH\x00R\vpublishTxidB\x06\n" +
-	"\x04step\"\xff\x01\n" +
+	"\x04step\"\xb0\x02\n" +
 	"\x14CooperativeCloseSign\x124\n" +
 	"\x16client_delivery_script\x18\x01 \x01(\fR\x14clientDeliveryScript\x12.\n" +
 	"\x13hub_delivery_script\x18\x02 \x01(\fR\x11hubDeliveryScript\x12+\n" +
 	"\x11commitment_height\x18\x03 \x01(\x04R\x10commitmentHeight\x12,\n" +
 	"\x12client_balance_sat\x18\x04 \x01(\x03R\x10clientBalanceSat\x12&\n" +
-	"\x0fhub_balance_sat\x18\x05 \x01(\x03R\rhubBalanceSat\"\xdf\x02\n" +
+	"\x0fhub_balance_sat\x18\x05 \x01(\x03R\rhubBalanceSat\x12/\n" +
+	"\x14hub_output_floor_sat\x18\x06 \x01(\x03R\x11hubOutputFloorSat\"\xdf\x02\n" +
 	"\x1bCooperativeCloseRPCResponse\x124\n" +
 	"\x16client_delivery_script\x18\x01 \x01(\fR\x14clientDeliveryScript\x12.\n" +
 	"\x13hub_delivery_script\x18\x02 \x01(\fR\x11hubDeliveryScript\x12\x1e\n" +
