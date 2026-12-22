@@ -311,6 +311,33 @@ func (b *sessionBehavior) releaseSpend(ctx context.Context,
 		}
 	}
 
+	// The manager's in-memory epoch marks do not survive a restart, but
+	// the durable reservation row does: a coin another owner already
+	// checkpointed must not be released by this session's replayed abort.
+	if b.cfg.ReservationStore != nil {
+		self := chainHashOf(b.sessionID)
+		owned := make([]wire.OutPoint, 0, len(known))
+		for _, op := range known {
+			ownerKind, owner, found, err := b.cfg.ReservationStore.
+				ReservationOwner(
+					ctx, op,
+				)
+			if err != nil {
+				return fmt.Errorf("load reservation owner "+
+					"%s: %w", op, err)
+			}
+			if found && (ownerKind !=
+				ReservationOwnerKindOOROutgoing ||
+				owner != self) {
+
+				continue
+			}
+
+			owned = append(owned, op)
+		}
+		known = owned
+	}
+
 	if len(known) == 0 {
 		return nil
 	}

@@ -121,6 +121,11 @@ type ReservationStore interface {
 	// owner identified by ownerKind/ownerID (the OOR session id).
 	UpsertReservation(ctx context.Context, outpoint wire.OutPoint,
 		ownerKind int, ownerID chainhash.Hash) error
+
+	// ReservationOwner returns the owner kind and owner id recorded for
+	// the outpoint, or false when no reservation row exists.
+	ReservationOwner(ctx context.Context, outpoint wire.OutPoint) (int,
+		chainhash.Hash, bool, error)
 }
 
 // PackageArtifact carries the finalized package data for one OOR session.

@@ -1928,6 +1928,12 @@ func (s *countingReservationStore) UpsertReservation(context.Context,
 	return nil
 }
 
+func (s *countingReservationStore) ReservationOwner(context.Context,
+	wire.OutPoint) (int, chainhash.Hash, bool, error) {
+
+	return 0, chainhash.Hash{}, false, nil
+}
+
 // TestSessionActorOutgoingAdmissionKeyDedupLoses verifies an outgoing admission
 // that loses an idempotency-key race is converted into a clean Existing
 // response for the surviving session instead of failing on the partial UNIQUE
