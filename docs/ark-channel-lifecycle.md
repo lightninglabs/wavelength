@@ -286,18 +286,40 @@ sequenceDiagram
     Daemon->>Channel: look at the automatic channel now
     App->>Daemon: SetHostForeground(false)
     Note over Channel: open channels stay up, nothing new opens or closes
+    Note over App: the system wakes the app in the background
+    App->>Daemon: RunWorkWindow
+    Daemon->>Channel: close it if its forced exit is near
     App->>Daemon: SetHostForeground(true)
-    Daemon->>Channel: look at the automatic channel now
+    Daemon->>Channel: look at the automatic channel now, open the next one
 ```
 
 A channel that is already going on chain does not wait for the foreground. The
 daemon restores its unroll jobs and chain watches at every launch, before it
 contacts the operator.
 
-A background window pumps the ordinary mailbox only. It does not start channels
-and does not close one. A channel therefore needs the app in the foreground
-between 144 blocks before its forced exit and the exit itself, or its money
-goes on chain. `BlocksUntilOnChain` tells the app when to remind the user.
+The channel holds the whole balance, so it must not depend on the user opening
+the app. `RunWorkWindow` and `RunMaintenanceWindow` close a channel that has
+reached the last 144 blocks before its forced exit. This also works right after
+the system started the app in the background.
+
+- A window reads the plan first, which needs no running channel. If nothing has
+  to close, it starts nothing.
+- The close runs next to the window's mailbox pump, which brings in the
+  operator's answers. The window stops waiting for it when it ends. What is left
+  continues in the next window or in the app.
+- Once a window or the app started channels, their workers belong to the daemon
+  and not to the window. They run until the system suspends the app, as they do
+  after the app was shown.
+- A window never opens a channel. The balance stays in ordinary VTXOs, which
+  background maintenance refreshes, until the app is shown again.
+- The wallet registers the payout address before it opens a channel, for 30
+  days. It registers again for the next channel, but at most once a day. A
+  window refuses the operator's answer to a new registration, so without this
+  the close would wait for the app.
+
+The system decides when an app gets a window, so this is not a guarantee. If no
+window and no session comes in that day, the money goes on chain and stays the
+user's. `BlocksUntilOnChain` counts down to that point.
 
 ## Two boundaries to keep
 
