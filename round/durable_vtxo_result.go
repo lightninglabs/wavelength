@@ -163,6 +163,13 @@ func decodeDurableClientVTXO(raw []byte) (*ClientVTXO, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// A Bitcoin output has no package, which the encoder writes as a
+	// zero-length record. Restore it as nil: the VTXO store saves an empty
+	// slice as asset data and then rejects the output.
+	if len(assetPackage) == 0 {
+		assetPackage = nil
+	}
 	v := &ClientVTXO{
 		TaprootAssetRef:           string(assetRef),
 		TaprootAssetAmount:        assetAmount,

@@ -83,3 +83,30 @@ func TestDurableVTXOLocalMetadata(t *testing.T) {
 		require.Equal(t, raw, reencoded)
 	})
 }
+
+// TestDurableClientVTXOWithoutAsset keeps a plain Bitcoin output free of asset
+// state. The VTXO store tells a nil package from an empty one: its schema
+// rejects a row that carries only part of an asset.
+func TestDurableClientVTXOWithoutAsset(t *testing.T) {
+	_, key := btcec.PrivKeyFromBytes([]byte{1})
+	output := &ClientVTXO{
+		Amount: 50_000,
+		PolicyTemplate: []byte{
+			1,
+		},
+		PkScript: []byte{
+			0x51,
+		},
+		Expiry: 144,
+		OwnerKey: keychain.KeyDescriptor{
+			PubKey: key,
+		},
+		OperatorKey: key,
+	}
+	raw, err := encodeDurableClientVTXO(output)
+	require.NoError(t, err)
+	restored, err := decodeDurableClientVTXO(raw)
+	require.NoError(t, err)
+	require.Nil(t, restored.TaprootAssetSealedPackage)
+	require.Equal(t, output, restored)
+}
