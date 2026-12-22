@@ -934,7 +934,7 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// Fetch boarding balance by querying the boarding store directly.
 	// Going through the wallet actor's Ask path would serialize this
 	// read behind any backlogged actor work — each tip-tick handler
-	// runs one ListUnspent per tip advance, and a slow backend can
+	// can run a ListUnspent scan, and a slow backend can
 	// keep that call in flight long enough to stall the mailbox while
 	// a GetBalance Ask sits queued behind it. The actor's
 	// handleGetBoardingBalance is a pure read of boarding lifecycle
