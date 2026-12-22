@@ -54,6 +54,10 @@ type inArkCloseHarness struct {
 
 	// rejectHubDelivery makes the hub's wallet disown its payout script.
 	rejectHubDelivery atomic.Bool
+
+	// hubSettled, when set, runs before the hub records a close.
+	hubSettled func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 }
 
 // outputPolicy validates a cooperative close payout.
@@ -191,6 +195,15 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 			},
 			DefendOOR: func(context.Context, wire.OutPoint) error {
 				return nil
+			},
+			Settled: func(ctx context.Context, id arkchannel.ID,
+				settlement arkchannel.CooperativeClose) error {
+
+				if h.hubSettled == nil {
+					return nil
+				}
+
+				return h.hubSettled(ctx, id, settlement)
 			},
 		},
 	)

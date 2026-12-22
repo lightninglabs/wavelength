@@ -32,7 +32,7 @@ type CooperativeCloseRequest struct {
 	// HubOutputFloor is the smallest VTXO the client wants to pay the hub.
 	// The operator refuses smaller ones, so without it a channel that sent
 	// only a few hundred satoshis could never close inside Ark. The client
-	// pays the difference, see topUpHubOutput. Zero pays the exact balance.
+	// pays the difference, see TopUpHubOutput. Zero pays the exact balance.
 	HubOutputFloor btcutil.Amount
 }
 
@@ -81,11 +81,11 @@ func (r CooperativeCloseRequest) Validate() error {
 	return nil
 }
 
-// topUpHubOutput returns what the client adds to lift a small hub balance to
+// TopUpHubOutput returns what the client adds to lift a small hub balance to
 // the floor. It spends only the backing reserve, never the client's Lightning
 // balance. When the reserve is too small it adds nothing, and the endpoints'
 // output checks then refuse the close.
-func (r CooperativeCloseRequest) topUpHubOutput(
+func (r CooperativeCloseRequest) TopUpHubOutput(
 	hubBalance, reserve btcutil.Amount) btcutil.Amount {
 
 	topUp := r.HubOutputFloor - hubBalance
@@ -138,6 +138,12 @@ func (p CooperativeCloseProposal) Clone() CooperativeCloseProposal {
 	p.Transaction = slices.Clone(p.Transaction)
 
 	return p
+}
+
+// HubTopUp returns what the client added to the hub's payout, see
+// TopUpHubOutput. It is the client's money, so the hub owes it.
+func (p CooperativeCloseProposal) HubTopUp() btcutil.Amount {
+	return p.HubOutput - p.HubBalance
 }
 
 // Validate reconstructs the canonical OOR package from immutable channel
@@ -648,7 +654,7 @@ func buildCooperativeCloseProposal(terms Terms, source VTXOBinding,
 	}
 	// Promotion is client-funded. The unused backing reserve returns
 	// to the client; it was never part of the Lightning capacity.
-	topUp := request.topUpHubOutput(hubBalance, reserve)
+	topUp := request.TopUpHubOutput(hubBalance, reserve)
 	clientOutput := clientBalance + reserve - topUp
 	hubOutput := hubBalance + topUp
 

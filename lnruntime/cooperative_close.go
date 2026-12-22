@@ -758,6 +758,13 @@ type HubCooperativeCloseConfig struct {
 	ValidateOutputs  func(arkchannel.CooperativeCloseProposal) error
 	ObserveOOR       func(context.Context, wire.OutPoint) (bool, error)
 	DefendOOR        func(context.Context, wire.OutPoint) error
+
+	// Settled runs once the hub has its payout and before the channel is
+	// recorded as closed. An error keeps the close pending, and a retry or
+	// a restart then runs it again, so it must be idempotent. It is
+	// optional.
+	Settled func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 }
 
 // HubCooperativeCloseProcess owns the operator endpoint's local close actions.
@@ -767,6 +774,8 @@ type HubCooperativeCloseProcess struct {
 	delivery   func(context.Context, arkchannel.ID) ([]byte, error)
 	observeOOR func(context.Context, wire.OutPoint) (bool, error)
 	defendOOR  func(context.Context, wire.OutPoint) error
+	settled    func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 
 	locks cooperativeCloseOperationLock
 }
@@ -808,6 +817,7 @@ func NewHubCooperativeCloseProcess(cfg HubCooperativeCloseConfig) (
 		delivery:   cfg.Delivery,
 		observeOOR: cfg.ObserveOOR,
 		defendOOR:  cfg.DefendOOR,
+		settled:    cfg.Settled,
 	}, nil
 }
 
@@ -1222,6 +1232,11 @@ func (p *HubCooperativeCloseProcess) finalizeCooperativeClose(
 		terms, backing, source, request, settlement,
 	); err != nil {
 		return err
+	}
+	if p.settled != nil {
+		if err := p.settled(ctx, id, settlement); err != nil {
+			return fmt.Errorf("settle closed channel: %w", err)
+		}
 	}
 	service, err := p.stateSink()
 	if err != nil {
