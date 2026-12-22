@@ -180,7 +180,9 @@ func (m *payLoopFSM) handleFundingInitiated(ctx context.Context,
 }
 
 // handleVHTLCFunded records that the client should now wait for the server's
-// claim preimage.
+// claim preimage. For in-Ark asset swaps, post-funding HTLC publication runs
+// as best-effort inside WaitingForClaim so a failing publish can never gate
+// claim detection or locktime refunds.
 func (m *payLoopFSM) handleVHTLCFunded(ctx context.Context,
 	_ loopfsm.EventContext) loopfsm.EventType {
 
