@@ -2098,9 +2098,11 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 
 	// An asset replacement output is fixed at its carrier value and cannot
 	// be marked IsChange to absorb seal-time round fees. Reject asset-only
-	// selections before reserving any inputs so the client never submits an
-	// unfundable intent.
-	if hasAssetRefreshOnly(forfeits) {
+	// selections before reserving any inputs unless the caller explicitly
+	// opted in after verifying free-refresh-window eligibility (in which
+	// case the round FSM promotes one asset replacement to IsChange and
+	// rejects any non-zero realised fee at quote time).
+	if hasAssetRefreshOnly(forfeits) && !req.AllowFreeAssetOnly {
 		return fn.Err[WalletResp](
 			fmt.Errorf("asset VTXO refresh requires at least " +
 				"one plain Bitcoin VTXO to fund round fees"),

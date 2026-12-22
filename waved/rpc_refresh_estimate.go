@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -16,6 +18,15 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
+
+const errAssetRefreshNeedsBTCOrFreeWindow = "asset VTXO refresh requires at " +
+	"least one plain Bitcoin VTXO in the selection to fund round fees " +
+	"unless all selected VTXOs are inside the free refresh window"
+
+// refreshOperatorTermsTimeout bounds the best-effort GetInfo refresh used to
+// validate asset refresh policy so a slow or unresponsive operator never
+// consumes the caller's RPC deadline before falling back to cached terms.
+const refreshOperatorTermsTimeout = time.Second
 
 // refreshQuoteKey dedupes operator EstimateFee calls across the selected
 // VTXOs. The operator quote is a pure function of (amount, remaining
@@ -117,8 +128,9 @@ func validateAssetRefreshTarget(desc *vtxo.Descriptor, op wire.OutPoint,
 			op.Index)
 	}
 	if desc.Status != vtxo.VTXOStatusLive {
-		return status.Errorf(codes.FailedPrecondition, "expired asset "+
-			"VTXO %s:%d cannot be refreshed", op.Hash, op.Index)
+		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
+			"%s:%d is not live (status %v) and cannot be refreshed",
+			op.Hash, op.Index, desc.Status)
 	}
 	if desc.TaprootAssetRef == "" || desc.TaprootAssetAmount == 0 {
 		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
@@ -134,6 +146,12 @@ func validateAssetRefreshTarget(desc *vtxo.Descriptor, op wire.OutPoint,
 			"%s:%d asset %s is not admitted by the operator",
 			op.Hash, op.Index, desc.TaprootAssetRef)
 	}
+	if floor := terms.EffectiveAssetCarrierFloor(); floor > 0 &&
+		desc.Amount < floor {
+		return status.Errorf(codes.FailedPrecondition, "asset VTXO "+
+			"%s:%d carrier %d sat is below operator asset carrier "+
+			"floor %d sat", op.Hash, op.Index, desc.Amount, floor)
+	}
 
 	return nil
 }
@@ -143,12 +161,20 @@ func validateAssetRefreshTarget(desc *vtxo.Descriptor, op wire.OutPoint,
 func isRefreshableAssetTarget(desc *vtxo.Descriptor, assetsOn bool,
 	terms *types.OperatorTerms) bool {
 
-	return assetsOn &&
-		desc.Status == vtxo.VTXOStatusLive &&
-		desc.TaprootAssetRef != "" &&
-		desc.TaprootAssetAmount > 0 &&
-		terms != nil &&
-		operatorAdmitsAsset(terms, desc.TaprootAssetRef)
+	if !assetsOn ||
+		desc.Status != vtxo.VTXOStatusLive ||
+		desc.TaprootAssetRef == "" ||
+		desc.TaprootAssetAmount == 0 ||
+		terms == nil ||
+		!operatorAdmitsAsset(terms, desc.TaprootAssetRef) {
+		return false
+	}
+	if floor := terms.EffectiveAssetCarrierFloor(); floor > 0 &&
+		desc.Amount < floor {
+		return false
+	}
+
+	return true
 }
 
 // hasPlainBTCDescriptor reports whether descs includes at least one non-asset
@@ -161,6 +187,88 @@ func hasPlainBTCDescriptor(descs []*vtxo.Descriptor) bool {
 	}
 
 	return false
+}
+
+// refreshOperatorTermsBestEffort refreshes cached operator terms when the
+// operator connection is active and version-negotiated, so RefreshVTXOs
+// checks free-window eligibility, asset admission, and carrier floor against
+// current operator policy rather than a stale startup snapshot. If the
+// operator is unreachable (e.g., offline preview), it falls back to the cached
+// snapshot; the round FSM remains the fail-closed zero-fee enforcer at seal
+// time.
+func (r *RPCServer) refreshOperatorTermsBestEffort(
+	ctx context.Context) *types.OperatorTerms {
+
+	if r.server != nil && r.server.operatorArkClient() != nil &&
+		r.server.arkProtocolVersion.Load() != 0 {
+
+		fetchCtx, cancel := context.WithTimeout(
+			ctx, refreshOperatorTermsTimeout,
+		)
+		defer cancel()
+
+		if _, err := r.server.fetchCurrentOperatorPubKey(
+			fetchCtx,
+		); err != nil {
+
+			r.server.log.DebugS(
+				ctx, "Using cached operator terms for refresh "+
+					"selection",
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+
+	return r.server.loadOperatorTerms()
+}
+
+// loadFreeRefreshWindowContext returns the current chain height and the
+// operator's advertised free refresh window when the operator offers a
+// positive free refresh window. When the operator advertises no free window,
+// it returns (0, 0, nil). When a positive window is configured but the chain
+// tip cannot be read, it returns a non-nil error so callers can surface
+// Unavailable instead of misreporting a caller selection error.
+func (r *RPCServer) loadFreeRefreshWindowContext(ctx context.Context,
+	terms *types.OperatorTerms) (int32, uint32, error) {
+
+	if terms == nil || terms.FreeRefreshWindowBlocks == 0 {
+		return 0, 0, nil
+	}
+
+	height, err := r.currentBlockHeight(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if height <= 0 {
+		return 0, 0, fmt.Errorf("chain height %d is not positive",
+			height)
+	}
+
+	return height, terms.FreeRefreshWindowBlocks, nil
+}
+
+// allInFreeRefreshWindow reports whether every descriptor in descs falls
+// strictly inside the operator's advertised free refresh window. It returns a
+// non-nil error when a positive free window is configured but the chain tip is
+// unavailable to verify membership.
+func (r *RPCServer) allInFreeRefreshWindow(ctx context.Context,
+	descs []*vtxo.Descriptor, terms *types.OperatorTerms) (bool, error) {
+
+	height, window, err := r.loadFreeRefreshWindowContext(ctx, terms)
+	if err != nil {
+		return false, err
+	}
+	if window == 0 {
+		return false, nil
+	}
+
+	for _, desc := range descs {
+		if !vtxo.InFreeRefreshWindow(desc, height, window) {
+			return false, nil
+		}
+	}
+
+	return len(descs) > 0, nil
 }
 
 // resolveRefreshPreviewTargets maps the request selection onto full VTXO
@@ -176,6 +284,9 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 
 	assetsOn := r.assetsEnabled()
 	terms := r.server.loadOperatorTerms()
+	if assetsOn {
+		terms = r.refreshOperatorTermsBestEffort(ctx)
+	}
 
 	if all {
 		// Read the recoverable set rather than the live one so
@@ -219,11 +330,39 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 
 		// Asset refresh outputs are fixed at their carrier amount and
 		// require a plain Bitcoin VTXO in the same selection to absorb
-		// seal-time round fees. Drop asset VTXOs from --all when no
-		// plain Bitcoin VTXO is present so --all degrades to an empty
-		// selection instead of failing.
+		// seal-time round fees unless the refresh qualifies for the
+		// operator's free refresh window. When no plain Bitcoin VTXO
+		// is present, keep only asset VTXOs strictly inside the free
+		// refresh window so --all refreshes eligible free-window
+		// assets and degrades to an empty selection otherwise.
 		if !hasPlainBTCDescriptor(descs) {
-			return []*vtxo.Descriptor{}, nil
+			height, window, err := r.loadFreeRefreshWindowContext(
+				ctx, terms,
+			)
+			if err != nil {
+				r.server.log.InfoS(ctx, "Skipping asset-only "+
+					"free-window refresh: chain height "+
+					"unavailable",
+					slog.String("error", err.Error()),
+				)
+
+				return []*vtxo.Descriptor{}, nil
+			}
+			if window == 0 {
+				return []*vtxo.Descriptor{}, nil
+			}
+
+			free := make([]*vtxo.Descriptor, 0, len(descs))
+			for _, desc := range descs {
+				if vtxo.InFreeRefreshWindow(
+					desc, height, window,
+				) {
+
+					free = append(free, desc)
+				}
+			}
+
+			return free, nil
 		}
 
 		return descs, nil
@@ -273,9 +412,18 @@ func (r *RPCServer) resolveRefreshPreviewTargets(ctx context.Context,
 	}
 
 	if len(descs) > 0 && !hasPlainBTCDescriptor(descs) {
-		return nil, status.Errorf(codes.InvalidArgument, "asset VTXO "+
-			"refresh requires at least one plain Bitcoin VTXO in "+
-			"the selection to fund round fees")
+		eligible, err := r.allInFreeRefreshWindow(ctx, descs, terms)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "chain "+
+				"height unavailable to verify free refresh "+
+				"window: %v", err)
+		}
+		if !eligible {
+			return nil, status.Error(
+				codes.InvalidArgument,
+				errAssetRefreshNeedsBTCOrFreeWindow,
+			)
+		}
 	}
 
 	return descs, nil
@@ -400,8 +548,7 @@ func (r *RPCServer) estimateRefreshFees(ctx context.Context,
 			clamped = 1
 		}
 
-		inWindow := window > 0 && remaining > 0 &&
-			uint32(remaining) <= window
+		inWindow := vtxo.InFreeRefreshWindow(desc, height, window)
 		expired := vtxo.HasUsableBatchExpiry(desc) && remaining <= 0
 		if !inWindow && !expired {
 			allWaiverEligible = false

@@ -900,6 +900,19 @@ func (s *Server) vtxoExpiryConfig() *vtxo.ExpiryConfig {
 	cfg.MinRefreshAmount = func() btcutil.Amount {
 		return s.loadOperatorTerms().MinVTXOAmountFloor()
 	}
+	if s.cfg != nil && s.cfg.Assets != nil && s.cfg.Assets.Enabled {
+		cfg.MinAssetRefreshAmount = func() btcutil.Amount {
+			return s.loadOperatorTerms().
+				EffectiveAssetCarrierFloor()
+		}
+		cfg.CanAutoRefreshAsset = func(assetRef string) bool {
+			terms := s.loadOperatorTerms()
+
+			return terms != nil && operatorAdmitsAsset(
+				terms, assetRef,
+			)
+		}
+	}
 	cfg.FreeRefreshWindow = func() uint32 {
 		terms := s.loadOperatorTerms()
 		if terms == nil {

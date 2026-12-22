@@ -131,6 +131,24 @@ wire intent leaves the actor. Rules apply in order:
 4. **No markers set, single-output intent** → no marker stamped.
    The server treats the lone output as implicit change.
 
+### Asset-only refresh promotion (`designateAssetRefreshChangeMarker`)
+
+Taproot Asset refresh outputs are marked `FixedAmount=true` so a paid round
+never deducts operator fees from an asset carrier. When a round consists
+strictly of asset refresh outputs (`VTXOOriginRoundRefresh` or
+`VTXOOriginAutoRefresh`) with no boarding inputs, leaves, or plain Bitcoin
+outputs, `designateChangeMarker` leaves every output unmarked because all
+outputs are fixed.
+
+Immediately after `designateChangeMarker`, `designateAssetRefreshChangeMarker`
+promotes the largest asset refresh output to `IsChange=true, FixedAmount=false`
+so the wire intent satisfies the server's single-change-slot rule for
+free-window zero-fee refreshes. In `evaluateQuote`, whenever
+`hasAssetRefreshChange(intents)` holds, the client enforces a zero-fee guard
+and verifies that every asset output's quoted satoshi amount equals its exact
+requested carrier amount — any non-zero fee or carrier deduction is rejected
+before signing and releases the forfeit reservations.
+
 The historical bug this fixed: each entry-point handler
 (`buildVTXORequestFromRefresh`, `handleRefreshVTXOs`,
 `handleLeaveVTXOs`, ...) used to stamp `is_change=true` itself, so

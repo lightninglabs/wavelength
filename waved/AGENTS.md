@@ -608,7 +608,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   key) so children can retain manager notifications under mailbox pressure
   instead of parking, and with `ExpiryConfig.MinRefreshAmount` reading
   `loadOperatorTerms().MinVTXOAmountFloor()` so automatic refresh never
-  reserves an input that cannot produce a valid replacement output. The
+  reserves an input that cannot produce a valid replacement output. When
+  `Config.Assets.Enabled` is true, `vtxoExpiryConfig` also wires
+  `ExpiryConfig.MinAssetRefreshAmount` (`EffectiveAssetCarrierFloor()`) and
+  `ExpiryConfig.CanAutoRefreshAsset` (`operatorAdmitsAsset`) from the live
+  `loadOperatorTerms()` snapshot so free-window asset VTXOs auto-refresh
+  without plain Bitcoin fee funding while disabled daemons fail closed. The
   timeout actor must be running before manager recovery.
 - `Unroll` / `GetUnrollStatus` return `codes.Unavailable` (not `Internal`)
   when the unroll subsystem refs are not yet set, so clients can retry.
@@ -869,12 +874,21 @@ the actor DB write transaction (`Server.incomingAssetVerifier` →
 disabled so sibling Bitcoin outputs remain unaffected), and persist
 `TaprootAssetSealedPackage` on the materialized `vtxo.Descriptor` for
 unilateral claims and respends. `RefreshVTXOs` shares `resolveRefreshPreviewTargets`
-between dry-run and real refresh: `--all` skips asset VTXOs when `Assets.Enabled`
-is false, the VTXO is expired, metadata is incomplete/unadmitted by the cached
-`OperatorTerms.AssetRefs`, or no plain Bitcoin VTXO is available to fund round
-fees; explicit asset outpoints require `Assets.Enabled` (`InvalidArgument`),
-live status (`FailedPrecondition`), valid canonical asset ref admitted by the
-operator (`FailedPrecondition`), and at least one plain Bitcoin VTXO in the
-selection (`InvalidArgument`); and the `wallet.VTXOReader` adapter forwards
+between dry-run and real refresh (refreshing operator terms best-effort with a
+bounded timeout only when `Assets.Enabled` is true): `--all` skips asset VTXOs when `Assets.Enabled`
+is false, the VTXO is expired, metadata is incomplete/unadmitted by `OperatorTerms.AssetRefs`,
+its carrier is below `EffectiveAssetCarrierFloor()`, or no plain Bitcoin VTXO
+is available to fund round fees (except asset VTXOs strictly inside
+`OperatorTerms.FreeRefreshWindowBlocks`, which remain eligible for zero-fee
+refresh when the chain tip is available); explicit asset outpoints require
+`Assets.Enabled` (`InvalidArgument`), live status (`FailedPrecondition`),
+valid canonical asset ref admitted by the operator (`FailedPrecondition`),
+carrier at or above `EffectiveAssetCarrierFloor()` (`FailedPrecondition`), and
+at least one plain Bitcoin VTXO in the selection unless every selected VTXO is
+strictly inside the free refresh window (`InvalidArgument`, or `Unavailable`
+when a positive window is configured but chain height cannot be read), passing
+`wallet.RefreshVTXOsRequest.AllowFreeAssetOnly` when an asset-only selection
+is admitted and mapping `round.ErrRoundAssemblyConflict` to `FailedPrecondition`;
+and the `wallet.VTXOReader` adapter forwards
 `TaprootAssetRoot`, `TaprootAssetRef`, and `TaprootAssetAmount` so `wallet.Ark`
 can initiate composed asset refreshes.

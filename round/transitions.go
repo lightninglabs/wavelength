@@ -756,6 +756,9 @@ func (s *PendingRoundAssembly) processEvent(ctx context.Context,
 		// respects those and only adds a marker when none is
 		// present.
 		designateChangeMarker(vtxoReqs, leaveReqs)
+		designateAssetRefreshChangeMarker(
+			boardingReqs, vtxoReqs, leaveReqs,
+		)
 
 		env.Log.InfoS(ctx, "Sending JoinRoundRequest to server",
 			slog.Int("boarding_requests", len(boardingReqs)),
@@ -1305,6 +1308,62 @@ func designateChangeMarker(vtxoReqs []types.VTXORequest,
 	}
 }
 
+// isAssetRefreshOrigin reports whether origin belongs to a VTXO refresh flow
+// rather than boarding, transfer, or send.
+func isAssetRefreshOrigin(origin types.VTXOOrigin) bool {
+	return origin == types.VTXOOriginRoundRefresh ||
+		origin == types.VTXOOriginAutoRefresh
+}
+
+// designateAssetRefreshChangeMarker handles pure asset-only refresh intents
+// that carry no plain Bitcoin or leave output to absorb fees. Operator
+// admission requires a single IsChange=true output (even for a single-output
+// intent when that output is fixed) and requires asset outputs to be either
+// FixedAmount or IsChange, never both or neither. When every output is a fixed
+// asset refresh and no change marker is already set, promote the largest asset
+// replacement (first on ties) to IsChange=true, FixedAmount=false;
+// evaluateQuote then rejects any non-zero realised fee or carrier-amount change
+// so a late waiver withdrawal can never deduct sats from an asset carrier.
+func designateAssetRefreshChangeMarker(boardingReqs []types.BoardingRequest,
+	vtxoReqs []types.VTXORequest, leaveReqs []*types.LeaveRequest) {
+
+	if len(boardingReqs) > 0 || len(leaveReqs) > 0 || len(vtxoReqs) == 0 {
+		return
+	}
+
+	largestIdx := -1
+	var largestAmount btcutil.Amount
+	for i := range vtxoReqs {
+		req := vtxoReqs[i]
+		if req.IsChange || req.AssetRef == "" || !req.FixedAmount ||
+			!isAssetRefreshOrigin(req.Origin) {
+			return
+		}
+		if largestIdx >= 0 && req.Amount <= largestAmount {
+			continue
+		}
+
+		largestIdx = i
+		largestAmount = req.Amount
+	}
+
+	vtxoReqs[largestIdx].FixedAmount = false
+	vtxoReqs[largestIdx].IsChange = true
+}
+
+// hasAssetRefreshChange reports whether intents designates an asset-bearing
+// refresh replacement as the change slot (an asset-only free-window refresh).
+func hasAssetRefreshChange(intents Intents) bool {
+	for _, req := range intents.VTXOs {
+		if req.AssetRef != "" && req.IsChange &&
+			isAssetRefreshOrigin(req.Origin) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func evaluateQuote(ctx context.Context, env *ClientEnvironment, roundID RoundID,
 	intents Intents, quote *ClientQuote) ClientEvent {
 
@@ -1511,6 +1570,39 @@ func evaluateQuote(ctx context.Context, env *ClientEnvironment, roundID RoundID,
 			RoundID: roundID,
 			QuoteID: quote.QuoteID,
 			Reason:  reason,
+		}
+	}
+
+	// Asset-only free-window refreshes designate one asset replacement
+	// output as IsChange so the intent satisfies the operator's
+	// single-change-output admission rule. Refuse any non-zero realised
+	// fee or carrier-amount change so a late waiver withdrawal or
+	// mismatched quote can never deduct sats from an asset carrier.
+	if hasAssetRefreshChange(intents) {
+		if realised != 0 {
+			return &QuoteRejected{
+				RoundID: roundID,
+				QuoteID: quote.QuoteID,
+				Reason: fmt.Sprintf("asset-only refresh "+
+					"requires zero fee: quoted %d sat",
+					realised),
+			}
+		}
+		for i, req := range intents.VTXOs {
+			if req.AssetRef == "" {
+				continue
+			}
+			quoted := quote.VTXOQuotes[i].AmountSat
+			if quoted != int64(req.Amount) {
+				return &QuoteRejected{
+					RoundID: roundID,
+					QuoteID: quote.QuoteID,
+					Reason: fmt.Sprintf("asset-only "+
+						"refresh vtxo[%d] carrier "+
+						"amount %d != intent target %d",
+						i, quoted, int64(req.Amount)),
+				}
+			}
 		}
 	}
 
@@ -1841,6 +1933,8 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 		}
 
 		autoValue, automatic := autoRefreshValue(s.Intents)
+		zeroFeeRequired := automatic ||
+			hasAssetRefreshChange(s.Intents)
 		env.Log.InfoS(ctx, "Accepting seal-time quote",
 			slog.String("round_id", evt.RoundID.String()),
 			slog.Int64("operator_fee_sat", s.Quote.OperatorFeeSat),
@@ -1848,7 +1942,7 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 			slog.Int64("automatic_refresh_value_sat", autoValue),
 			slog.Int("vtxo_count", len(s.Intents.VTXOs)),
 			slog.Uint64("seal_pass", uint64(s.Quote.SealPass)),
-			slog.Bool("zero_fee_required", automatic),
+			slog.Bool("zero_fee_required", zeroFeeRequired),
 		)
 
 		accept := &JoinRoundAcceptOutbox{
@@ -1885,6 +1979,8 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 
 	case *QuoteRejected:
 		autoValue, automatic := autoRefreshValue(s.Intents)
+		zeroFeeRequired := automatic ||
+			hasAssetRefreshChange(s.Intents)
 		var (
 			quotedFee int64
 			sealPass  uint32
@@ -1901,7 +1997,7 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 			slog.Int64("automatic_refresh_value_sat", autoValue),
 			slog.Int("vtxo_count", len(s.Intents.VTXOs)),
 			slog.Uint64("seal_pass", uint64(sealPass)),
-			slog.Bool("zero_fee_required", automatic),
+			slog.Bool("zero_fee_required", zeroFeeRequired),
 		)
 
 		reject := &JoinRoundRejectOutbox{

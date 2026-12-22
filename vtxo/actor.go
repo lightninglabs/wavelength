@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -17,6 +18,7 @@ import (
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/timeout"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
@@ -27,6 +29,11 @@ import (
 // same-hour retry storm while remaining far inside the default 72-block
 // refresh-to-critical safety buffer. Critical expiry always bypasses it.
 const autoRefreshRetryDelayBlocks int32 = 6
+
+// assetAutoRefreshRetryStaggerBlocks offsets asset cohort retry cooldowns from
+// plain Bitcoin cohorts so a same-block deferral or asset-gate rejection does
+// not retry in lockstep on the same block.
+const assetAutoRefreshRetryStaggerBlocks int32 = 2
 
 // autoRefreshTermsPollBlocks bounds discovery traffic while a live VTXO waits
 // for a free window. Window entry and critical-exit assessment are not delayed.
@@ -200,6 +207,11 @@ type VTXOActor struct {
 	lastAutoRefreshTermsHeight int32
 	hasAutoRefreshTermsHeight  bool
 
+	// assetWindowTooShortWarned suppresses duplicate Info logs when the
+	// operator's free refresh window is at or below this asset VTXO's
+	// critical exit threshold.
+	assetWindowTooShortWarned bool
+
 	// autoRefreshCohortLeader owns a manager-forced pending reservation.
 	// Token-matched rollback prevents a timed-out cohort Ask from releasing
 	// a reservation that a manual or competing round acquired first.
@@ -308,6 +320,37 @@ func (a *VTXOActor) fetchOperatorKey(ctx context.Context) (*btcec.PublicKey,
 	return currentKey, nil
 }
 
+// composeAssetAutoRefreshFields derives the canonicalized asset metadata and
+// composed BIP-322 join-round authorization spend path for an asset-bearing
+// VTXO descriptor. Plain Bitcoin descriptors return zero values and nil error.
+func composeAssetAutoRefreshFields(desc *Descriptor) (string, uint64,
+	*arkscript.SpendPath, error) {
+
+	if desc == nil || desc.TaprootAssetRoot == nil {
+		return "", 0, nil, nil
+	}
+	if !hasAutoRefreshableAssetFields(desc) {
+		return "", 0, nil, fmt.Errorf("asset VTXO %s missing metadata "+
+			"or keys for automatic refresh", desc.Outpoint)
+	}
+
+	authSpend, err := arkscript.ComposedBoardingExitSpend(
+		desc.ClientKey.PubKey, desc.OperatorKey, desc.RelativeExpiry,
+		*desc.TaprootAssetRoot,
+	)
+	if err != nil {
+		return "", 0, nil, fmt.Errorf("build composed asset auth "+
+			"spend for %s: %w", desc.Outpoint, err)
+	}
+	if err := authSpend.VerifyBindsToPkScript(desc.PkScript); err != nil {
+		return "", 0, nil, fmt.Errorf("composed asset auth spend does "+
+			"not bind to VTXO %s pkScript: %w", desc.Outpoint, err)
+	}
+
+	return strings.ToLower(strings.TrimSpace(desc.TaprootAssetRef)),
+		desc.TaprootAssetAmount, authSpend, nil
+}
+
 // preflightAutoRefresh refreshes terms before automatic reservation, including
 // reclaim and the unfunded-critical fallback. Even a below-minimum input must
 // refresh terms so a stale high minimum cannot suppress recovery indefinitely.
@@ -320,7 +363,13 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	}
 
 	height, automatic := automaticRefreshHeight(event)
-	if !automatic || a.cfg.VTXO.TaprootAssetRoot != nil {
+	if !automatic {
+		return nil, false, nil
+	}
+
+	isAsset := a.cfg.VTXO.TaprootAssetRoot != nil
+	if isAsset && (a.env.ExpiryConfig.CanAutoRefreshAsset == nil ||
+		!hasAutoRefreshableAssetFields(a.cfg.VTXO)) {
 		return nil, false, nil
 	}
 
@@ -332,6 +381,9 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	liveState, live := a.state.(*LiveState)
 	_, expired := a.state.(*ExpiredState)
 	_, critical := event.(*criticalRefreshEvent)
+	if isAsset && (!live || critical) {
+		return nil, false, nil
+	}
 	if !live && !expired {
 		return nil, false, nil
 	}
@@ -347,11 +399,13 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	// window (including a shared cache update) still fetches a fresh key.
 	// Critical-exit assessment already ran before this preflight; only its
 	// unfunded cooperative fallback can reach this throttle.
-	if live && a.hasAutoRefreshTermsHeight &&
-		a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
+	waitingForPolicy := live &&
+		(a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
 			liveState.VTXO, height,
-		) {
-
+		) || (isAsset && !a.env.ExpiryConfig.canAutoRefreshAsset(
+			liveState.VTXO,
+		)))
+	if a.hasAutoRefreshTermsHeight && waitingForPolicy {
 		elapsed := int64(height) - int64(a.lastAutoRefreshTermsHeight)
 		if elapsed >= 0 && elapsed < autoRefreshTermsPollBlocks {
 			liveState.LastCheckedHeight = height
@@ -382,7 +436,10 @@ func (a *VTXOActor) preflightAutoRefresh(ctx context.Context, event VTXOEvent) (
 	if blocksRemaining <= refreshThreshold &&
 		!a.env.ExpiryConfig.ShouldWaitForFreeRefreshWindow(
 			liveState.VTXO, height,
-		) {
+		) &&
+		(!isAsset || a.env.ExpiryConfig.canAutoRefreshAsset(
+			liveState.VTXO,
+		)) {
 		return currentKey, false, nil
 	}
 
@@ -683,6 +740,7 @@ func (a *VTXOActor) Receive(ctx context.Context,
 			fmt.Errorf("preflight automatic refresh: %w", err),
 		)
 	}
+	a.maybeWarnShortAssetFreeWindow(ctx, vtxoEvent)
 	if deferRefresh {
 		return fn.Ok[actormsg.VTXOActorResp](VTXOActorResponse{
 			PriorState: a.state,
@@ -895,14 +953,62 @@ func (a *VTXOActor) recordAutomaticRefreshRelease(ctx context.Context,
 	baseHeight := max(
 		pending.RequestedAtHeight, a.lastObservedHeight,
 	)
-	a.autoRefreshRetryHeight = baseHeight + autoRefreshRetryDelayBlocks
+	delay := autoRefreshRetryDelayBlocks
+	if pending.VTXO != nil && pending.VTXO.TaprootAssetRoot != nil {
+		delay += assetAutoRefreshRetryStaggerBlocks
+	}
+	a.autoRefreshRetryHeight = baseHeight + delay
 
-	a.logger(ctx).InfoS(ctx,
+	a.logger(ctx).InfoS(
+		ctx,
 		"Automatic refresh released; applying retry cooldown",
 		slog.String("outpoint", a.cfg.VTXO.Outpoint.String()),
-		slog.Int("retry_delay_blocks",
-			int(autoRefreshRetryDelayBlocks)),
+		slog.Int("retry_delay_blocks", int(delay)),
 		slog.Int("retry_height", int(a.autoRefreshRetryHeight)),
+	)
+}
+
+// maybeWarnShortAssetFreeWindow logs once at Info when a live asset VTXO
+// enters the refresh threshold while the operator's advertised free refresh
+// window is non-zero yet at or below the VTXO's critical exit threshold. In
+// that configuration unilateral exit fires before the free window opens.
+func (a *VTXOActor) maybeWarnShortAssetFreeWindow(ctx context.Context,
+	event VTXOEvent) {
+
+	if a.assetWindowTooShortWarned || a.env.ExpiryConfig == nil ||
+		a.env.ExpiryConfig.FreeRefreshWindow == nil {
+		return
+	}
+	liveState, ok := a.state.(*LiveState)
+	if !ok || liveState.VTXO == nil ||
+		liveState.VTXO.TaprootAssetRoot == nil {
+		return
+	}
+	height, automatic := automaticRefreshHeight(event)
+	if !automatic {
+		return
+	}
+	if a.env.ExpiryConfig.CheckExpiry(liveState.VTXO, height) !=
+		ExpiryStatusNeedsRefresh {
+		return
+	}
+
+	window := a.env.ExpiryConfig.FreeRefreshWindow()
+	if window == 0 {
+		return
+	}
+	crit := a.env.ExpiryConfig.CalculateCriticalThreshold(liveState.VTXO)
+	if int64(window) > int64(crit) {
+		return
+	}
+
+	a.assetWindowTooShortWarned = true
+	a.logger(ctx).InfoS(ctx,
+		"Operator free refresh window cannot trigger automatic asset "+
+			"refresh before critical exit",
+		slog.String("outpoint", a.cfg.VTXO.Outpoint.String()),
+		slog.Uint64("free_refresh_window_blocks", uint64(window)),
+		slog.Int("critical_threshold_blocks", int(crit)),
 	)
 }
 
@@ -961,6 +1067,15 @@ func (a *VTXOActor) processOutboxWithOperatorKey(ctx context.Context,
 					a.refreshOutputTemplateWithKey(
 						ctx, vtxo, refreshKey,
 					)
+			}
+			var (
+				assetRef    string
+				assetAmount uint64
+				authSpend   *arkscript.SpendPath
+			)
+			if err == nil && vtxo.TaprootAssetRoot != nil {
+				assetRef, assetAmount, authSpend, err =
+					composeAssetAutoRefreshFields(vtxo)
 			}
 			if err != nil {
 				// WarnS, not ErrorS: this can fail because
@@ -1040,6 +1155,9 @@ func (a *VTXOActor) processOutboxWithOperatorKey(ctx context.Context,
 				OperatorKey:    refreshKey,
 				PolicyTemplate: policyTemplate,
 				OwnerKey:       vtxo.ClientKey,
+				AssetRef:       assetRef,
+				AssetAmount:    assetAmount,
+				AuthSpend:      authSpend,
 			}
 			if m.CohortMember {
 				cohortRequest = refreshReq
