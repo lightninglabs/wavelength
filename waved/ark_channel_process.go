@@ -65,6 +65,9 @@ type ArkChannelLifecycleController interface {
 
 // ArkChannelPaymentController owns the private/public payment bridge surface.
 type ArkChannelPaymentController interface {
+	QuoteLightningInvoice(context.Context,
+		string) (LightningPaymentQuote, error)
+
 	PayLightningInvoice(context.Context, string,
 		btcutil.Amount) (LightningPaymentResult, error)
 

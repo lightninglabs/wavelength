@@ -70,6 +70,13 @@ func (s *arkChannelControllerStub) ChannelBalance(context.Context,
 	return s.localBalance, s.remoteBalance, s.balanceErr
 }
 
+// QuoteLightningInvoice is not used by close RPC tests.
+func (s *arkChannelControllerStub) QuoteLightningInvoice(context.Context,
+	string) (LightningPaymentQuote, error) {
+
+	return LightningPaymentQuote{}, s.err
+}
+
 // PayLightningInvoice is not used by close RPC tests.
 func (s *arkChannelControllerStub) PayLightningInvoice(context.Context, string,
 	btcutil.Amount) (LightningPaymentResult, error) {
