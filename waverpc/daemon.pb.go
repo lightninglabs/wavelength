@@ -1784,8 +1784,22 @@ type GetBalanceResponse struct {
 	// satoshis are excluded from vtxo_balance_sat, vtxo_pending_sat and
 	// vtxo_unilateral_exit_sat.
 	AssetBalances []*AssetBalance `protobuf:"bytes,11,rep,name=asset_balances,json=assetBalances,proto3" json:"asset_balances,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// ark_channel_sat is the wallet's share of its Ark channels: what an
+	// in-Ark close would return right now, including the backing reserve
+	// and commitment fee. It covers channels that are activating, active or
+	// closing. Payments in flight are excluded. Excluded from
+	// vtxo_balance_sat and total_confirmed_sat.
+	ArkChannelSat int64 `protobuf:"varint,12,opt,name=ark_channel_sat,json=arkChannelSat,proto3" json:"ark_channel_sat,omitempty"`
+	// ark_channel_spendable_sat is the part of ark_channel_sat that active
+	// channels can send over Lightning now. A single payment must fit in
+	// one channel.
+	ArkChannelSpendableSat int64 `protobuf:"varint,13,opt,name=ark_channel_spendable_sat,json=arkChannelSpendableSat,proto3" json:"ark_channel_spendable_sat,omitempty"`
+	// ark_channel_incomplete reports that at least one channel's balance
+	// could not be read, for example while the channel runtime starts. The
+	// two fields above then leave that channel out.
+	ArkChannelIncomplete bool `protobuf:"varint,14,opt,name=ark_channel_incomplete,json=arkChannelIncomplete,proto3" json:"ark_channel_incomplete,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetBalanceResponse) Reset() {
@@ -1893,6 +1907,27 @@ func (x *GetBalanceResponse) GetAssetBalances() []*AssetBalance {
 		return x.AssetBalances
 	}
 	return nil
+}
+
+func (x *GetBalanceResponse) GetArkChannelSat() int64 {
+	if x != nil {
+		return x.ArkChannelSat
+	}
+	return 0
+}
+
+func (x *GetBalanceResponse) GetArkChannelSpendableSat() int64 {
+	if x != nil {
+		return x.ArkChannelSpendableSat
+	}
+	return 0
+}
+
+func (x *GetBalanceResponse) GetArkChannelIncomplete() bool {
+	if x != nil {
+		return x.ArkChannelIncomplete
+	}
+	return false
 }
 
 // AssetBalance is a per-asset holding, not a claim of spend availability.
@@ -12945,7 +12980,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0fwallet_password\x18\x01 \x01(\fR\x0ewalletPassword\"?\n" +
 	"\x14UnlockWalletResponse\x12'\n" +
 	"\x0fidentity_pubkey\x18\x01 \x01(\tR\x0eidentityPubkey\"\x13\n" +
-	"\x11GetBalanceRequest\"\xdd\x04\n" +
+	"\x11GetBalanceRequest\"\xf6\x05\n" +
 	"\x12GetBalanceResponse\x124\n" +
 	"\x16boarding_confirmed_sat\x18\x01 \x01(\x03R\x14boardingConfirmedSat\x128\n" +
 	"\x18boarding_unconfirmed_sat\x18\x02 \x01(\x03R\x16boardingUnconfirmedSat\x12(\n" +
@@ -12958,7 +12993,10 @@ const file_daemon_proto_rawDesc = "" +
 	"\x10vtxo_pending_sat\x18\t \x01(\x03R\x0evtxoPendingSat\x127\n" +
 	"\x18vtxo_unilateral_exit_sat\x18\n" +
 	" \x01(\x03R\x15vtxoUnilateralExitSat\x12<\n" +
-	"\x0easset_balances\x18\v \x03(\v2\x15.waverpc.AssetBalanceR\rassetBalances\"\x92\x02\n" +
+	"\x0easset_balances\x18\v \x03(\v2\x15.waverpc.AssetBalanceR\rassetBalances\x12&\n" +
+	"\x0fark_channel_sat\x18\f \x01(\x03R\rarkChannelSat\x129\n" +
+	"\x19ark_channel_spendable_sat\x18\r \x01(\x03R\x16arkChannelSpendableSat\x124\n" +
+	"\x16ark_channel_incomplete\x18\x0e \x01(\bR\x14arkChannelIncomplete\"\x92\x02\n" +
 	"\fAssetBalance\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x04R\x06amount\x12\x1f\n" +
