@@ -62,8 +62,8 @@ beginning `receive outcome uncertain; reconcile Activity before retrying`. It
 does not prove that the receive session was not created. The host must reconcile
 the authoritative Activity view and recover any matching invoice before
 deliberately asking to create another one. Repeatable reads (`GetInfo`,
-`Balance`, `List`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `Status`, and the
-scalar balance/readiness helpers) use a 10-second binding-owned deadline because
+`Balance`, `List`, `ExitStatus`, `ExitSummary`, `GetExitPlan`, `Status`,
+`AutomaticChannel`, and the scalar balance/readiness helpers) use a 10-second binding-owned deadline because
 gomobile cannot carry a caller `context.Context`; these reads are safe for the
 host to request again after timeout.
 
@@ -86,8 +86,8 @@ while serving invoices.
 The host sets this flag at wallet startup, not on an ordinary invoice.
 Mobile and WASM both decode it into `wavewalletdk.Config.ArkChannelsEnabled`;
 an embedded Go host may set that field directly. Omitted or false leaves
-new channel operations disabled. Even with it set, only an explicit open
-creates a channel. Existing obligations in the same data directory restore
+new channel operations disabled. Even with it set, only an explicit open or
+the automatic channel setting creates a channel. Existing obligations in the same data directory restore
 without opting in again.
 
 **Embedded dependencies.** The daemon, mobile bindings and WASM wallet use
@@ -124,11 +124,38 @@ over RPC.
 
 | Go mobile binding | WASM worker method | Request JSON |
 | --- | --- | --- |
+| `SetAutomaticChannel` | `setAutomaticChannel` | `{"Enabled":true}` |
+| `AutomaticChannel` | `automaticChannel` | none |
 | `PromoteVTXO` | `promoteVTXO` | `{"AmountSat":50000,"IdempotencyKey":"order-17-channel"}` |
 | `PayOnActiveChannel` | `payOnActiveChannel` | `{"Invoice":"<BOLT-11>","MaxFeeSat":10}` |
 | `ReceiveOnActiveChannel` | `receiveOnActiveChannel` | `{"AmountSat":1000,"Memo":"refund","TimeoutSeconds":30}` |
 
-The first result contains `ChannelID`, `Phase`, and `CapacitySat`. Channel pay
+**Automatic channel.** Most apps need only the first two calls. Show the
+setting when `Available` is true, call `SetAutomaticChannel` when the user
+changes it, and read `AutomaticChannel` to describe what the wallet is doing.
+Opening, refreshing and closing then happen in the background, and ordinary
+prepared sends use the channel. The [lifecycle guide](ark-channel-lifecycle.md#the-automatic-channel)
+explains the limits.
+
+| `State` | What the user is waiting for |
+| --- | --- |
+| `off` | Nothing. |
+| `needs_balance` | The balance is below `RequiredBalanceSat`. |
+| `waiting_for_funds` | Incoming funds have to confirm. |
+| `waiting_for_refresh` | The balance has to be refreshed first. |
+| `setting_up` | A channel is opening. |
+| `ready` | Nothing. Sends can use the channel. |
+| `refreshing` | The channel is closing so that its money can be refreshed. |
+| `moving_on_chain` | The channel's money returns after the exit delays. |
+| `turning_off` | The last channel is closing. |
+| `retrying` | The last step failed and will run again. `LastError` is for logs. |
+
+A later version may add states. Show one that you do not know as `setting_up`.
+
+`BlocksUntilOnChain` counts down to the point where an open channel goes on
+chain. Use it to remind a user who has not opened the app for a while.
+
+`PromoteVTXO` returns `ChannelID`, `Phase`, and `CapacitySat`. Channel pay
 returns `PaymentHash`, `Preimage`, `ChannelID`, `PrivateAmountSat`, and
 `FeeSat`. IDs and preimages are hex strings. Channel receive returns the same
 invoice, entry and receipt reference as `Receive`, with the same deadline
