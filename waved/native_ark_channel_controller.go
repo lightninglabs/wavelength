@@ -25,7 +25,11 @@ import (
 var ErrInsufficientArkChannelLiquidity = channelruntime.ErrInsufficientLiquidity
 
 const (
-	arkChannelPaymentCleanupTimeout   = 30 * time.Second
+	arkChannelPaymentCleanupTimeout = 30 * time.Second
+
+	// arkChannelPaymentPrepareTimeout bounds how long a payment waits for
+	// the hub before any HTLC exists. The caller can then pay another way.
+	arkChannelPaymentPrepareTimeout   = 15 * time.Second
 	maxArkChannelIdempotencyKeyLength = 128
 )
 
@@ -669,12 +673,16 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 	if err != nil {
 		return LightningPaymentResult{}, err
 	}
-	node, err := c.clientNode(ctx)
+	prepareCtx, cancel := context.WithTimeout(
+		ctx, arkChannelPaymentPrepareTimeout,
+	)
+	defer cancel()
+	node, err := c.clientNode(prepareCtx)
 	if err != nil {
 		return LightningPaymentResult{}, err
 	}
 	preparation, err := c.paymentPeer.PrepareOutgoingPayment(
-		ctx, paymentRequest, maxFee,
+		prepareCtx, paymentRequest, maxFee,
 	)
 	if err != nil {
 		return LightningPaymentResult{}, err
@@ -719,6 +727,52 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 		PrivateAmount: preparation.PrivateAmount,
 		Fee:           preparation.Fee,
 		ChannelID:     preparation.ChannelID,
+	}, nil
+}
+
+// ErrLightningPaymentFailed means that a channel payment is over and no money
+// left the channel. The caller may pay the invoice another way.
+var ErrLightningPaymentFailed = errors.New("channel payment failed")
+
+// ResolveLightningPayment waits for the outcome of a payment that
+// PayLightningInvoice started, possibly before a restart. lnd's own record
+// decides, because an error from PayLightningInvoice can leave an HTLC in
+// flight. Any error other than ErrLightningPaymentFailed says nothing about the
+// payment, so the caller must ask again.
+func (c *ClientArkChannelController) ResolveLightningPayment(
+	ctx context.Context, paymentRequest string) (LightningPaymentResult,
+	error) {
+
+	terms, err := newChannelPaymentTerms(
+		paymentRequest, 0, c.cfg.Endpoint.NetParams,
+	)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+	node, err := c.clientNode(ctx)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+
+	preimage, private, err := node.WaitPayment(ctx, terms.hash)
+	var (
+		failed     *lnruntime.TerminalPaymentError
+		notStarted *lnruntime.PaymentNotStartedError
+	)
+	switch {
+	case errors.As(err, &failed), errors.As(err, &notStarted):
+		return LightningPaymentResult{}, fmt.Errorf("%w: %w",
+			ErrLightningPaymentFailed, err)
+
+	case err != nil:
+		return LightningPaymentResult{}, err
+	}
+
+	return LightningPaymentResult{
+		PaymentHash:   terms.hash,
+		Preimage:      preimage,
+		PrivateAmount: private,
+		Fee:           private - terms.amount,
 	}, nil
 }
 
