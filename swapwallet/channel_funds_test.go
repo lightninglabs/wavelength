@@ -198,3 +198,32 @@ func TestSendStopsWithoutChannelFunds(t *testing.T) {
 	require.Equal(t, codes.Unavailable, status.Code(err))
 	require.Zero(t, rpc.sendOnChainCalls)
 }
+
+// TestBalanceListsChannelPayouts verifies that a caller can size a full send
+// from the balance, and learns when a channel cannot say yet.
+func TestBalanceListsChannelPayouts(t *testing.T) {
+	t.Parallel()
+
+	svc, _, rpc := newServiceFixture(t)
+	rpc.getBalanceResp = &waverpc.GetBalanceResponse{ArkChannelSat: 99_600}
+	channel := &fakeChannelPayments{
+		payouts: []waved.ArkChannelPayout{
+			{
+				Amount: 99_000,
+			},
+		},
+	}
+	svc.deps.ChannelPayments = channel
+	resp, err := svc.Balance(t.Context(), &wavewalletrpc.BalanceRequest{})
+	require.NoError(t, err)
+	require.Equal(t, []int64{99_000}, resp.GetChannelPayoutsSat())
+	require.False(t, resp.GetChannelIncomplete())
+
+	channel.payouts = nil
+	channel.payoutsErr = status.Error(codes.Unavailable, "starting")
+	resp, err = svc.Balance(t.Context(), &wavewalletrpc.BalanceRequest{})
+	require.NoError(t, err)
+	require.Equal(t, int64(99_600), resp.GetChannelSat())
+	require.Empty(t, resp.GetChannelPayoutsSat())
+	require.True(t, resp.GetChannelIncomplete())
+}
