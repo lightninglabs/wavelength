@@ -12,7 +12,6 @@ import (
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
-	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -288,17 +287,9 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		view.channels = append(view.channels, channel)
 	}
 
-	coins, err := s.vtxoStore.ListVTXOsByStatus(ctx, vtxo.VTXOStatusLive)
+	view.coins, err = s.channelCoins(ctx)
 	if err != nil {
 		return autoChannelView{}, err
-	}
-	for _, coin := range coins {
-		if coin.TaprootAssetRoot != nil {
-			continue
-		}
-		view.coins = append(view.coins, autoCoin{
-			amount: coin.Amount, expiry: coin.BatchExpiry,
-		})
 	}
 
 	return view, nil

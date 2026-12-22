@@ -196,7 +196,7 @@ func TestAutoChannelIsOptIn(t *testing.T) {
 	require.True(t, got.GetAvailable())
 	require.False(t, got.GetEnabled())
 	require.Equal(t, autoOff, got.GetState())
-	require.Equal(t, int64(42_000), got.GetRequiredBalanceSat())
+	require.Equal(t, int64(21_000), got.GetRequiredBalanceSat())
 
 	h.addChannel(t)
 	require.Equal(t, autoOff, h.set(t, false).GetState())
@@ -206,7 +206,7 @@ func TestAutoChannelIsOptIn(t *testing.T) {
 }
 
 // TestAutoChannelOpensOnce verifies that turning the setting on opens a channel
-// from half the balance and that a stored attempt blocks a second one, also
+// from the whole balance and that a stored attempt blocks a second one, also
 // across a restart.
 func TestAutoChannelOpensOnce(t *testing.T) {
 	t.Parallel()
@@ -219,7 +219,7 @@ func TestAutoChannelOpensOnce(t *testing.T) {
 	require.Len(t, h.manager.wake, 1)
 
 	require.NoError(t, h.manager.pass(t.Context()))
-	require.Equal(t, []btcutil.Amount{49_000}, h.channel.opened)
+	require.Equal(t, []btcutil.Amount{99_000}, h.channel.opened)
 
 	h.addChannel(t)
 	h.restart()

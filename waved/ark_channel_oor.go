@@ -14,6 +14,7 @@ import (
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 )
 
@@ -87,14 +88,22 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 		return arkchannel.VTXOBinding{}, err
 	}
 	target := terms.Capacity + backingFee
+	selected, err := s.selectArkChannelCoins(
+		ctx, target, operatorTerms.MinVTXOAmountFloor(),
+	)
+	if err != nil {
+		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
+			"channel VTXOs: %w", err)
+	}
 	walletRef := s.walletRef.UnsafeFromSome()
 	result := walletRef.Ask(ctx, &wallet.SelectAndLockVTXOsRequest{
 		TargetAmount:    target,
 		MinChangeAmount: operatorTerms.MinVTXOAmountFloor(),
+		Outpoints:       selected,
 	}).Await(ctx)
 	response, err := result.Unpack()
 	if err != nil {
-		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
+		return arkchannel.VTXOBinding{}, fmt.Errorf("reserve Ark "+
 			"channel VTXOs: %w", err)
 	}
 	locked, ok := response.(*wallet.SelectAndLockVTXOsResponse)
@@ -241,6 +250,49 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 	}
 
 	return prepared.Binding, nil
+}
+
+// selectArkChannelCoins picks the wallet's coins for a new channel. The caller
+// still has to reserve them.
+func (s *Server) selectArkChannelCoins(ctx context.Context,
+	funding, minChange btcutil.Amount) ([]wire.OutPoint, error) {
+
+	coins, err := s.channelCoins(ctx)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := selectChannelCoins(coins, funding, minChange)
+	if err != nil {
+		return nil, err
+	}
+	outpoints := make([]wire.OutPoint, 0, len(selected))
+	for _, coin := range selected {
+		outpoints = append(outpoints, coin.outpoint)
+	}
+
+	return outpoints, nil
+}
+
+// channelCoins lists the wallet's VTXOs that could fund a channel.
+func (s *Server) channelCoins(ctx context.Context) ([]autoCoin, error) {
+	live, err := s.vtxoStore.ListVTXOsByStatusLight(
+		ctx, vtxo.VTXOStatusLive,
+	)
+	if err != nil {
+		return nil, err
+	}
+	coins := make([]autoCoin, 0, len(live))
+	for _, desc := range live {
+		if desc.TaprootAssetRoot != nil {
+			continue
+		}
+		coins = append(coins, autoCoin{
+			outpoint: desc.Outpoint, amount: desc.Amount,
+			expiry: desc.BatchExpiry,
+		})
+	}
+
+	return coins, nil
 }
 
 // validateArkChannelSourceLifetime admits only inputs whose earliest batch

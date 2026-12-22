@@ -187,12 +187,12 @@ stateDiagram-v2
 
 | Rule | Value | Why |
 |---|---|---|
-| Share of the balance | at most half | Swaps keep working while the channel is refreshed. |
+| Share of the balance | all of it | The user has one balance and does not decide what goes where. |
 | Smallest channel | 20,000 sat | Reserves take a fixed share, so a smaller channel can send little. |
-| Smallest balance | 42,000 sat | Twice the smallest channel and its 1,000 sat backing fee. |
-| Largest channel | operator VTXO maximum less the backing fee | One VTXO funds the channel. |
+| Smallest balance | 21,000 sat | The smallest channel and its 1,000 sat backing fee. |
+| Largest channel | operator VTXO maximum less the backing fee | One VTXO funds the channel. The rest stays next to it. |
 | Close | 144 blocks before the forced exit | A phone runs in the background only now and then. |
-| Life left when opening | 144 blocks before that close | A channel should not close right after it opens. |
+| Life left when opening | 144 blocks before that close | A channel should not close right after it opens. Older VTXOs stay out until they are refreshed. |
 | Replace a used-up channel | less than a tenth is spendable | Only when the wallet can fund the next one. |
 | Retry after a failure | 10 minutes | A hub that refuses is not asked at every pass. |
 

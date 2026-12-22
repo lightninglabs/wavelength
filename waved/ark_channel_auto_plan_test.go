@@ -1,9 +1,11 @@
 package waved
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
@@ -67,11 +69,11 @@ func TestPlanNewAutoChannel(t *testing.T) {
 			state: autoSettingUp, open: autoChannelMinCapacity,
 		},
 		{
-			name: "half of several coins",
+			name: "all of several coins",
 			view: autoView(
 				freshCoin(30_000), freshCoin(50_000),
 			),
-			state: autoSettingUp, open: 39_000,
+			state: autoSettingUp, open: 79_000,
 		},
 		{
 			name: "operator maximum",
@@ -82,6 +84,18 @@ func TestPlanNewAutoChannel(t *testing.T) {
 				return v
 			}(),
 			state: autoSettingUp, open: 49_000,
+		},
+		{
+			// 500 sat next to the channel would be too little for a
+			// VTXO, so the channel is that much smaller.
+			name: "just above the operator maximum",
+			view: func() autoChannelView {
+				v := autoView(freshCoin(50_500))
+				v.maxVTXO = 50_000
+
+				return v
+			}(),
+			state: autoSettingUp, open: 48_500,
 		},
 		{
 			name: "operator maximum too small",
@@ -118,11 +132,9 @@ func TestPlanNewAutoChannel(t *testing.T) {
 			state: autoWaitingRefresh,
 		},
 		{
-			// Selection takes the largest coin first, so an old
-			// small one does not hold the channel back.
-			name:  "old coin not selected",
-			view:  autoView(freshCoin(200_000), oldCoin),
-			state: autoSettingUp, open: 149_000,
+			name:  "old coin stays out",
+			view:  autoView(oldCoin, freshCoin(50_000)),
+			state: autoSettingUp, open: 49_000,
 		},
 	}
 	for _, test := range tests {
@@ -260,8 +272,8 @@ func TestPlanAutoChannelTurnsOff(t *testing.T) {
 }
 
 // TestPlanAutoChannelInvariants checks the rules that protect the user's money
-// for any wallet: one step at a time, never more than half the balance, and
-// never a channel that would have to close right away.
+// for any wallet: one step at a time, never a channel that would have to close
+// right away, and never money left out without a reason.
 func TestPlanAutoChannelInvariants(t *testing.T) {
 	t.Parallel()
 
@@ -281,8 +293,11 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 			),
 		}
 		var balance btcutil.Amount
-		for range rapid.IntRange(0, 6).Draw(rt, "coins") {
+		for i := range rapid.IntRange(0, 6).Draw(rt, "coins") {
 			coin := autoCoin{
+				outpoint: wire.OutPoint{
+					Index: uint32(i),
+				},
 				amount: btcutil.Amount(
 					rapid.Int64Range(1_000, 300_000).
 						Draw(rt, "amount"),
@@ -322,24 +337,47 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 		require.False(rt, busy)
 		require.Nil(rt, plan.close)
 		funding := plan.open + arkchannel.DefaultBackingFee
-		require.LessOrEqual(rt, 2*funding, balance)
+		require.LessOrEqual(rt, funding, balance)
 		require.GreaterOrEqual(rt, plan.open, autoChannelMinCapacity)
 		if view.maxVTXO > 0 {
 			require.LessOrEqual(rt, funding, view.maxVTXO)
 		}
 
-		// Give the new channel the shortest life its inputs allow. It
-		// must still be kept open.
+		// The opening transfer picks among all coins again. It must end
+		// up with ones that let the channel live, and its change must
+		// be large enough for a VTXO.
+		selected, err := selectChannelCoins(
+			view.coins, funding, view.minVTXO,
+		)
+		require.NoError(rt, err)
+		change := -funding
 		view = view.withChannel(arkchannel.PhaseActive)
 		opened := &view.channels[len(view.channels)-1]
-		for _, coin := range view.coins {
-			if !coin.fundsChannel(view.height, view.exitDelay) {
-				continue
-			}
+		for _, coin := range selected {
+			change += coin.amount
 			opened.exitHeight = coin.expiry -
 				int32(view.exitDelay) -
 				arkchannel.SourceExpirySafetyMargin
 			require.Nil(rt, planAutoChannel(view).close)
+		}
+		if change != 0 {
+			require.GreaterOrEqual(rt, change, view.minVTXO)
+		}
+
+		// A coin stays out only if it is old or the channel is full.
+		if view.maxVTXO == 0 {
+			require.Zero(rt, change)
+			for _, coin := range view.coins {
+				same := func(c autoCoin) bool {
+					return c.outpoint == coin.outpoint
+				}
+				require.Equal(
+					rt, coin.fundsChannel(
+						view.height, view.exitDelay,
+					),
+					slices.ContainsFunc(selected, same),
+				)
+			}
 		}
 	})
 }

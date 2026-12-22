@@ -67,9 +67,9 @@ func newChannelAutoCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
-				action := "let the wallet move up to half " +
-					"its balance into a channel " +
-					"and manage all its channels"
+				action := "let the wallet move its balance " +
+					"into a channel and manage all " +
+					"its channels"
 				if args[0] == "off" {
 					action = "close the wallet's channels"
 				}
