@@ -33,6 +33,20 @@ type arkChannelControllerStub struct {
 	localBalance  btcutil.Amount
 	remoteBalance btcutil.Amount
 	balanceErr    error
+	funds         map[arkchannel.ID]lnruntime.ClientFunds
+}
+
+// ClientFunds returns the configured funds, or an error for a channel that has
+// none configured.
+func (s *arkChannelControllerStub) ClientFunds(record arkchannel.Record) (
+	lnruntime.ClientFunds, error) {
+
+	funds, ok := s.funds[record.Snapshot.Terms.ID]
+	if !ok {
+		return lnruntime.ClientFunds{}, errors.New("not started")
+	}
+
+	return funds, nil
 }
 
 // PromoteVTXO is not used by close RPC tests.
