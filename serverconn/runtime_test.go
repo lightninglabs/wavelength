@@ -127,13 +127,13 @@ func TestNewRuntimeReplyMailboxNamespace(t *testing.T) {
 
 	mb := newInMemoryMailbox()
 	baseCfg := newTestConnectorConfig(mb, newMemCheckpointStore())
-	baseCfg.ReplyMailboxID = "lumos-client-1"
+	baseCfg.ReplyMailboxID = "operator-client-1"
 
-	lumosRuntime, err := NewRuntime(baseCfg)
+	operatorRuntime, err := NewRuntime(baseCfg)
 	require.NoError(t, err)
 	require.Equal(
 		t, DurableActorID(baseCfg.ReplyMailboxID),
-		lumosRuntime.Ref().ID(),
+		operatorRuntime.Ref().ID(),
 	)
 
 	swapCfg := baseCfg
@@ -145,7 +145,7 @@ func TestNewRuntimeReplyMailboxNamespace(t *testing.T) {
 		t, DurableActorID(swapCfg.ReplyMailboxID),
 		swapRuntime.Ref().ID(),
 	)
-	require.NotEqual(t, lumosRuntime.Ref().ID(), swapRuntime.Ref().ID())
+	require.NotEqual(t, operatorRuntime.Ref().ID(), swapRuntime.Ref().ID())
 }
 
 // TestRuntime_StartStop verifies runtime lifecycle methods run and return

@@ -3147,7 +3147,7 @@ func (s *ForfeitSignaturesCollectingState) forfeitCollectionOutbox(
 
 	// The forfeit signatures leave the box on this transition, opening the
 	// wavelength#844 hazard window: from here on, a round failure (or a
-	// silent operator, the lumos#618 crash door) must resolve through a
+	// silent operator after a crash) must resolve through a
 	// status reconcile before the reservations can be released. Arm the
 	// reconcile timeout so total silence still converges on a probe.
 	//
@@ -5177,7 +5177,7 @@ func (s *InputSigSentState) ProcessEvent(ctx context.Context, event ClientEvent,
 			}
 
 			// The zero FailureCode is deliberate: pure silence
-			// (the lumos#618 door) carries no typed cause, and a
+			// (an operator crash) carries no typed cause, and a
 			// non-terminal-for-job code keeps the persisted
 			// pending intent in recoverable replay, so the job
 			// retries on a fresh round and simply re-reserves the

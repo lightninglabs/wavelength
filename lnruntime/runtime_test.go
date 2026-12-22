@@ -602,7 +602,7 @@ func testLinkConfig(peer lnpeer.Peer, failures chan<- error) LinkConfig {
 }
 
 // runtimeMessageTransport directly hands each lnd link update to the remote
-// runtime. Production uses the same interface over swapdk transport.
+// runtime. Production uses the same interface over the swap server transport.
 type runtimeMessageTransport struct {
 	remote *Runtime
 	peer   lnpeer.Peer

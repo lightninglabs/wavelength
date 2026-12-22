@@ -333,7 +333,7 @@ func (s *fundingNegotiationSink) ApplyPeerEvent(ctx context.Context,
 }
 
 // fundingFlowTransport preserves lnd wire ordering over an in-memory version
-// of the application transport used between Wavelength and swapdk-server.
+// of the application transport used between Wavelength and the swap server.
 type fundingFlowTransport struct {
 	remote *fundingFlowNode
 	queue  chan []lnwire.Message

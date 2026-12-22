@@ -46,7 +46,7 @@ The tag gates both sides that would otherwise embed swap dependencies:
 - `wavecli` exposes daemon-backed `swap` commands only in
   `swapruntime` builds.
 - the CLI talks to a daemon-hosted swap subserver; it does not import
-  `sdk/swaps`, open the swap DB, or dial `swapdk-server` directly.
+  `sdk/swaps`, open the swap DB, or dial the swap server directly.
 
 This keeps the feature easy to review and test while avoiding a broad
 default-build dependency expansion before the runtime contract is settled.
@@ -114,7 +114,7 @@ sdk/swaps
     |
     v
 sdk/ark -> waverpc local client -> waved Ark runtime
-swaprpc -> swapdk-server
+swaprpc -> swap server
 ```
 
 The executor owns:
@@ -276,9 +276,9 @@ protocol changes in:
 - `lightninglabs/wavelength#337`, which owns the SDK receive-side mailbox
   HTLC event flow, onion validation, `RequestChannelID` signature change,
   receive auth key plumbing, and swap-store schema changes.
-- `lightninglabs/swapdk-server#24`, which owns the swapd-hosted mailbox edge,
-  payment-hash-bound virtual route registration, and server publication of
-  funded out-swap HTLC notifications.
+- Swap server changes that own the swapd-hosted mailbox edge,
+  payment-hash-bound virtual route registration, and server
+  publication of funded out-swap HTLC notifications.
 
 The daemon-owned executor should treat those as lower-layer dependencies. This
 PR should remain a control-plane/background-execution layer:
@@ -331,7 +331,7 @@ callers control or observe it.
 
 With `swapruntime`, `wavecli swap` should become a daemon-control surface.
 The CLI should not open the swap DB, construct `sdk/swaps.SwapClient`, dial
-`swapdk-server`, or drive the FSM directly. All CLI operations go through
+the swap server, or drive the FSM directly. All CLI operations go through
 `swapclientrpc.SwapClientServiceClient`.
 
 Recommended commands:
@@ -502,7 +502,7 @@ compiles on its own or is a generated-code companion to the previous commit.
    Under `swapruntime`, convert `swap pay`, `swap receive`, `swap list`,
    `swap show`, and `swap watch` to call `SwapClientServiceClient`. Remove
    direct CLI construction of `sdk/swaps.SwapClient`, swap DB opening, and
-   direct `swapdk-server` dialing from the intended tagged path.
+   direct swap server dialing from the intended tagged path.
 
 8. `itest: cover daemon-owned swap execution`
 

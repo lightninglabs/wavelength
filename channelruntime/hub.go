@@ -96,7 +96,7 @@ func NewHubFundingPeerInfo(ctx context.Context,
 }
 
 // NewHubController eagerly composes one authenticated client endpoint for
-// swapserver's channel directory.
+// the swap server's channel directory.
 func NewHubController(ctx context.Context,
 	cfg HubConfig) (*HubController, error) {
 

@@ -75,7 +75,7 @@ type OutgoingPaymentPreparation struct {
 	ReservedSCID  uint64
 }
 
-// PaymentBridgeCoordinator is the narrow swapserver-owned public Lightning
+// PaymentBridgeCoordinator is the narrow swap-server-owned public Lightning
 // boundary exposed to one authenticated private channel endpoint.
 type PaymentBridgeCoordinator interface {
 	PrepareOutgoingPayment(context.Context, [33]byte, string,

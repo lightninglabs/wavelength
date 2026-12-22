@@ -869,7 +869,7 @@ func TestPayViaLightningRequiresClaimPreimage(t *testing.T) {
 // rejects the vHTLC funding OOR (so no vHTLC is ever created), the pay session
 // fails fast with the operator's reason instead of polling for a claim that can
 // never arrive and then attempting to refund a non-existent vHTLC. This is the
-// in-Ark wedge from darepo-client#938: the funding OOR fails asynchronously
+// in-Ark wedge where the funding OOR fails asynchronously
 // after submit, and the indexer's "script not registered for principal"
 // rejection cannot by itself distinguish a rejected funding OOR from a
 // funded-but-not-locally-queryable one — the daemon's OOR session status can.

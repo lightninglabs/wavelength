@@ -8,9 +8,8 @@ It is the source-of-truth narrative for the implementation in:
 
 - [`client/round/transitions.go`](../round/transitions.go) —
   `designateChangeMarker`, `validateQuoteEchoes`, `evaluateQuote`.
-- `rounds/seal_time_fee_builder.go` (server/lumos repo) —
-  `resolveChangeDesignation`, `computeSealTimeQuotes`,
-  `quoteForClient`.
+- The operator server's seal-time fee builder, which resolves the change
+  designation and computes the per-client quotes.
 - [`client/rpc/roundpb/round.proto`](../rpc/roundpb/round.proto) —
   `VTXORequest`, `LeaveRequest`, `JoinRoundQuote`, `QuoteReason`.
 

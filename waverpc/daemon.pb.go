@@ -1482,7 +1482,7 @@ type InitWalletResponse struct {
 	// recovered_oor_events is the number of OOR recipient events processed
 	// during recovery.
 	RecoveredOorEvents uint32 `protobuf:"varint,7,opt,name=recovered_oor_events,json=recoveredOorEvents,proto3" json:"recovered_oor_events,omitempty"`
-	// recovered_vhtlcs is the number of swapserver recoverable vHTLC rows
+	// recovered_vhtlcs is the number of swap server recoverable vHTLC rows
 	// validated during recovery.
 	RecoveredVhtlcs uint32 `protobuf:"varint,8,opt,name=recovered_vhtlcs,json=recoveredVhtlcs,proto3" json:"recovered_vhtlcs,omitempty"`
 	// recovered_vhtlc_refunds is the number of pay-side refund recovery rows

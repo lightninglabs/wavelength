@@ -11,7 +11,7 @@ recomputed on every read.
 The code it replaces lives in
 [`swapwallet/history.go`](../swapwallet/history.go) (`listActivity`); the
 durability pattern it borrows lives in the swapd↔client mailbox
-(`swapdk-server/swapserver/mailbox_store.go`) and the double-entry
+(the swap server's mailbox store) and the double-entry
 [`ledger`](../ledger).
 
 ## 1. Problem
@@ -53,7 +53,7 @@ Three structural consequences fall out of derive-on-read:
 The lower layers already solve this class of problem, and they do it the same
 way: with an **append-only, sequence-numbered log**. The double-entry `ledger` is
 durable, append-only, and idempotent. The swapd↔client **mailbox**
-(`swapdk-server/swapserver/mailbox_store.go`) is the reference design — and the
+(the swap server's mailbox store) is the reference design — and the
 detail that matters most for C4 is *how* it sequences: `AppendMailboxEnvelope` is
 a plain `INSERT … RETURNING event_seq`, so **every state change is a new,
 immutable row with a new, higher `event_seq`**; `Pull(cursor)` returns
@@ -395,7 +395,7 @@ consumers of this store.
   `wallet/pending_intent.go` (anchor-derived `PendingIntentID`),
   `swapwallet/doc.go` (v1 id limitations), `swapwallet/runtime.go` (`emit` lossy
   fan-out), `swapwallet/service.go` (`SubscribeWallet`),
-  `swapdk-server/swapserver/mailbox_store.go` (`Append`/`Pull`/`AckUpTo`
+  the swap server's mailbox store (`Append`/`Pull`/`AckUpTo`
   append-only reference), `db/sqlc/migrations` + `ledger`
   (append-only/enum-table/BIGINT precedent).
 - Issues: epic #776; this child #774; resumable-subscribe child #775; id-stability
