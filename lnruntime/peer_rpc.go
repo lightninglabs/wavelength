@@ -1229,6 +1229,16 @@ func (s *PeerRPCServer) AbortCooperativeClose(ctx context.Context,
 	}, nil
 }
 
+// QuotePayment refuses until the bridge can price a payment.
+func (s *PeerRPCServer) QuotePayment(context.Context,
+	*arkchannelrpc.QuotePaymentRequest) (
+	*arkchannelrpc.QuotePaymentResponse, error) {
+
+	return nil, status.Error(
+		codes.Unimplemented, "payment quotes are not available",
+	)
+}
+
 // PreparePayment delegates outgoing quote/hold or incoming receive registration
 // to the operator's durable payment bridge.
 func (s *PeerRPCServer) PreparePayment(ctx context.Context,
