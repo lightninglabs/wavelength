@@ -192,6 +192,9 @@ type Querier interface {
 	GetRoundClientTree(ctx context.Context, arg GetRoundClientTreeParams) (RoundClientTree, error)
 	GetRoundClientTrees(ctx context.Context, roundID string) ([]RoundClientTree, error)
 	GetRoundVtxoRequests(ctx context.Context, roundID string) ([]RoundVtxoRequest, error)
+	// GetSpendingReservationOwner returns the owner kind and owner id recorded for
+	// one reserved outpoint.
+	GetSpendingReservationOwner(ctx context.Context, arg GetSpendingReservationOwnerParams) (GetSpendingReservationOwnerRow, error)
 	// Returns cumulative Ark protocol fees paid to the operator (fees_paid
 	// account only). Does not include L1 chain/miner fees (onchain_fees).
 	GetTotalOperatorFeesPaid(ctx context.Context) (int64, error)

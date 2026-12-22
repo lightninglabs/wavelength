@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -15,6 +17,10 @@ import (
 type SpendingReservationStore interface {
 	UpsertSpendingReservation(ctx context.Context,
 		arg sqlc.UpsertSpendingReservationParams) error
+
+	GetSpendingReservationOwner(ctx context.Context,
+		arg sqlc.GetSpendingReservationOwnerParams) (
+		sqlc.GetSpendingReservationOwnerRow, error)
 
 	ListSpendingReservationOutpoints(ctx context.Context) (
 		[]sqlc.ListSpendingReservationOutpointsRow, error)
@@ -70,6 +76,51 @@ func (s *SpendingReservationPersistenceStore) UpsertReservation(
 
 		return q.UpsertSpendingReservation(ctx, params)
 	})
+}
+
+// ReservationOwner returns the owner kind and owner id recorded for one
+// outpoint. The third result is false when no reservation row exists.
+func (s *SpendingReservationPersistenceStore) ReservationOwner(
+	ctx context.Context, outpoint wire.OutPoint) (int, chainhash.Hash, bool,
+	error) {
+
+	var (
+		ownerKind int
+		ownerID   chainhash.Hash
+		found     bool
+	)
+
+	err := s.db.ExecTx(ctx, ReadTxOption(), func(
+		q SpendingReservationStore) error {
+
+		ownerKind, ownerID, found = 0, chainhash.Hash{}, false
+
+		row, err := q.GetSpendingReservationOwner(
+			ctx, sqlc.GetSpendingReservationOwnerParams{
+				OutpointHash:  outpoint.Hash[:],
+				OutpointIndex: int32(outpoint.Index),
+			},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		hash, err := chainhash.NewHash(row.OwnerID)
+		if err != nil {
+			return err
+		}
+
+		ownerKind = int(row.OwnerKind)
+		ownerID = *hash
+		found = true
+
+		return nil
+	})
+
+	return ownerKind, ownerID, found, err
 }
 
 // ListReservedOutpoints returns every reserved outpoint. Used by the startup

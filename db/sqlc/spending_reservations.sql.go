@@ -26,6 +26,30 @@ func (q *Queries) DeleteSpendingReservation(ctx context.Context, arg DeleteSpend
 	return err
 }
 
+const GetSpendingReservationOwner = `-- name: GetSpendingReservationOwner :one
+SELECT owner_kind, owner_id FROM spending_reservations
+WHERE outpoint_hash = $1 AND outpoint_index = $2
+`
+
+type GetSpendingReservationOwnerParams struct {
+	OutpointHash  []byte
+	OutpointIndex int32
+}
+
+type GetSpendingReservationOwnerRow struct {
+	OwnerKind int32
+	OwnerID   []byte
+}
+
+// GetSpendingReservationOwner returns the owner kind and owner id recorded for
+// one reserved outpoint.
+func (q *Queries) GetSpendingReservationOwner(ctx context.Context, arg GetSpendingReservationOwnerParams) (GetSpendingReservationOwnerRow, error) {
+	row := q.db.QueryRowContext(ctx, GetSpendingReservationOwner, arg.OutpointHash, arg.OutpointIndex)
+	var i GetSpendingReservationOwnerRow
+	err := row.Scan(&i.OwnerKind, &i.OwnerID)
+	return i, err
+}
+
 const ListSpendingReservationOutpoints = `-- name: ListSpendingReservationOutpoints :many
 SELECT outpoint_hash, outpoint_index FROM spending_reservations
 `
