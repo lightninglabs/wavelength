@@ -546,6 +546,29 @@ func channelRecoveryRequired(ctx context.Context, cfg *SwapConfig,
 	return true, nil
 }
 
+// startArkChannels arms the channel process and runs the automatic channel for
+// as long as ctx lives. Both need the operator, so mailbox intake comes first.
+// On-chain recovery does not wait for this: startOfflineChannelRecovery already
+// ran at launch, before the daemon dials the operator.
+func (s *Server) startArkChannels(ctx context.Context) {
+	s.armArkChannelStartup(ctx)
+	s.startArkChannelAutoManager(ctx)
+}
+
+// enterForeground starts channels for a host that kept intake paused until now,
+// and looks at the automatic channel at once. A phone may show the app for only
+// a few seconds, so waiting for the next regular pass could miss every session.
+func (s *Server) enterForeground() {
+	if s.cfg.HostDrivenIngress {
+		s.hostArkChannels.Do(func() {
+			s.startArkChannels(s.runCtx)
+		})
+	}
+	if manager := s.getArkChannelAutoManager(); manager != nil {
+		manager.requestPass()
+	}
+}
+
 // armArkChannelStartup creates no workers for a fresh wallet, even if it
 // permits explicit operations. Only recovery or an explicit open consumes
 // the one-shot starter. Its workers belong to the daemon, not an RPC.

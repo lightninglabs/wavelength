@@ -128,6 +128,12 @@ func (m *arkChannelAutoManager) pass(ctx context.Context) error {
 	if err != nil || mode == arkchannel.ModeManual {
 		return err
 	}
+
+	// Opening and closing wait for the operator's answers. A host that
+	// paused mailbox intake would only see them time out.
+	if !m.server.serverConnected.Load() {
+		return nil
+	}
 	view, err := m.view(ctx, mode)
 	if err != nil {
 		return err
@@ -144,6 +150,12 @@ func (m *arkChannelAutoManager) pass(ctx context.Context) error {
 	defer cancel()
 	err = m.act(stepCtx, plan)
 	if ctx.Err() != nil {
+		return nil
+	}
+
+	// The host paused intake during the step. Its answer could not arrive,
+	// which says nothing about the hub, so the next session tries at once.
+	if err != nil && !m.server.serverConnected.Load() {
 		return nil
 	}
 	m.record(err)

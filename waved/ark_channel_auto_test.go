@@ -13,6 +13,7 @@ import (
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/lnruntime"
+	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightningnetwork/lnd/clock"
@@ -70,6 +71,7 @@ func newAutoHarness(t *testing.T) *autoHarness {
 		arkChannelController:     h.channel,
 		arkChannelMailboxRuntime: &serverconn.Runtime{},
 	}
+	h.server.setServerConnected(true)
 	h.server.storeOperatorTerms(&types.OperatorTerms{
 		MinVTXOAmount: 1_000, VTXOExitDelay: 144,
 	})
@@ -288,6 +290,78 @@ func TestAutoChannelRetries(t *testing.T) {
 	require.NoError(t, h.manager.pass(t.Context()))
 	require.Len(t, h.channel.opened, 3)
 	require.Empty(t, h.status(t).GetLastError())
+}
+
+// TestAutoChannelWaitsForIntake verifies that nothing opens while a host has
+// paused mailbox intake, and that the pause does not count as a failure.
+func TestAutoChannelWaitsForIntake(t *testing.T) {
+	t.Parallel()
+
+	h := newAutoHarness(t)
+	h.fund(t, 100_000)
+	h.set(t, true)
+	h.server.setServerConnected(false)
+	require.NoError(t, h.manager.pass(t.Context()))
+	require.Empty(t, h.channel.opened)
+	require.Equal(t, autoSettingUp, h.status(t).GetState())
+
+	// A pause in the middle of a step makes that step fail.
+	h.server.setServerConnected(true)
+	h.server.cfg.Swap.CheckArkChannels = func(context.Context) error {
+		h.server.setServerConnected(false)
+
+		return errors.New("no answer")
+	}
+	require.NoError(t, h.manager.pass(t.Context()))
+	require.Empty(t, h.channel.opened)
+	require.Equal(t, autoSettingUp, h.status(t).GetState())
+
+	h.server.setServerConnected(true)
+	h.server.cfg.Swap.CheckArkChannels = func(context.Context) error {
+		return nil
+	}
+	require.NoError(t, h.manager.pass(t.Context()))
+	require.Len(t, h.channel.opened, 1)
+}
+
+// TestHostStartsChannelsInForeground verifies that a host-driven wallet leaves
+// channels alone until the app is first shown, starts them once, and then looks
+// at the automatic channel each time the app returns.
+func TestHostStartsChannelsInForeground(t *testing.T) {
+	t.Parallel()
+
+	h := newAutoHarness(t)
+	srv := h.server
+	srv.arkChannelAuto = nil
+	srv.cfg.HostDrivenIngress = true
+	srv.cfg.DurableRoundRuntime = true
+	srv.cfg.Swap.ArkChannelMailbox = struct {
+		mailboxpb.MailboxServiceClient
+	}{}
+	srv.walletServicesReady = make(chan struct{})
+	close(srv.walletServicesReady)
+	srv.daemonReady = make(chan struct{})
+	srv.hostController = newWindowTestController(t, &windowTestIngress{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv.runCtx = ctx
+
+	require.NoError(t, srv.finishWalletStartup(ctx))
+	require.NoError(t, srv.SetHostForeground(ctx, false))
+	require.Nil(t, srv.getArkChannelAutoManager())
+	require.Nil(t, srv.arkChannelStart)
+
+	require.NoError(t, srv.SetHostForeground(ctx, true))
+	manager := srv.getArkChannelAutoManager()
+	require.NotNil(t, manager)
+	require.NotNil(t, srv.arkChannelStart)
+
+	// Stop the manager, so that the next request stays visible.
+	cancel()
+	srv.arkChannelStartupWg.Wait()
+	require.NoError(t, srv.SetHostForeground(t.Context(), true))
+	require.Same(t, manager, srv.getArkChannelAutoManager())
+	require.Len(t, manager.wake, 1)
 }
 
 // TestAutoChannelTurnsOff verifies that turning the setting off waits for the
