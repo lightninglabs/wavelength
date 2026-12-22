@@ -31,6 +31,17 @@ service ArkChannelService {
     // ListChannels returns every channel that still needs recovery,
     // observation, or operator action.
     rpc ListChannels (ListChannelsRequest) returns (ListChannelsResponse);
+
+    // SetAutomaticChannel turns the automatic channel on or off. When on, the
+    // daemon opens a channel from part of the wallet's balance and refreshes it
+    // before its VTXO expires. Turning it off closes the wallet's channels
+    // inside Ark. The choice is stored and the work runs in the background.
+    rpc SetAutomaticChannel (SetAutomaticChannelRequest)
+        returns (SetAutomaticChannelResponse);
+
+    // GetAutomaticChannel reports the setting and what the daemon is doing.
+    rpc GetAutomaticChannel (GetAutomaticChannelRequest)
+        returns (GetAutomaticChannelResponse);
 }
 
 message PromoteVTXORequest {
@@ -89,6 +100,78 @@ message ListChannelsRequest {
 
 message ListChannelsResponse {
     repeated ArkChannel channels = 1;
+}
+
+message SetAutomaticChannelRequest {
+    bool enabled = 1;
+}
+
+message SetAutomaticChannelResponse {
+    AutomaticChannelStatus status = 1;
+}
+
+message GetAutomaticChannelRequest {
+}
+
+message GetAutomaticChannelResponse {
+    AutomaticChannelStatus status = 1;
+}
+
+// AutomaticChannelState says what the daemon is doing for a wallet that turned
+// the automatic channel on.
+enum AutomaticChannelState {
+    AUTOMATIC_CHANNEL_STATE_UNSPECIFIED = 0;
+
+    // The setting is off. Channels opened explicitly are left alone.
+    AUTOMATIC_CHANNEL_STATE_OFF = 1;
+
+    // The wallet holds less than required_balance_sat.
+    AUTOMATIC_CHANNEL_STATE_NEEDS_BALANCE = 2;
+
+    // The wallet has enough once its incoming funds confirm.
+    AUTOMATIC_CHANNEL_STATE_WAITING_FOR_FUNDS = 3;
+
+    // The VTXOs that would fund a channel expire too soon. Opening waits for
+    // their next refresh.
+    AUTOMATIC_CHANNEL_STATE_WAITING_FOR_REFRESH = 4;
+
+    // A channel is opening or about to open.
+    AUTOMATIC_CHANNEL_STATE_SETTING_UP = 5;
+
+    // The channel can send.
+    AUTOMATIC_CHANNEL_STATE_READY = 6;
+
+    // The channel is closing inside Ark so that its VTXO can be refreshed.
+    AUTOMATIC_CHANNEL_STATE_REFRESHING = 7;
+
+    // A channel is being published on chain. Its money returns after the exit
+    // delays.
+    AUTOMATIC_CHANNEL_STATE_MOVING_ON_CHAIN = 8;
+
+    // The setting was turned off and the last channel is still closing.
+    AUTOMATIC_CHANNEL_STATE_TURNING_OFF = 9;
+
+    // The last attempt to open or close failed. The daemon tries again on its
+    // own, and last_error says what went wrong.
+    AUTOMATIC_CHANNEL_STATE_RETRYING = 10;
+}
+
+message AutomaticChannelStatus {
+    // available reports whether this daemon and its swap server support
+    // channels. Offer the setting only when it is true.
+    bool available = 1;
+
+    bool enabled = 2;
+    AutomaticChannelState state = 3;
+
+    // required_balance_sat is the smallest balance that opens a channel.
+    int64 required_balance_sat = 4;
+
+    // blocks_until_on_chain counts down to the height at which an open channel
+    // is published on chain. It is zero when no channel is open.
+    uint32 blocks_until_on_chain = 5;
+
+    string last_error = 6;
 }
 
 message ArkChannel {
