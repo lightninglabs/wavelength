@@ -422,6 +422,11 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   them, and do not store progress. In manual mode, the default, the manager
   must not act: channels opened by hand belong to whoever opened them. Turning
   the setting on hands all of the wallet's channels to the manager.
+- **Opening and closing the automatic channel take turns with sends.** A pass
+  and `FreeWalletFunds` each hold `arkChannelAutoManager.step`, taken before
+  they read the wallet, so they never work on the same coins. A freed amount
+  stays out of the next channel for `autoChannelSendHold`. If a step hangs for
+  `autoChannelSendWait`, a send that the VTXOs cover goes on without it.
 - **Host-driven daemons start channels with the first foreground session.**
   `enterForeground` arms them once and asks the manager for a pass on every
   return. The manager does nothing while `serverConnected` is false, because

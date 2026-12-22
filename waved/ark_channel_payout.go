@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
@@ -13,6 +14,122 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ArkChannelPayout is the VTXO that the wallet gets back when a channel closes
+// inside Ark.
+type ArkChannelPayout struct {
+	// Amount is the value of the VTXO. It is a little less than the
+	// wallet's share if the close has to round a small hub payout up. The
+	// hub returns that difference as credit.
+	Amount btcutil.Amount
+
+	// BatchExpiry is the height at which the VTXO expires. It is known only
+	// for an open channel, and zero otherwise.
+	BatchExpiry int32
+}
+
+// payouts returns what closing the wallet's channels now would give back.
+func (m *arkChannelAutoManager) payouts(ctx context.Context) (
+	[]ArkChannelPayout, error) {
+
+	s := m.server
+	mode, err := s.arkChannelStore.Mode(ctx)
+	if err != nil || mode == arkchannel.ModeManual {
+		return nil, err
+	}
+	records, err := m.records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	awaited, err := s.awaitedPayouts(ctx, records)
+	if err != nil {
+		return nil, err
+	}
+
+	var payouts []ArkChannelPayout
+	for _, record := range awaited {
+		proposal := record.Snapshot.CooperativeClose.Proposal
+		payouts = append(payouts, ArkChannelPayout{
+			Amount: proposal.ClientOutput,
+		})
+	}
+	for _, record := range records {
+		snapshot := record.Snapshot
+		payout := ArkChannelPayout{
+			Amount: snapshot.Terms.Capacity +
+				arkchannel.DefaultBackingFee,
+		}
+		switch {
+		case snapshot.Phase == arkchannel.PhaseActive,
+			snapshot.Phase == arkchannel.PhaseCoopClosing:
+
+			payout, err = s.closeReturns(ctx, record)
+			if err != nil {
+				return nil, err
+			}
+
+		// Whether the channel opens or not, its money comes back. The
+		// hub has none in it yet.
+		case channelSettingUp(snapshot):
+		default:
+			continue
+		}
+		payouts = append(payouts, payout)
+	}
+
+	return payouts, nil
+}
+
+// closeReturns works out what a close of an open channel would give back.
+func (s *Server) closeReturns(ctx context.Context, record arkchannel.Record) (
+	ArkChannelPayout, error) {
+
+	controller := s.getArkChannelController()
+	if controller == nil {
+		return ArkChannelPayout{}, status.Error(
+			codes.Unavailable, "Ark channels are not ready",
+		)
+	}
+	funds, err := controller.ClientFunds(record)
+	if err != nil {
+		return ArkChannelPayout{}, status.Errorf(codes.Unavailable,
+			"read Ark channel balance: %v", err)
+	}
+	snapshot := record.Snapshot
+	source, err := s.vtxoStore.GetVTXO(ctx, snapshot.Source.OutPoint)
+	if err != nil {
+		return ArkChannelPayout{}, fmt.Errorf("read channel source: %w",
+			err)
+	}
+	request := arkchannel.CooperativeCloseRequest{
+		HubOutputFloor: s.loadOperatorTerms().MinVTXOAmountFloor(),
+	}
+	topUp := request.TopUpHubOutput(
+		source.Amount-funds.Total,
+		source.Amount-snapshot.Terms.Capacity,
+	)
+
+	return ArkChannelPayout{
+		Amount:      funds.Total - topUp,
+		BatchExpiry: source.BatchExpiry,
+	}, nil
+}
+
+// channelSettingUp reports whether a channel that does not work yet has already
+// taken the wallet's coins.
+func channelSettingUp(s arkchannel.Snapshot) bool {
+	switch s.Phase {
+	case arkchannel.PhaseRequested:
+		return s.OORPreparationStarted
+
+	case arkchannel.PhaseNegotiating, arkchannel.PhaseBackingReady,
+		arkchannel.PhaseActivating, arkchannel.PhaseCancelling:
+		return true
+
+	default:
+		return false
+	}
+}
 
 // awaitedPayouts returns the channels that are closed for good but whose payout
 // has not reached the wallet yet. Closed channels stay in the store, so the
