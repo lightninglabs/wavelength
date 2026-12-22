@@ -3,6 +3,8 @@ package vtxo
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -257,7 +259,9 @@ type Manager struct {
 	reserved map[wire.OutPoint]uint64
 
 	// reserveEpoch is the monotonic counter stamped into the reserved map
-	// on each markReserved. Manager-goroutine-owned, like the map.
+	// on each markReserved. Seeded per process with random bits so epochs
+	// minted after a restart cannot collide with persisted epochs from a
+	// prior process. Manager-goroutine-owned, like the map.
 	reserveEpoch uint64
 
 	// autoRefreshCohortGeneration is a manager-goroutine-owned monotonic
@@ -287,6 +291,21 @@ type Manager struct {
 	liveDescriptors []*Descriptor
 }
 
+// newReserveEpochSeed returns a random per-process starting value for the
+// reservation epoch counter, so an epoch persisted by an earlier process
+// cannot match one minted by this process. Clearing the top two bits leaves
+// enough headroom that sequential increments within a process stay strictly
+// monotonic without wrapping to the reserved zero value.
+func newReserveEpochSeed() uint64 {
+	var raw [8]byte
+
+	// Read never returns an error on supported Go runtimes; it aborts the
+	// process instead.
+	_, _ = rand.Read(raw[:])
+
+	return binary.BigEndian.Uint64(raw[:]) >> 2
+}
+
 // NewManager creates a new VTXO Manager.
 func NewManager(cfg *ManagerConfig) *Manager {
 	if cfg.ExpiryConfig == nil {
@@ -299,14 +318,17 @@ func NewManager(cfg *ManagerConfig) *Manager {
 		actors:                 make(map[wire.OutPoint]VTXOActorRef),
 		customForfeitSynthetic: make(map[wire.OutPoint]bool),
 		reserved:               make(map[wire.OutPoint]uint64),
+		reserveEpoch:           newReserveEpochSeed(),
 		roundStartupPending:    roundStartupPending,
 	}
 }
 
 // markReserved records an in-memory spend reservation and returns the
-// monotonic epoch stamped for it. The epoch lets an asynchronous failure
-// hop-back distinguish the reservation it observed from a later one on the
-// same outpoint (see dropReservedEpoch). Nil-safe so test fixtures that build
+// epoch stamped for it. Epochs are strictly monotonic within one process and
+// compared for equality only; an asynchronous failure hop-back
+// (dropReservedEpoch) or a stale release against an owner reserved in this
+// process (handleReleaseSpend) can distinguish the reservation it observed
+// from a later one on the same outpoint. Nil-safe so test fixtures that build
 // a Manager literal without NewManager keep working.
 func (m *Manager) markReserved(op wire.OutPoint) uint64 {
 	if m.reserved == nil {
@@ -320,11 +342,11 @@ func (m *Manager) markReserved(op wire.OutPoint) uint64 {
 }
 
 // markReservedUnknown records an in-memory reservation with an unknown epoch
-// (0). The startup sweep uses it because the epoch counter restarts at 0, so
-// it cannot reconstruct the epoch a resumed session holds; a zero mark keeps
-// the coin out of admission (isReserved tests presence) without letting the
-// release guard refuse the resumed session's release. Nil-safe for test
-// fixtures that build a Manager literal.
+// (0). The startup sweep uses it because a fresh manager cannot reconstruct
+// the epoch a resumed session holds from the persisted Spending status alone;
+// a zero mark keeps the coin out of admission (isReserved tests presence)
+// without letting the release guard refuse the resumed session's release.
+// Nil-safe for test fixtures that build a Manager literal.
 func (m *Manager) markReservedUnknown(op wire.OutPoint) {
 	if m.reserved == nil {
 		m.reserved = make(map[wire.OutPoint]uint64)
@@ -2807,15 +2829,16 @@ func (m *Manager) sweepOrphanedReservations(ctx context.Context) {
 			continue
 		}
 
-		// Re-mark with an UNKNOWN epoch (0), not a fresh one. The
-		// reservation epoch counter restarts at 0 on boot, so a fresh
-		// mark here would not match the epoch the resumed session
-		// persisted, and its later release would be wrongly refused as
-		// superseded and the coin stranded. Admission only tests
-		// presence (isReserved), and the sweep's Tell carries no
-		// failure hop-back, so nothing needs the real epoch here; the
-		// release guard treats a zero mark as "owner unknown, do not
-		// refuse".
+		// Re-mark with an UNKNOWN epoch (0), not a fresh one. The sweep
+		// cannot recover the epoch the resumed session persisted, so a
+		// fresh mark would not match it, and the session's later
+		// release would be wrongly refused as superseded and the coin
+		// stranded. Admission only tests presence (isReserved), and the
+		// sweep's Tell carries no failure hop-back, so nothing needs
+		// the real epoch here; the release guard treats a zero mark as
+		// "owner unknown, do not refuse" (while durable cross-restart
+		// ownership is checked against spending_reservations before
+		// calling into the manager).
 		m.markReservedUnknown(op)
 
 		reserveEvt := &SpendReserveEvent{AllowAssetTransition: true}
@@ -3050,10 +3073,11 @@ func (m *Manager) handleReleaseSpend(ctx context.Context,
 	for _, op := range outpoints {
 		// Refuse a release only when a LIVE in-memory reservation names
 		// a DIFFERENT epoch than the one the caller held: that means
-		// this reservation was superseded (released and re-reserved by
-		// a newer owner in the same process), so honouring the stale
-		// release would return a coin the newer owner is spending to
-		// the live set. Everything else releases:
+		// this reservation was superseded by a newer owner that
+		// reserved the coin in the current process (including when a
+		// stale release carries an epoch persisted by a prior process),
+		// so honouring the stale release would return a coin the newer
+		// owner is spending to the live set. Everything else releases:
 		//
 		//   - a zero epoch is "unknown" (a pre-upgrade snapshot with no
 		//     epoch record, or a manual unlock), so it releases
