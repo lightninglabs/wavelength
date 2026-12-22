@@ -1787,7 +1787,8 @@ type GetBalanceResponse struct {
 	// ark_channel_sat is the wallet's share of its Ark channels: what an
 	// in-Ark close would return right now, including the backing reserve
 	// and commitment fee. It covers channels that are activating, active or
-	// closing. Payments in flight are excluded. Excluded from
+	// closing, and the payout of a closed channel until its VTXO is in the
+	// wallet. Payments in flight are excluded. Excluded from
 	// vtxo_balance_sat and total_confirmed_sat.
 	ArkChannelSat int64 `protobuf:"varint,12,opt,name=ark_channel_sat,json=arkChannelSat,proto3" json:"ark_channel_sat,omitempty"`
 	// ark_channel_spendable_sat is the part of ark_channel_sat that active
