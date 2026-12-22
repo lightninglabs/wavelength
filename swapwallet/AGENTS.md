@@ -158,6 +158,12 @@ or terminal activity state clears them.
   out-of-round transfers that fund or close the wallet's own channels, by
   transaction ID from `Deps.ChannelTransfers`. A failed lookup fails the read,
   because showing them would report money the user never spent.
+- **Every send that spends VTXOs calls `freeFunds` first**
+  (`channel_funds.go`), right before it hands the send to its backend. With the
+  automatic channel on, the channel holds the whole balance, and only this gets
+  it back. Decide at `Send`, not from the preview, which may be minutes old. A
+  preview adds `channelPayouts` when the live coins fall short, and for a sweep.
+  Those coins have no outpoint, so never pass them to a backend.
 - **Never start a swap because a channel payment returned an error.** The HTLC
   may still be in flight. Only `waved.ErrLightningPaymentFailed` from
   `ResolveArkChannelPayment` proves that no money moved. The same rule covers
@@ -300,8 +306,8 @@ or terminal activity state clears them.
   must stay pending inbound until commitment confirmation (issue #542).
   `channel_sat` and `channel_spendable_sat` carry the wallet's Ark channel
   money. They must stay out of `confirmed_sat`: swaps and on-chain sends
-  select VTXOs and cannot spend it. A wallet total is `confirmed_sat +
-  channel_sat`.
+  select VTXOs, and reach this money only through `freeFunds`. A wallet
+  total is `confirmed_sat + channel_sat`.
   Optional remote credit enrichment has its own short deadline and degrades to
   the local satoshi snapshot with a warning when unavailable; a stalled credit
   connection must never hold an otherwise valid wallet refresh open

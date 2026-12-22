@@ -223,6 +223,52 @@ another one may have arrived meanwhile.
 The transfers that fund and close a channel move the wallet's own money. The
 activity feed hides them.
 
+### Sends that need the channel's money
+
+The channel holds the whole balance, so a send that the channel cannot carry has
+no other coins to use. That is every on-chain send, and a Lightning payment that
+is larger than what the channel can send. The wallet then closes the channel
+first. The user sees one balance and one fee, and waits a few seconds longer.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant W as Wallet
+    participant M as Channel manager
+    participant H as Hub
+    U->>W: PrepareSend
+    W->>M: ListArkChannelPayouts
+    M-->>W: what a close would give back
+    W-->>U: amount, fee, total
+    U->>W: Send
+    W->>M: FreeWalletFunds(amount)
+    alt other coins cover it
+        M-->>W: go on
+    else
+        M->>H: close in Ark
+        H-->>M: payout VTXO
+        M-->>W: go on
+    end
+    W->>W: swap or on-chain send
+    Note over M: a minute later: open the next channel
+```
+
+- `ListArkChannelPayouts` only reads. A preview looks at it when the other coins
+  are not enough, and for a send of the whole balance.
+- `FreeWalletFunds` decides again from the state at that moment, because a
+  preview can be minutes old. It waits for a channel that is still opening and
+  for a payout that is on its way. It never waits for money that is going on
+  chain, because that takes days.
+- The manager then takes no step for a minute. A swap reserves its coins a few
+  seconds after it was accepted, and the next channel must not take them first.
+- If the hub does not answer within a minute, the send fails and nothing was
+  spent. A send that the other coins can pay does not depend on the hub. If an
+  open or close hangs, it goes on after ten seconds.
+
+The balance does not dip meanwhile. A payout counts as channel money from the
+signed close until its VTXO is in the wallet. In manual mode none of this
+happens: a channel that was opened by hand never closes for a send.
+
 ## Channels in a mobile app
 
 A mobile app sets `HostDrivenIngress`: mailbox intake stays paused until the app

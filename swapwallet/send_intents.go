@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/wavelength/rpc/wavewalletrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -58,6 +59,10 @@ type preparedSendIntent struct {
 	creditEarmarkSat  uint64
 	creditPreview     *wavewalletrpc.CreditPreview
 	sweepAll          bool
+
+	// fundingSat is what the wallet's VTXOs have to cover when the send
+	// starts. Zero means that the send spends none of them.
+	fundingSat btcutil.Amount
 
 	selectedOutpoints []string
 	actualAmountSat   int64

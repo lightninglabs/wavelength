@@ -1031,8 +1031,9 @@ message BalanceResponse {
     uint64 credit_reserved_sat = 5;
 
     // channel_sat is the wallet's own money inside Ark channels. Wallet
-    // totals should add it to confirmed_sat, which stays limited to VTXOs
-    // because swaps and on-chain sends cannot use channel money.
+    // totals should add it to confirmed_sat, which stays limited to VTXOs.
+    // With the automatic channel on, a send that needs this money closes the
+    // channel first, so the total is what the wallet can send.
     int64 channel_sat = 6;
 
     // channel_spendable_sat is the part of channel_sat that can be sent
