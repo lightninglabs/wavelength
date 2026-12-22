@@ -154,6 +154,10 @@ or terminal activity state clears them.
   Both `PrepareSend` and `Send` check it, because a preview from before the
   channel was up can be sent later. Clear it only by handing the row to a swap.
   The row keeps the fee the user confirmed, and the swap may not exceed it.
+- **Channel transfers are not activity.** `hideChannelTransfers` drops the
+  out-of-round transfers that fund or close the wallet's own channels, by
+  transaction ID from `Deps.ChannelTransfers`. A failed lookup fails the read,
+  because showing them would report money the user never spent.
 - **Never start a swap because a channel payment returned an error.** The HTLC
   may still be in flight. Only `waved.ErrLightningPaymentFailed` from
   `ResolveArkChannelPayment` proves that no money moved. The same rule covers
