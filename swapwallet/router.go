@@ -202,6 +202,7 @@ func (r *router) prepareInvoice(ctx context.Context, invoice string,
 	if err := r.checkInvoiceFunds(ctx, preview); err != nil {
 		return nil, err
 	}
+	intent.fundingSat = btcutil.Amount(preview.expectedTotalOutflowSat)
 
 	if quote != nil {
 		// A complete quote replaces the conservative fallback earmark
@@ -277,24 +278,38 @@ func (r *router) checkInvoiceFunds(ctx context.Context,
 	}
 
 	coins := make([]btcutil.Amount, 0, len(list.GetVtxos()))
-	var available btcutil.Amount
 	for _, v := range list.GetVtxos() {
-		if !v.IsLiveBitcoin() {
-			continue
+		if v.IsLiveBitcoin() {
+			coins = append(coins, btcutil.Amount(v.GetAmountSat()))
 		}
-
-		amount := btcutil.Amount(v.GetAmountSat())
-		coins = append(coins, amount)
-		available += amount
 	}
 
 	// The preview already checked the sum of the top-up and the
 	// payment. Dispatch spends the top-up first and can reuse its change.
 	total := btcutil.Amount(preview.expectedTotalOutflowSat)
 	topup := btcutil.Amount(preview.creditPreview.GetCreditTopupSat())
-	err = coinselect.SelectSequential(
-		coins, btcutil.Amount(floor), topup, total-topup,
-	)
+	covers := func() error {
+		return coinselect.SelectSequential(
+			coins, btcutil.Amount(floor), topup, total-topup,
+		)
+	}
+
+	// Send closes a channel if it needs the money, so that counts too.
+	err = covers()
+	if err != nil {
+		payouts, listErr := r.deps.channelPayouts(ctx)
+		if listErr != nil {
+			return listErr
+		}
+		for _, v := range payouts {
+			coins = append(coins, btcutil.Amount(v.GetAmountSat()))
+		}
+		err = covers()
+	}
+	var available btcutil.Amount
+	for _, coin := range coins {
+		available += coin
+	}
 	switch {
 	case errors.Is(err, coinselect.ErrChangeBelowMin):
 		return fmt.Errorf("%w: cannot meet minimum change of %d sat",
@@ -326,6 +341,10 @@ func (r *router) sendInvoiceIntent(ctx context.Context,
 		return nil, err
 	}
 	defer unlock()
+
+	if err := r.deps.freeFunds(ctx, intent.fundingSat); err != nil {
+		return nil, err
+	}
 
 	if intentUsesCredit(intent) {
 		return r.sendCreditInvoiceIntent(ctx, intent)
@@ -567,13 +586,104 @@ func (r *router) prepareOnchain(ctx context.Context, addr string,
 			ErrAmountInvalid)
 	}
 
-	// Fetch the operator terms once: they size the coin-selection
-	// headroom here and the local fee floor in the quote below.
 	liveVTXOs, err := r.listLiveVTXOsForLeave(ctx)
 	if err != nil {
 		return nil, err
 	}
+
+	// Fetch the operator terms once: they size the coin-selection
+	// headroom and the local fee floor.
 	terms := r.fetchOnchainTerms(ctx)
+
+	// A sweep always closes the channel, and a smaller send closes it only
+	// if the other coins are not enough.
+	var funding onchainFunding
+	if !sweepAll {
+		funding, err = r.fundOnchain(
+			ctx, liveVTXOs, int64(amtSat), false, terms,
+		)
+	}
+	if sweepAll || errors.Is(err, ErrAmountRequired) {
+		payouts, listErr := r.deps.channelPayouts(ctx)
+		if listErr != nil {
+			return nil, listErr
+		}
+		if len(payouts) == 0 && err != nil {
+			return nil, err
+		}
+		funding, err = r.fundOnchain(
+			ctx, append(liveVTXOs, payouts...), int64(amtSat),
+			sweepAll, terms,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	intent := &preparedSendIntent{
+		kind:              preparedSendOnchain,
+		onchainAddress:    addr,
+		amountSat:         amtSat,
+		note:              req.GetNote(),
+		maxFeeSat:         req.GetMaxFeeSat(),
+		sweepAll:          sweepAll,
+		fundingSat:        funding.needed,
+		selectedOutpoints: funding.outpoints,
+		actualAmountSat:   funding.total,
+	}
+
+	if _, err := r.intents.put(intent); err != nil {
+		return nil, err
+	}
+
+	// Net outflow is what actually leaves the wallet. A bounded send
+	// delivers exactly amtSat and pays the fee on top; the residual
+	// returns as a change VTXO, so the gross selected total is NOT the
+	// outflow. A sweep moves the entire selected balance (the fee is
+	// absorbed out of the single leave output).
+	previewAmount := int64(amtSat)
+	expectedOutflow := int64(amtSat) + funding.fee.feeSat
+	if sweepAll {
+		previewAmount = funding.total
+		expectedOutflow = funding.total
+	}
+
+	return prepareResponseFromIntent(
+		intent, prepareSendPreview{
+			rail:                    wavewalletrpc.SendRail_SEND_RAIL_ONCHAIN,
+			quoteStatus:             funding.fee.quoteStatus,
+			amountSat:               previewAmount,
+			expectedFeeSat:          funding.fee.feeSat,
+			feeKnown:                funding.fee.feeKnown,
+			expectedTotalOutflowSat: expectedOutflow,
+			totalOutflowKnown:       true,
+			destinationSummary:      addr,
+			warning:                 funding.fee.warning,
+		},
+	), nil
+}
+
+// onchainFunding is one way to pay for an on-chain send.
+type onchainFunding struct {
+	// outpoints are the selected VTXOs. A channel payout has none yet.
+	outpoints []string
+
+	// total is the value of all selected coins.
+	total int64
+
+	// needed is what the wallet's VTXOs have to cover at Send.
+	needed btcutil.Amount
+
+	fee onchainFeeQuote
+}
+
+// fundOnchain selects coins for an on-chain send and prices them. It returns
+// ErrAmountRequired if the coins do not cover the amount and the fee.
+func (r *router) fundOnchain(ctx context.Context, coins []*waverpc.VTXO,
+	amtSat int64, sweepAll bool, terms onchainTerms) (onchainFunding,
+	error) {
+
+	var none onchainFunding
 
 	// Select live VTXOs through the shared selector so the preview
 	// mirrors the largest-first selection the daemon will run for the
@@ -593,7 +703,7 @@ func (r *router) prepareOnchain(ctx context.Context, addr string,
 		return btcutil.Amount(v.GetAmountSat())
 	}
 	res, err := coinselect.LargestFirst(
-		liveVTXOs, vtxoAmount, coinselect.Request{
+		coins, vtxoAmount, coinselect.Request{
 			Target:   selectTarget,
 			SweepAll: sweepAll,
 		},
@@ -601,42 +711,42 @@ func (r *router) prepareOnchain(ctx context.Context, addr string,
 	switch {
 	case errors.Is(err, coinselect.ErrNoCandidates):
 		if sweepAll {
-			return nil, fmt.Errorf("%w: no live VTXOs to sweep",
+			return none, fmt.Errorf("%w: no live VTXOs to sweep",
 				ErrAmountRequired)
 		}
 
-		return nil, fmt.Errorf("%w: no live VTXOs to cover %d sat",
+		return none, fmt.Errorf("%w: no live VTXOs to cover %d sat",
 			ErrAmountRequired, amtSat)
 
 	case errors.Is(err, coinselect.ErrSelectionShortfall):
-		return nil, fmt.Errorf("%w: live VTXOs cover %d of %d sat",
+		return none, fmt.Errorf("%w: live VTXOs cover %d of %d sat",
 			ErrAmountRequired, int64(res.Total),
 			int64(selectTarget))
 
 	case err != nil:
-		return nil, err
+		return none, err
 	}
 
 	selectedTotal := int64(res.Total)
-	selected := make([]string, 0, len(res.Selected))
-	for _, v := range res.Selected {
-		selected = append(selected, v.GetOutpoint())
+	funding := onchainFunding{
+		total:  selectedTotal,
+		needed: btcutil.MaxSatoshi,
 	}
-
-	// previewAmount is the amount delivered to the destination: the
-	// requested amount for a bounded send, or the entire swept balance
-	// for a sweep.
-	previewAmount := int64(amtSat)
-	if sweepAll {
-		previewAmount = selectedTotal
+	for _, v := range res.Selected {
+		if v.GetOutpoint() != "" {
+			funding.outpoints = append(
+				funding.outpoints, v.GetOutpoint(),
+			)
+		}
 	}
 
 	feeQuote, err := r.estimateOnchainFee(
 		ctx, res.Selected, sweepAll, terms,
 	)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
+	funding.fee = feeQuote
 
 	// Guard the preview's coherence: a bounded send must not report an
 	// outflow its own selected funds cannot cover. The daemon re-selects
@@ -646,9 +756,10 @@ func (r *router) prepareOnchain(ctx context.Context, addr string,
 	// into its leave output, which must remain positive and meet the
 	// operator's advertised output floor.
 	if !sweepAll {
-		needed := int64(amtSat) + feeQuote.feeSat
+		needed := amtSat + feeQuote.feeSat
+		funding.needed = max(selectTarget, btcutil.Amount(needed))
 		if selectedTotal < needed {
-			return nil, fmt.Errorf("%w: live VTXOs cover %d sat, "+
+			return none, fmt.Errorf("%w: live VTXOs cover %d sat, "+
 				"need %d sat (amount plus fee)",
 				ErrAmountRequired, selectedTotal, needed)
 		}
@@ -656,51 +767,14 @@ func (r *router) prepareOnchain(ctx context.Context, addr string,
 		remaining := selectedTotal - feeQuote.feeSat
 		minOutput := max(int64(terms.dustLimit), 1)
 		if remaining < minOutput {
-			return nil, status.Errorf(codes.FailedPrecondition,
+			return none, status.Errorf(codes.FailedPrecondition,
 				"sweep leaves %d sat after fees, below the "+
 					"minimum output of %d sat", remaining,
 				minOutput)
 		}
 	}
 
-	intent := &preparedSendIntent{
-		kind:              preparedSendOnchain,
-		onchainAddress:    addr,
-		amountSat:         amtSat,
-		note:              req.GetNote(),
-		maxFeeSat:         req.GetMaxFeeSat(),
-		sweepAll:          sweepAll,
-		selectedOutpoints: append([]string(nil), selected...),
-		actualAmountSat:   selectedTotal,
-	}
-
-	if _, err := r.intents.put(intent); err != nil {
-		return nil, err
-	}
-
-	// Net outflow is what actually leaves the wallet. A bounded send
-	// delivers exactly amtSat and pays the fee on top; the residual
-	// returns as a change VTXO, so the gross selected total is NOT the
-	// outflow. A sweep moves the entire selected balance (the fee is
-	// absorbed out of the single leave output).
-	expectedOutflow := selectedTotal
-	if !sweepAll {
-		expectedOutflow = int64(amtSat) + feeQuote.feeSat
-	}
-
-	return prepareResponseFromIntent(
-		intent, prepareSendPreview{
-			rail:                    wavewalletrpc.SendRail_SEND_RAIL_ONCHAIN,
-			quoteStatus:             feeQuote.quoteStatus,
-			amountSat:               previewAmount,
-			expectedFeeSat:          feeQuote.feeSat,
-			feeKnown:                feeQuote.feeKnown,
-			expectedTotalOutflowSat: expectedOutflow,
-			totalOutflowKnown:       true,
-			destinationSummary:      addr,
-			warning:                 feeQuote.warning,
-		},
-	), nil
+	return funding, nil
 }
 
 // sendOnchainIntent routes a prepared onchain destination through the
@@ -720,6 +794,9 @@ func (r *router) sendOnchainIntent(ctx context.Context,
 
 	if r.deps.RPCServer == nil {
 		return nil, ErrSwapBackendUnavailable
+	}
+	if err := r.deps.freeFunds(ctx, intent.fundingSat); err != nil {
+		return nil, err
 	}
 
 	sendReq := &waverpc.SendOnChainRequest{

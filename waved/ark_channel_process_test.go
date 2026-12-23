@@ -36,6 +36,9 @@ type arkChannelControllerStub struct {
 	funds         map[arkchannel.ID]lnruntime.ClientFunds
 	opened        []btcutil.Amount
 	closed        []arkchannel.ID
+
+	// onClose runs after each requested close.
+	onClose func()
 }
 
 // ClientFunds returns the configured funds, or an error for a channel that has
@@ -144,6 +147,9 @@ func (s *arkChannelControllerStub) RefreshChannel(_ context.Context,
 
 	s.id = id
 	s.closed = append(s.closed, id)
+	if s.onClose != nil {
+		s.onClose()
+	}
 
 	return s.record, s.err
 }

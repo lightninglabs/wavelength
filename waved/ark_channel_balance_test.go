@@ -41,7 +41,7 @@ func TestChannelHoldsWalletFunds(t *testing.T) {
 		arkchannel.PhaseCancelling:         false,
 		arkchannel.PhaseFailed:             false,
 		arkchannel.PhaseCoopClosing:        true,
-		arkchannel.PhaseCoopCloseSigned:    true,
+		arkchannel.PhaseCoopCloseSigned:    false,
 		arkchannel.PhaseCoopClosePublished: false,
 	}
 	for phase, holds := range want {
@@ -110,6 +110,35 @@ func TestAddArkChannelFunds(t *testing.T) {
 	// Before the runtime starts, only a channel with money is a gap.
 	require.True(t, sum(nil, active).GetArkChannelIncomplete())
 	require.False(t, sum(nil, opening).GetArkChannelIncomplete())
+}
+
+// TestBalanceCountsUnnoticedFunding verifies that the money counts once between
+// the end of the funding transfer and the moment the channel hears about it.
+func TestBalanceCountsUnnoticedFunding(t *testing.T) {
+	t.Parallel()
+
+	const amount = 100_000
+	opening := channelRecord(1, arkchannel.PhaseBackingReady)
+	opening.Snapshot.Source = &arkchannel.VTXOBinding{Amount: amount}
+	tests := map[string]*waverpc.GetBalanceResponse{
+		"in the transfer": {
+			VtxoPendingSat: amount,
+		},
+		"spent": {},
+		"back in a wallet": {
+			VtxoBalanceSat: amount,
+		},
+	}
+	for name, resp := range tests {
+		addArkChannelFunds(
+			t.Context(), btclog.Disabled, resp, nil,
+			[]arkchannel.Record{opening},
+		)
+		total := resp.GetVtxoBalanceSat() + resp.GetVtxoPendingSat() +
+			resp.GetArkChannelSat()
+		require.EqualValues(t, amount, total, name)
+		require.False(t, resp.GetArkChannelIncomplete(), name)
+	}
 }
 
 // TestClientFundsNeedsStartedEndpoint verifies that reading funds reports a

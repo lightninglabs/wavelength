@@ -688,7 +688,8 @@ message GetBalanceResponse {
     // ark_channel_sat is the wallet's share of its Ark channels: what an
     // in-Ark close would return right now, including the backing reserve
     // and commitment fee. It covers channels that are activating, active or
-    // closing. Payments in flight are excluded. Excluded from
+    // closing, and the payout of a closed channel until its VTXO is in the
+    // wallet. Payments in flight are excluded. Excluded from
     // vtxo_balance_sat and total_confirmed_sat.
     int64 ark_channel_sat = 12;
 

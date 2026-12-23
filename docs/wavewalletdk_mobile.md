@@ -170,12 +170,14 @@ See the [ordered payment flow](wavewalletdk_integration.md#payments-on-an-existi
 ## Maximum send
 
 For an amountless BOLT-11 payment, `PrepareSend` accepts `MaxAmount: true`
-with `AmountSat: 0`. The SDK reads live Bitcoin VTXOs and repeatable fee
-quotes, respects both credit caps and the minimum change policy, then creates
-one ordinary prepared intent. Render its returned `AmountSat` and fees before
-calling `SendPrepared`. A fixed-amount invoice cannot use Max. An unavailable
-or changed quote fails preparation instead of substituting a guessed amount.
-This needs an updated binding; the remote services use their existing RPCs.
+with `AmountSat: 0`. The SDK reads live Bitcoin VTXOs, what the automatic
+channel would pay out, and repeatable fee quotes. It respects both credit caps
+and the minimum change policy, then creates one ordinary prepared intent.
+Render its returned `AmountSat` and fees before calling `SendPrepared`. A
+fixed-amount invoice cannot use Max. An unavailable or changed quote fails
+preparation instead of substituting a guessed amount, and so does a channel
+balance that cannot be read yet. This needs an updated binding; the remote
+services use their existing RPCs.
 
 A mismatched final prepare returns `ErrMaxQuoteChanged` without giving the
 host a sendable intent. The unused daemon intent expires after five minutes.

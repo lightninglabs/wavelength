@@ -959,14 +959,7 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// indistinguishable from "no VTXOs" and would mislead a UI that
 	// trusts the response, which is the same rationale that makes
 	// fetchBoardingBalance error-strict above.
-	if r.server.vtxoStore != nil {
-		err := r.fillVTXOBalances(ctx, resp)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if err := r.fillArkChannelBalances(ctx, resp); err != nil {
+	if err := r.fillOffchainBalances(ctx, resp); err != nil {
 		return nil, err
 	}
 

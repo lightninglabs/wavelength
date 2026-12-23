@@ -42,6 +42,32 @@ type fakeChannelPayments struct {
 	pays     chan btcutil.Amount
 	paid     chan channelOutcome
 	resolved chan channelOutcome
+
+	// payouts is what a close gives back, and freed collects the amounts
+	// that sends asked for. onFree, when set, runs on each of them.
+	payouts    []waved.ArkChannelPayout
+	payoutsErr error
+	freed      []btcutil.Amount
+	onFree     func() error
+}
+
+// ListArkChannelPayouts returns the scripted payouts.
+func (f *fakeChannelPayments) ListArkChannelPayouts(context.Context) (
+	[]waved.ArkChannelPayout, error) {
+
+	return f.payouts, f.payoutsErr
+}
+
+// FreeWalletFunds records the request.
+func (f *fakeChannelPayments) FreeWalletFunds(_ context.Context,
+	amount btcutil.Amount) error {
+
+	f.freed = append(f.freed, amount)
+	if f.onFree != nil {
+		return f.onFree()
+	}
+
+	return nil
 }
 
 func (f *fakeChannelPayments) QuoteArkChannelPayment(context.Context, string) (
@@ -411,6 +437,11 @@ func TestChannelSendContinuesAsSwap(t *testing.T) {
 	require.Equal(t, 1, h.swap.startPayCalls)
 	require.Equal(t, h.invoice, h.swap.startPayLastReq.GetInvoice())
 	require.Equal(t, uint64(10), h.swap.startPayLastReq.GetMaxFeeSat())
+
+	// The money was in the channel, so the swap needs it back first.
+	require.Equal(
+		t, []btcutil.Amount{channelTestAmount + 10}, h.channel.freed,
+	)
 }
 
 // TestChannelSendFallbackKeepsQuotedFee verifies that without an explicit cap a

@@ -15,6 +15,8 @@ import (
 	"github.com/lightningnetwork/lnd/zpay32"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // maxTestDaemon supplies a balance containing live Bitcoin, locked Bitcoin and
@@ -82,6 +84,14 @@ type maxTestWallet struct {
 	calls   int
 	fee     int64
 	request *wavewalletrpc.PrepareSendRequest
+	balance *wavewalletrpc.BalanceResponse
+}
+
+// Balance returns the configured channel money, or none.
+func (w *maxTestWallet) Balance(context.Context, *wavewalletrpc.BalanceRequest,
+	...grpc.CallOption) (*wavewalletrpc.BalanceResponse, error) {
+
+	return w.balance, nil
 }
 
 // PrepareSend creates the sole preview; it does not expose Send at all.
@@ -158,4 +168,32 @@ func TestPrepareMaxSendCreatesOneIntent(t *testing.T) {
 			t, uint64(1000), wallet.request.GetMaxCreditTopupSat(),
 		)
 	}
+}
+
+// TestPrepareMaxSendUsesChannelMoney proves that Max counts what a send gets by
+// closing a channel, and that it never offers a part of the balance as all of
+// it.
+func TestPrepareMaxSendUsesChannelMoney(t *testing.T) {
+	wallet := &maxTestWallet{
+		fee: 6, balance: &wavewalletrpc.BalanceResponse{
+			ChannelSat: 99_600,
+			ChannelPayoutsSat: []int64{
+				99_000,
+			},
+		},
+	}
+	client := newExitTestClient(wallet)
+	client.daemon = &maxTestDaemon{}
+	client.swaps = &maxTestSwaps{}
+	request := PrepareSendRequest{
+		Invoice: maxTestInvoice(t), MaxAmount: true,
+	}
+	result, err := client.PrepareSend(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, int64(1_500+99_000-6), result.AmountSat)
+
+	wallet.balance.ChannelIncomplete = true
+	_, err = client.PrepareSend(t.Context(), request)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Equal(t, 1, wallet.calls)
 }

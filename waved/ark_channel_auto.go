@@ -33,6 +33,19 @@ const (
 	// channel's durable driver keeps going after it, and the next pass sees
 	// where it got to.
 	autoChannelStepTimeout = 2 * time.Minute
+
+	// autoChannelSendHold keeps the manager away from the wallet's coins
+	// after a send asked for them. A swap reserves its coins a few seconds
+	// after it was accepted.
+	autoChannelSendHold = time.Minute
+
+	// autoChannelSendWait is how long a send waits for an open or close
+	// that is already running. Both take a few seconds, so after this time
+	// the hub does not answer, and a send that needs no channel goes on.
+	autoChannelSendWait = 10 * time.Second
+
+	// autoChannelFreePoll is how often a waiting send looks at the wallet.
+	autoChannelFreePoll = 100 * time.Millisecond
 )
 
 // arkChannelAutoManager opens, refreshes and closes the wallet's channel for a
@@ -45,10 +58,19 @@ type arkChannelAutoManager struct {
 	// the status needs it, to tell waiting apart from an empty wallet.
 	incoming func(context.Context) (btcutil.Amount, error)
 
+	// records lists the wallet's channels.
+	records func(context.Context) ([]arkchannel.Record, error)
+
 	// wake asks for a pass now. One pending request is enough, because a
 	// pass always reads the latest state.
 	wake chan struct{}
 
+	// step holds a token while a pass or a send opens or closes a channel,
+	// so that the two never work on the same coins.
+	step chan struct{}
+
+	// notBefore delays the next step after a failure, or while a send takes
+	// its coins.
 	mu        sync.Mutex
 	lastErr   error
 	notBefore time.Time
@@ -59,7 +81,9 @@ func newArkChannelAutoManager(server *Server) *arkChannelAutoManager {
 	return &arkChannelAutoManager{
 		server:   server,
 		incoming: server.incomingFunds,
+		records:  server.arkChannelStore.ListNonTerminal,
 		wake:     make(chan struct{}, 1),
+		step:     make(chan struct{}, 1),
 	}
 }
 
@@ -134,6 +158,10 @@ func (m *arkChannelAutoManager) pass(ctx context.Context) error {
 	if !m.server.serverConnected.Load() {
 		return nil
 	}
+	if err := m.beginStep(ctx); err != nil {
+		return err
+	}
+	defer m.endStep()
 	view, err := m.view(ctx, mode)
 	if err != nil {
 		return err
@@ -167,6 +195,167 @@ func (m *arkChannelAutoManager) pass(ctx context.Context) error {
 	}
 
 	return err
+}
+
+// beginStep waits until no one else opens or closes a channel. The caller ends
+// the step.
+func (m *arkChannelAutoManager) beginStep(ctx context.Context) error {
+	select {
+	case m.step <- struct{}{}:
+		return nil
+
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// endStep lets the next step begin.
+func (m *arkChannelAutoManager) endStep() {
+	<-m.step
+}
+
+// free makes sure that the wallet's VTXOs can pay amount, and closes the
+// channel if they cannot. It returns once the money is there, or once there is
+// nothing left to free. In that case the send itself reports what is missing.
+func (m *arkChannelAutoManager) free(ctx context.Context,
+	amount btcutil.Amount) error {
+
+	s := m.server
+	mode, err := s.arkChannelStore.Mode(ctx)
+	if err != nil || mode == arkchannel.ModeManual {
+		return err
+	}
+
+	// An open that is already running is about to take its coins, so let it
+	// end before counting what is left.
+	select {
+	case m.step <- struct{}{}:
+	case <-s.clk.TickAfter(autoChannelSendWait):
+		_, covered, err := m.covers(ctx, amount)
+		if err != nil {
+			return err
+		}
+		if covered {
+			m.hold(autoChannelSendHold)
+
+			return nil
+		}
+		if err := m.beginStep(ctx); err != nil {
+			return err
+		}
+
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer m.endStep()
+
+	// The manager must leave the coins alone until the send has them. That
+	// time starts when this returns, but before the next pass can begin.
+	defer m.hold(autoChannelSendHold)
+
+	for {
+		view, covered, err := m.covers(ctx, amount)
+		if err != nil || covered {
+			return err
+		}
+
+		// Money that is going on chain takes days. Do not wait for it.
+		plan := planAutoChannel(view)
+		if plan.finish || plan.state == autoMovingOnChain {
+			waiting, err := m.awaitsPayout(ctx)
+			if err != nil || !waiting {
+				return err
+			}
+		}
+		if plan.close != nil {
+			if err := m.act(ctx, plan); err != nil {
+				return err
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+
+		case <-time.After(autoChannelFreePoll):
+		}
+	}
+}
+
+// covers reads the wallet and reports whether its VTXOs can pay amount.
+func (m *arkChannelAutoManager) covers(ctx context.Context,
+	amount btcutil.Amount) (autoChannelView, bool, error) {
+
+	view, err := m.view(ctx, arkchannel.ModeClosing)
+	if err != nil {
+		return autoChannelView{}, false, err
+	}
+	_, err = selectChannelCoins(view.coins, amount, view.minVTXO)
+
+	return view, err == nil, nil
+}
+
+// awaitsPayout reports whether the payout of a closed channel is on its way.
+func (m *arkChannelAutoManager) awaitsPayout(ctx context.Context) (bool,
+	error) {
+
+	records, err := m.records(ctx)
+	if err != nil {
+		return false, err
+	}
+	awaited, err := m.server.awaitedPayouts(ctx, records)
+
+	return len(awaited) > 0, err
+}
+
+// hold stops the manager from taking a step for a while.
+func (m *arkChannelAutoManager) hold(delay time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	until := m.server.clk.Now().Add(delay)
+	if until.After(m.notBefore) {
+		m.notBefore = until
+	}
+}
+
+// FreeWalletFunds makes sure that the wallet's VTXOs can pay amount before the
+// caller spends them. If the user turned the automatic channel on, that may
+// close the channel, which opens again later on its own.
+func (r *RPCServer) FreeWalletFunds(ctx context.Context,
+	amount btcutil.Amount) error {
+
+	manager := r.server.getArkChannelAutoManager()
+	if manager == nil {
+		return nil
+	}
+
+	return channelStatusError(manager.free(ctx, amount))
+}
+
+// ListArkChannelPayouts returns what closing the wallet's channels now would
+// give back. It is empty if the user has not turned the automatic channel on,
+// because the wallet never closes a channel that was opened by hand.
+func (r *RPCServer) ListArkChannelPayouts(ctx context.Context) (
+	[]ArkChannelPayout, error) {
+
+	manager := r.server.getArkChannelAutoManager()
+	if manager == nil {
+		return nil, nil
+	}
+	payouts, err := manager.payouts(ctx)
+
+	return payouts, channelStatusError(err)
+}
+
+// channelStatusError gives a timeout its own code, so that a caller knows when
+// to try again.
+func channelStatusError(err error) error {
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+
+	return status.FromContextError(err).Err()
 }
 
 // checkAdmission reports whether the wallet may keep a channel for the user. It
@@ -267,7 +456,7 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		maxHistory: int64(terms.MaxOORLineageVBytes),
 	}
 
-	records, err := s.arkChannelStore.ListNonTerminal(ctx)
+	records, err := m.records(ctx)
 	if err != nil {
 		return autoChannelView{}, err
 	}
@@ -370,7 +559,7 @@ func (m *arkChannelAutoManager) setEnabled(ctx context.Context,
 	}
 
 	// A new choice deserves an attempt now, whatever happened before.
-	m.record(nil)
+	m.retryNow()
 	m.requestPass()
 
 	return nil
@@ -430,15 +619,24 @@ func (m *arkChannelAutoManager) status(ctx context.Context) (
 }
 
 // record remembers how the last step went and delays the next one if it failed.
+// A step that worked does not end the hold of a send that came in meanwhile.
 func (m *arkChannelAutoManager) record(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	m.lastErr = err
-	m.notBefore = time.Time{}
 	if err != nil {
 		m.notBefore = m.server.clk.Now().Add(autoChannelRetryDelay)
 	}
+}
+
+// retryNow forgets an earlier failure, so that the next pass can take a step.
+func (m *arkChannelAutoManager) retryNow() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.lastErr = nil
+	m.notBefore = time.Time{}
 }
 
 // backingOff reports whether it is too early to try again.

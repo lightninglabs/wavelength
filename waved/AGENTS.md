@@ -410,13 +410,23 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   `ark_channel_spendable_sat`, never in `vtxo_balance_sat`. It reads lnd's
   stored commitment through `ClientFunds` and must not start the endpoint: a
   balance query cannot wait on the hub. An unreadable channel sets
-  `ark_channel_incomplete` instead of failing the request.
+  `ark_channel_incomplete` instead of failing the request. The coins of a new
+  channel are spent a moment before the channel knows it, and count as channel
+  money then (`fundingUnnoticed`).
+- Money moves between VTXOs and channels while `GetBalance` reads both.
+  `readBetweenMoves` repeats the read if a channel changed or a payout arrived
+  meanwhile. Keep both reads inside it.
 - **The automatic channel stores only its setting.** `arkChannelAutoManager`
   reads the wallet on each pass, and the pure `planAutoChannel` picks at most
   one open or close. Keep decisions in the planner, where property tests cover
   them, and do not store progress. In manual mode, the default, the manager
   must not act: channels opened by hand belong to whoever opened them. Turning
   the setting on hands all of the wallet's channels to the manager.
+- **Opening and closing the automatic channel take turns with sends.** A pass
+  and `FreeWalletFunds` each hold `arkChannelAutoManager.step`, taken before
+  they read the wallet, so they never work on the same coins. A freed amount
+  stays out of the next channel for `autoChannelSendHold`. If a step hangs for
+  `autoChannelSendWait`, a send that the VTXOs cover goes on without it.
 - **Host-driven daemons start channels with the first foreground session.**
   `enterForeground` arms them once and asks the manager for a pass on every
   return. The manager does nothing while `serverConnected` is false, because

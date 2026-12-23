@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lnruntime"
@@ -30,20 +31,51 @@ func (c *ClientArkChannelController) ClientFunds(record arkchannel.Record) (
 // channelHoldsWalletFunds reports whether the wallet's money sits in the
 // channel rather than in an ordinary VTXO. Until the funding transfer commits,
 // the inputs are still wallet VTXOs, pending an out-of-round spend. Once an
-// in-Ark close finalizes, the payout is a wallet VTXO again.
+// in-Ark close is signed, awaitedPayouts knows the exact payout.
 func channelHoldsWalletFunds(s arkchannel.Snapshot) bool {
 	switch s.Phase {
 	case arkchannel.PhaseBackingReady:
 		return s.OORFinalized
 
 	case arkchannel.PhaseActivating, arkchannel.PhaseActive,
-		arkchannel.PhaseCoopClosing, arkchannel.PhaseCoopCloseSigned,
-		arkchannel.PhaseMaterializing, arkchannel.PhaseOnChain:
+		arkchannel.PhaseCoopClosing, arkchannel.PhaseMaterializing,
+		arkchannel.PhaseOnChain:
 		return true
 
 	default:
 		return false
 	}
+}
+
+// fundingUnnoticed reports whether the coins that fund a channel are already
+// spent while the channel still waits to hear that the transfer is final. That
+// takes only a moment. An aborted transfer gives the coins back, so the channel
+// has the money if the wallet, with everything in transfers, has less.
+func fundingUnnoticed(s arkchannel.Snapshot, wallet btcutil.Amount) bool {
+	return s.Phase == arkchannel.PhaseBackingReady && !s.OORFinalized &&
+		wallet < s.Source.Amount
+}
+
+// fillOffchainBalances adds the wallet's VTXOs and its channel money to resp.
+func (r *RPCServer) fillOffchainBalances(ctx context.Context,
+	resp *waverpc.GetBalanceResponse) error {
+
+	read := func() error {
+		if r.server.vtxoStore != nil {
+			err := r.fillVTXOBalances(ctx, resp)
+			if err != nil {
+				return err
+			}
+		}
+
+		return r.fillArkChannelBalances(ctx, resp)
+	}
+	store := r.server.arkChannelStore
+	if store == nil {
+		return read()
+	}
+
+	return r.server.readBetweenMoves(ctx, store.ListNonTerminal, read)
 }
 
 // fillArkChannelBalances adds the wallet's channel money to resp. A channel
@@ -56,6 +88,8 @@ func (r *RPCServer) fillArkChannelBalances(ctx context.Context,
 	if store == nil {
 		return nil
 	}
+	resp.ArkChannelSat, resp.ArkChannelSpendableSat = 0, 0
+	resp.ArkChannelIncomplete = false
 	records, err := store.ListNonTerminal(ctx)
 	if err != nil {
 		return status.Errorf(codes.Internal, "fetch Ark channel "+
@@ -66,6 +100,18 @@ func (r *RPCServer) fillArkChannelBalances(ctx context.Context,
 		records,
 	)
 
+	// A payout on its way is in neither the channel nor a VTXO. Without it,
+	// the wallet would look empty for a moment.
+	awaited, err := r.server.awaitedPayouts(ctx, records)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch Ark channel "+
+			"payouts: %v", err)
+	}
+	for _, record := range awaited {
+		settlement := record.Snapshot.CooperativeClose
+		resp.ArkChannelSat += int64(settlement.Proposal.ClientOutput)
+	}
+
 	return nil
 }
 
@@ -74,7 +120,16 @@ func addArkChannelFunds(ctx context.Context, log btclog.Logger,
 	resp *waverpc.GetBalanceResponse, controller ArkChannelController,
 	records []arkchannel.Record) {
 
+	wallet := btcutil.Amount(
+		resp.GetVtxoBalanceSat() + resp.GetVtxoPendingSat(),
+	)
 	for _, record := range records {
+		if fundingUnnoticed(record.Snapshot, wallet) {
+			source := record.Snapshot.Source
+			resp.ArkChannelSat += int64(source.Amount)
+
+			continue
+		}
 		if !channelHoldsWalletFunds(record.Snapshot) {
 			continue
 		}

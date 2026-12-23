@@ -3490,8 +3490,9 @@ type BalanceResponse struct {
 	// reservation amount.
 	CreditReservedSat uint64 `protobuf:"varint,5,opt,name=credit_reserved_sat,json=creditReservedSat,proto3" json:"credit_reserved_sat,omitempty"`
 	// channel_sat is the wallet's own money inside Ark channels. Wallet
-	// totals should add it to confirmed_sat, which stays limited to VTXOs
-	// because swaps and on-chain sends cannot use channel money.
+	// totals should add it to confirmed_sat, which stays limited to VTXOs.
+	// With the automatic channel on, a send that needs this money closes the
+	// channel first, so the total is what the wallet can send.
 	ChannelSat int64 `protobuf:"varint,6,opt,name=channel_sat,json=channelSat,proto3" json:"channel_sat,omitempty"`
 	// channel_spendable_sat is the part of channel_sat that can be sent
 	// over Lightning now. It is zero while a channel opens or closes.
@@ -3500,6 +3501,12 @@ type BalanceResponse struct {
 	// yet, so channel_sat is too low. Clients should keep showing the last
 	// known total instead of the drop.
 	ChannelIncomplete bool `protobuf:"varint,8,opt,name=channel_incomplete,json=channelIncomplete,proto3" json:"channel_incomplete,omitempty"`
+	// channel_payouts_sat are the VTXOs that a send gets when it closes the
+	// wallet's channels, which can be a little less than channel_sat. Together
+	// with the live VTXOs they are what a caller can size a full send with. It
+	// is empty while the automatic channel is off, because a send then never
+	// closes a channel.
+	ChannelPayoutsSat []int64 `protobuf:"varint,9,rep,packed,name=channel_payouts_sat,json=channelPayoutsSat,proto3" json:"channel_payouts_sat,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -3588,6 +3595,13 @@ func (x *BalanceResponse) GetChannelIncomplete() bool {
 		return x.ChannelIncomplete
 	}
 	return false
+}
+
+func (x *BalanceResponse) GetChannelPayoutsSat() []int64 {
+	if x != nil {
+		return x.ChannelPayoutsSat
+	}
+	return nil
 }
 
 // StatusRequest is the empty request for WalletService.Status.
@@ -7866,7 +7880,7 @@ const file_wallet_proto_rawDesc = "" +
 	"\x0fDepositResponse\x12'\n" +
 	"\x0fonchain_address\x18\x01 \x01(\tR\x0eonchainAddress\x120\n" +
 	"\x05entry\x18\x02 \x01(\v2\x1a.wavewalletrpc.WalletEntryR\x05entry\"\x10\n" +
-	"\x0eBalanceRequest\"\xea\x02\n" +
+	"\x0eBalanceRequest\"\x9a\x03\n" +
 	"\x0fBalanceResponse\x12#\n" +
 	"\rconfirmed_sat\x18\x01 \x01(\x03R\fconfirmedSat\x12$\n" +
 	"\x0epending_in_sat\x18\x02 \x01(\x03R\fpendingInSat\x12&\n" +
@@ -7876,7 +7890,8 @@ const file_wallet_proto_rawDesc = "" +
 	"\vchannel_sat\x18\x06 \x01(\x03R\n" +
 	"channelSat\x122\n" +
 	"\x15channel_spendable_sat\x18\a \x01(\x03R\x13channelSpendableSat\x12-\n" +
-	"\x12channel_incomplete\x18\b \x01(\bR\x11channelIncomplete\"\x0f\n" +
+	"\x12channel_incomplete\x18\b \x01(\bR\x11channelIncomplete\x12.\n" +
+	"\x13channel_payouts_sat\x18\t \x03(\x03R\x11channelPayoutsSat\"\x0f\n" +
 	"\rStatusRequest\"\xbb\x01\n" +
 	"\x0eStatusResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x1a\n" +

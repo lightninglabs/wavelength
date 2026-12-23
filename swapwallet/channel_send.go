@@ -46,6 +46,17 @@ type ChannelPayments interface {
 	// Only waved.ErrLightningPaymentFailed proves that no money moved.
 	ResolveArkChannelPayment(ctx context.Context,
 		paymentRequest string) (waved.LightningPaymentResult, error)
+
+	// ListArkChannelPayouts returns what closing the wallet's channels
+	// would give back. It is empty if the wallet may not close them.
+	ListArkChannelPayouts(ctx context.Context) (
+		[]waved.ArkChannelPayout,
+		error,
+	)
+
+	// FreeWalletFunds closes the wallet's channel if its VTXOs do not cover
+	// amount, and waits until the money is there.
+	FreeWalletFunds(ctx context.Context, amount btcutil.Amount) error
 }
 
 // quoteChannel returns a price if a channel can pay the invoice, and nil if a
@@ -452,6 +463,14 @@ func (r *Runtime) completeChannelSend(entry *wavewalletrpc.WalletEntry,
 func (r *Runtime) continueAsSwap(entry *wavewalletrpc.WalletEntry) {
 	request := entry.GetRequest().GetLightningInvoice()
 	start := func() (*swapclientrpc.StartPayResponse, error) {
+		// A swap spends VTXOs, and the money is still in the channel.
+		maxFee := min(request.GetMaxFeeSat(), btcutil.MaxSatoshi)
+		amount := btcutil.Amount(-entry.GetAmountSat()) +
+			btcutil.Amount(maxFee)
+		if err := r.deps.freeFunds(r.rootCtx, amount); err != nil {
+			return nil, err
+		}
+
 		return r.deps.SwapService.StartPay(
 			r.rootCtx, &swapclientrpc.StartPayRequest{
 				Invoice:   request.GetInvoice(),
