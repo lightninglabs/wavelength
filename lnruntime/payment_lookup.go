@@ -20,6 +20,11 @@ type privatePayment struct {
 	scid        uint64
 	amount      lnwire.MilliSatoshi
 	hash        lntypes.Hash
+
+	// Multipart payments bind each channel to one exact amount. The
+	// payment address and aggregate amount are common to every shard.
+	parts map[uint64]lnwire.MilliSatoshi
+	addr  [32]byte
 }
 
 // privatePayment checks the endpoint before either dispatch or recovery.
@@ -91,15 +96,30 @@ func (p privatePayment) result(payment paymentsdb.DBMPPayment) (
 		return lntypes.Preimage{}, false, fmt.Errorf("terminal " +
 			"payment has no channel attempt")
 	}
-	settled := 0
+	var seen map[uint64]bool
+	expected := 1
+	if p.parts != nil {
+		expected = len(p.parts)
+		seen = make(map[uint64]bool, expected)
+	}
+	settled, failed := 0, false
 	for i := range attempts {
 		a := &attempts[i]
-		if (a.Hash != nil && *a.Hash != p.hash) || !matchesPrivateRoute(
-			&a.Route, p.local, p.peer, p.scid, p.amount,
-		) {
+		if (a.Hash != nil && *a.Hash != p.hash) ||
+			!p.matchesRoute(&a.Route) {
 			return lntypes.Preimage{}, false, fmt.Errorf(
 				"payment attempt does not match private " +
 					"channel")
+		}
+		if seen != nil {
+			scid := a.Route.Hops[0].ChannelID
+			if seen[scid] {
+				return lntypes.Preimage{}, false, fmt.Errorf(
+					"duplicate private payment " +
+						"shard")
+			}
+			seen[scid] = true
+			failed = failed || a.Failure != nil
 		}
 		if !payment.Terminated() {
 			continue
@@ -109,41 +129,64 @@ func (p privatePayment) result(payment paymentsdb.DBMPPayment) (
 				"private attempt has no unambiguous outcome")
 		}
 		if a.Settle != nil {
+			if a.Settle.Preimage.Hash() != p.hash {
+				return lntypes.Preimage{}, false, fmt.Errorf(
+					"private payment preimage does not " +
+						"match hash")
+			}
 			settled++
 		}
 	}
 	if !payment.Terminated() {
+		// If a fixed shard failed there is no replacement. Let the
+		// caller cancel an incomplete hold while lnd continues
+		// collecting outstanding results.
+		if p.parts != nil {
+			_, reason := payment.TerminalInfo()
+			// A canceled caller may have stopped new attempts
+			// after all shards were sent. They can still settle.
+			if failed || (reason != nil && len(seen) < expected) {
+				return lntypes.Preimage{}, false, fmt.Errorf(
+					"incomplete private " +
+						"payment")
+			}
+		}
+
 		return lntypes.Preimage{}, false, nil
 	}
-	if !(settled == 1 &&
+	if !(settled == expected &&
 		payment.GetStatus() == paymentsdb.StatusSucceeded ||
 		settled == 0 &&
 			payment.GetStatus() == paymentsdb.StatusFailed) {
 		return lntypes.Preimage{}, false, fmt.Errorf("inconsistent " +
 			"private payment outcome")
 	}
-	preimage, found, err := terminalPaymentPreimage(payment)
-	if found && preimage.Hash() != p.hash {
-		return lntypes.Preimage{}, false, fmt.Errorf("private " +
-			"payment preimage does not match hash")
-	}
 
-	return preimage, found, err
+	return terminalPaymentPreimage(payment)
 }
 
-// matchesPrivateRoute checks the persisted route without consulting a live
+// matchesRoute checks the persisted route without consulting a live
 // link: recovery can run after the original link or channel has closed.
-func matchesPrivateRoute(r *route.Route, local, peer route.Vertex, scid uint64,
-	amount lnwire.MilliSatoshi) bool {
-
-	if r.SourcePubKey != local || r.TotalAmount != amount ||
+func (p privatePayment) matchesRoute(r *route.Route) bool {
+	if r.SourcePubKey != p.local ||
 		len(r.Hops) != 1 || r.Hops[0] == nil {
 		return false
 	}
 	first := r.FirstHopAmount.Val.Int()
 	hop := r.Hops[0]
+	if hop.PubKeyBytes != p.peer || hop.AMP != nil ||
+		r.TotalAmount != hop.AmtToForward ||
+		(first != 0 && first != r.TotalAmount) {
+		return false
+	}
+	if p.parts == nil {
+		return hop.ChannelID == p.scid && hop.MPP == nil &&
+			r.TotalAmount == p.amount
+	}
 
-	return (first == 0 || first == amount) && hop.ChannelID == scid &&
-		hop.PubKeyBytes == peer && hop.AmtToForward == amount &&
-		hop.AMP == nil && hop.MPP == nil
+	amount, ok := p.parts[hop.ChannelID]
+
+	return ok && amount == r.TotalAmount && !hop.LegacyPayload &&
+		hop.MPP != nil && hop.MPP.TotalMsat() == p.amount &&
+		hop.MPP.PaymentAddr() == p.addr
 }

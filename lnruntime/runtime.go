@@ -255,6 +255,9 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 		SelfNode: cfg.SelfNode,
 		Clock:    runtimeClock,
 		GetLink:  switcher.GetLinkByShortID,
+		// A hash alone cannot identify the peer or prove which
+		// channels funded a failed payment after restart.
+		KeepFailedPaymentAttempts: true,
 	})
 	if err != nil {
 		return nil, err

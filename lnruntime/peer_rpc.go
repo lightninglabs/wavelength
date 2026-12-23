@@ -67,14 +67,17 @@ func PeerControlOwnsReplay(service, method string) bool {
 	}
 }
 
-// OutgoingPaymentPreparation fixes the private source amount and active
-// channel before the client dispatches its held same-hash HTLC.
+// OutgoingPaymentPreparation fixes the fee-inclusive private amount and
+// channel bindings before dispatch. For multipart holds the first channel
+// is repeated in Parts, which accounts for the complete private amount.
 type OutgoingPaymentPreparation struct {
 	PaymentHash   lntypes.Hash
 	PrivateAmount btcutil.Amount
 	Fee           btcutil.Amount
 	ChannelID     arkchannel.ID
 	ReservedSCID  uint64
+	Parts         []arkchannel.PaymentPart
+	PaymentAddr   [32]byte
 }
 
 // PaymentBridgeCoordinator is the narrow swap-server-owned public Lightning
@@ -86,7 +89,8 @@ type PaymentBridgeCoordinator interface {
 		string) (btcutil.Amount, error)
 
 	PrepareOutgoingPayment(context.Context, [33]byte, string,
-		btcutil.Amount) (OutgoingPaymentPreparation, error)
+		btcutil.Amount,
+		...arkchannel.PaymentPart) (OutgoingPaymentPreparation, error)
 
 	CancelOutgoingPayment(context.Context, [33]byte, lntypes.Hash,
 		string) error
@@ -159,8 +163,8 @@ type ProcessFundingPeer interface {
 type ProcessPaymentPeer interface {
 	QuoteOutgoingPayment(context.Context, string) (btcutil.Amount, error)
 
-	PrepareOutgoingPayment(context.Context, string,
-		btcutil.Amount) (OutgoingPaymentPreparation, error)
+	PrepareOutgoingPayment(context.Context, string, btcutil.Amount,
+		...arkchannel.PaymentPart) (OutgoingPaymentPreparation, error)
 
 	CancelOutgoingPayment(context.Context, lntypes.Hash, string) error
 
@@ -577,8 +581,9 @@ func (p *MailboxPeerClient) QuoteOutgoingPayment(ctx context.Context,
 
 // PrepareOutgoingPayment asks the hub to quote and install a private hold leg.
 func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
-	paymentRequest string, maxFee btcutil.Amount) (
-	OutgoingPaymentPreparation, error) {
+	paymentRequest string, maxFee btcutil.Amount,
+	available ...arkchannel.PaymentPart) (OutgoingPaymentPreparation,
+	error) {
 
 	if maxFee < 0 {
 		return OutgoingPaymentPreparation{}, fmt.Errorf("maximum fee " +
@@ -588,6 +593,9 @@ func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
 		Outgoing: &arkchannelrpc.PrepareOutgoingPayment{
 			PaymentRequest: paymentRequest,
 			MaxFeeSat:      uint64(maxFee),
+			Liquidity: &arkchannelrpc.PaymentLiquidity{
+				Available: PaymentPartsToRPC(available),
+			},
 		},
 	}
 	resp, err := p.client.PreparePayment(
@@ -608,9 +616,10 @@ func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
 	if err != nil {
 		return OutgoingPaymentPreparation{}, err
 	}
-	if resp.GetFeeSat() < 0 {
-		return OutgoingPaymentPreparation{}, fmt.Errorf("payment fee " +
-			"cannot be negative")
+	if resp.GetFeeSat() < 0 || resp.GetFeeSat() >= int64(amount) ||
+		(maxFee > 0 && resp.GetFeeSat() > int64(maxFee)) {
+		return OutgoingPaymentPreparation{}, fmt.Errorf("invalid " +
+			"payment fee")
 	}
 	id, err := rpcChannelID(resp.GetChannelId())
 	if err != nil {
@@ -621,13 +630,18 @@ func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
 			"payment SCID is required")
 	}
 
-	return OutgoingPaymentPreparation{
+	prep := OutgoingPaymentPreparation{
 		PaymentHash:   hash,
 		PrivateAmount: amount,
 		Fee:           btcutil.Amount(resp.GetFeeSat()),
 		ChannelID:     id,
 		ReservedSCID:  resp.GetReservedScid(),
-	}, nil
+	}
+	if err := prep.decodePaymentSplit(resp); err != nil {
+		return OutgoingPaymentPreparation{}, err
+	}
+
+	return prep, nil
 }
 
 // CancelOutgoingPayment releases an unused outgoing hold invoice.
@@ -1306,23 +1320,41 @@ func (s *PeerRPCServer) PreparePayment(ctx context.Context,
 			return nil, fmt.Errorf("maximum fee exceeds maximum " +
 				"money")
 		}
+		// A nil slice preserves the legacy single-channel path.
+		var offers []arkchannel.PaymentPart
+		if liquidity := dir.Outgoing.GetLiquidity(); liquidity != nil {
+			available, err := PaymentPartsFromRPC(
+				liquidity.GetAvailable(),
+			)
+			if err != nil {
+				return nil, err
+			}
+			offers = available
+		}
 		prep, err := s.cfg.Bridge.PrepareOutgoingPayment(
 			ctx, s.cfg.RemoteNode, dir.Outgoing.GetPaymentRequest(),
 			btcutil.Amount(
 				dir.Outgoing.GetMaxFeeSat(),
 			),
+			offers...,
 		)
 		if err != nil {
 			return nil, err
 		}
 
-		return &arkchannelrpc.PreparePaymentResponse{
+		resp := &arkchannelrpc.PreparePaymentResponse{
 			PaymentHash:      prep.PaymentHash[:],
 			PrivateAmountSat: int64(prep.PrivateAmount),
 			FeeSat:           int64(prep.Fee),
 			ChannelId:        prep.ChannelID[:],
 			ReservedScid:     prep.ReservedSCID,
-		}, nil
+		}
+		if len(prep.Parts) > 0 {
+			resp.Parts = PaymentPartsToRPC(prep.Parts)
+			resp.PaymentAddr = prep.PaymentAddr[:]
+		}
+
+		return resp, nil
 
 	case *arkchannelrpc.PreparePaymentRequest_Incoming:
 		hash, err := rpcPaymentHash(dir.Incoming.GetPaymentHash())

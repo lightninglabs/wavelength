@@ -109,6 +109,7 @@ type FixedRoutePayments struct {
 	router            *routing.ChannelRouter
 	control           routing.ControlTower
 	missionController *routing.MissionController
+	clock             clock.Clock
 
 	mu      sync.Mutex
 	started bool
@@ -221,6 +222,7 @@ func NewFixedRoutePayments(cfg FixedRoutePaymentsConfig) (*FixedRoutePayments,
 		router:            router,
 		control:           control,
 		missionController: missionController,
+		clock:             runtimeClock,
 		done:              done,
 	}, nil
 }

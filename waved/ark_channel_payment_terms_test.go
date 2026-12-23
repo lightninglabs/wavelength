@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightningnetwork/lnd/lntypes"
@@ -167,7 +168,8 @@ type preparingPaymentPeer struct {
 
 // PrepareOutgoingPayment returns the configured hub reply.
 func (p *preparingPaymentPeer) PrepareOutgoingPayment(context.Context, string,
-	btcutil.Amount) (lnruntime.OutgoingPaymentPreparation, error) {
+	btcutil.Amount, ...arkchannel.PaymentPart) (
+	lnruntime.OutgoingPaymentPreparation, error) {
 
 	p.calls++
 

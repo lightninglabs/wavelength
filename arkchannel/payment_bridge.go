@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/wavelength/baselib/protofsm"
@@ -150,13 +151,18 @@ type PaymentBridgeSnapshot struct {
 	ServerFee              btcutil.Amount
 	RoutingFeeBudget       btcutil.Amount
 	PublicInvoice          string
-	Circuit                *PaymentCircuit
-	Preimage               *lntypes.Preimage
-	Failure                string
+	// Parts and PaymentAddr are immutable for a split outgoing hold.
+	// Older rows and single-channel payments leave both unset.
+	Parts       []PaymentPart `json:"parts,omitempty"`
+	PaymentAddr [32]byte      `json:"payment_addr,omitzero"`
+	Circuit     *PaymentCircuit
+	Preimage    *lntypes.Preimage
+	Failure     string
 }
 
 // Clone returns a snapshot without pointer aliases.
 func (s PaymentBridgeSnapshot) Clone() PaymentBridgeSnapshot {
+	s.Parts = slices.Clone(s.Parts)
 	if s.Circuit != nil {
 		circuit := *s.Circuit
 		s.Circuit = &circuit
@@ -187,6 +193,22 @@ func (s PaymentBridgeSnapshot) Validate() error {
 	if s.Phase < PaymentRegistered || s.Phase > PaymentNeedsIntervention ||
 		s.Phase == retiredPaymentFallback {
 		return fmt.Errorf("unknown payment phase %d", s.Phase)
+	}
+
+	if len(s.Parts) > 0 || s.PaymentAddr != ([32]byte{}) {
+		if s.Direction != PaymentOutgoing ||
+			s.PaymentAddr == ([32]byte{}) {
+			return fmt.Errorf("invalid multipart hold terms")
+		}
+		if err := ValidatePaymentParts(
+			s.Parts, s.SourceAmount,
+		); err != nil {
+			return err
+		}
+		if s.ChannelID != s.Parts[0].ChannelID ||
+			s.ReservedSCID != s.Parts[0].ReservedSCID {
+			return fmt.Errorf("first payment channel changed")
+		}
 	}
 
 	switch s.Direction {
@@ -396,7 +418,8 @@ func SamePaymentBridgeTerms(a, b PaymentBridgeSnapshot) bool {
 		a.PrivateCLTVDeltaBlocks == b.PrivateCLTVDeltaBlocks &&
 		a.ServerFee == b.ServerFee &&
 		a.RoutingFeeBudget == b.RoutingFeeBudget &&
-		a.PublicInvoice == b.PublicInvoice
+		a.PublicInvoice == b.PublicInvoice &&
+		a.PaymentAddr == b.PaymentAddr && slices.Equal(a.Parts, b.Parts)
 }
 
 // RestorePaymentBridgeState validates one durable bridge snapshot.

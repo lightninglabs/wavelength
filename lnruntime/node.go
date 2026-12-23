@@ -753,23 +753,50 @@ func (n *NativeNode) AddInvoiceWithPreimage(ctx context.Context,
 func (n *NativeNode) AddHoldInvoice(ctx context.Context, hash lntypes.Hash,
 	amount btcutil.Amount) error {
 
+	return n.addHoldInvoice(ctx, hash, amount, invoices.BlankPayAddr)
+}
+
+// addHoldInvoice binds the address on the same database write as the owner.
+// Only legacy single-channel holds may be paid without a payment address.
+func (n *NativeNode) addHoldInvoice(ctx context.Context, hash lntypes.Hash,
+	amount btcutil.Amount, addr [32]byte) error {
+
 	if hash == (lntypes.Hash{}) {
 		return fmt.Errorf("payment hash is required")
 	}
-	if amount <= 0 {
-		return fmt.Errorf("invoice amount must be positive")
+	if amount <= 0 || amount > btcutil.MaxSatoshi {
+		return fmt.Errorf("invalid hold invoice amount")
 	}
+	features := emptyFeatureVector()
+	if addr != invoices.BlankPayAddr {
+		features = lnwire.NewFeatureVector(
+			lnwire.NewRawFeatureVector(
+				lnwire.TLVOnionPayloadRequired,
+				lnwire.PaymentAddrRequired, lnwire.MPPRequired,
+			),
+			lnwire.Features,
+		)
+	}
+
+	// This private request is identified by its hash in the peer
+	// protocol. LND treats an empty request as keysend and force-cancels
+	// even an accepted hold at wall-clock expiry. A nonempty reference
+	// lets open holds expire normally while accepted ones use the
+	// earliest HTLC height. The native registry never decodes it as
+	// BOLT 11 and clients receive only the peer protocol terms.
 	_, err := n.runtime.Invoices().AddInvoice(ctx, &invoices.Invoice{
-		Memo:         n.invoiceOwner(),
-		CreationDate: time.Now(),
-		HodlInvoice:  true,
+		Memo:           n.invoiceOwner(),
+		PaymentRequest: fmt.Appendf(nil, "ark:%x", hash[:]),
+		CreationDate:   time.Now(),
+		HodlInvoice:    true,
 		Terms: invoices.ContractTerm{
 			FinalCltvDelta: 18,
 			Expiry:         time.Hour,
 			Value: lnwire.NewMSatFromSatoshis(
 				amount,
 			),
-			Features: emptyFeatureVector(),
+			Features:    features,
+			PaymentAddr: addr,
 		},
 	}, hash)
 	if errors.Is(err, invoices.ErrDuplicateInvoice) {
@@ -779,8 +806,8 @@ func (n *NativeNode) AddHoldInvoice(ctx context.Context, hash lntypes.Hash,
 		if lookupErr != nil {
 			return lookupErr
 		}
-		if err := validateNativeInvoice(
-			existing, amount, true,
+		if err := validateHoldTerms(
+			&existing, amount, addr,
 		); err != nil {
 			return &PaymentNotStartedError{Err: err}
 		}
@@ -964,7 +991,16 @@ func (n *NativeNode) AcceptedInvoiceDeadline(ctx context.Context,
 	if err != nil {
 		return 0, &PaymentNotStartedError{Err: err}
 	}
-	reserve := uint64(record.Snapshot.Terms.VTXO.FunderDelay) +
+
+	return privateInvoiceDeadline(
+		expiry, record.Snapshot.Terms.VTXO.FunderDelay,
+	)
+}
+
+// privateInvoiceDeadline leaves enough time to recover collateral after the
+// public payment resolves, including LND's hold invoice cancellation margin.
+func privateInvoiceDeadline(expiry, funderDelay uint32) (uint32, error) {
+	reserve := uint64(funderDelay) +
 		uint64(arkChannelPaymentCLTVMarginBlocks) +
 		uint64(defaultOutgoingRejectDelta)
 	if reserve >= uint64(expiry) {
@@ -1200,10 +1236,8 @@ func (n *NativeNode) payInvoiceResult(ctx context.Context,
 		ctx, record, hash, amount, maxExpiryHeight,
 	)
 	if err == nil && attempt != nil && attempt.Settle != nil {
-		if !matchesPrivateRoute(
-			&attempt.Route, key.local, key.peer, key.scid,
-			key.amount,
-		) || attempt.Settle.Preimage.Hash() != hash {
+		if !key.matchesRoute(&attempt.Route) ||
+			attempt.Settle.Preimage.Hash() != hash {
 			return lntypes.Preimage{}, fmt.Errorf("unexpected " +
 				"private payment result")
 		}
@@ -1234,6 +1268,16 @@ func (n *NativeNode) payInvoiceResult(ctx context.Context,
 func (n *NativeNode) existingPaymentResult(ctx context.Context,
 	key privatePayment) (lntypes.Preimage, bool, error) {
 
+	return n.waitPaymentResult(ctx, key, invoices.DefaultHtlcHoldDuration)
+}
+
+// waitPaymentResult bounds registration of a multipart payment by the
+// lifetime of an incomplete set at the receiver. The router can stop before
+// registering all shards without sending a terminal update. Once the whole
+// set is registered, settlement can take longer and lnd owns the outcome.
+func (n *NativeNode) waitPaymentResult(ctx context.Context, key privatePayment,
+	launchTimeout time.Duration) (lntypes.Preimage, bool, error) {
+
 	control := n.runtime.Payments().ControlTower()
 	if err := ctx.Err(); err != nil {
 		return lntypes.Preimage{}, false, err
@@ -1250,10 +1294,37 @@ func (n *NativeNode) existingPaymentResult(ctx context.Context,
 	}
 	defer subscriber.Close()
 
+	var deadline <-chan time.Time
+	if key.parts != nil {
+		timer := time.NewTimer(launchTimeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return lntypes.Preimage{}, false, ctx.Err()
+
+		case <-n.runtime.Payments().done:
+			return lntypes.Preimage{}, false, fmt.Errorf(
+				"fixed-route payments stopped")
+
+		case <-deadline:
+			// A pending update may already include the final
+			// shard. Recheck before asking the caller to cancel
+			// the incomplete hold. Never fail an HTLC locally.
+			payment, err := control.FetchPayment(ctx, key.hash)
+			if err != nil {
+				return lntypes.Preimage{}, false, err
+			}
+			if !payment.Terminated() &&
+				len(payment.GetHTLCs()) < len(key.parts) {
+				return lntypes.Preimage{}, false, fmt.Errorf(
+					"multipart registration timed " +
+						"out")
+			}
+			deadline = nil
 
 		case update, ok := <-subscriber.Updates():
 			if !ok {
@@ -1269,6 +1340,9 @@ func (n *NativeNode) existingPaymentResult(ctx context.Context,
 			preimage, found, err := key.result(payment)
 			if found || err != nil {
 				return preimage, found, err
+			}
+			if len(payment.GetHTLCs()) == len(key.parts) {
+				deadline = nil
 			}
 		}
 	}
