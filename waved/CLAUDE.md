@@ -422,11 +422,22 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   them, and do not store progress. In manual mode, the default, the manager
   must not act: channels opened by hand belong to whoever opened them. Turning
   the setting on hands all of the wallet's channels to the manager.
+- **A channel is funded only by coins under its own operator key.** Its recovery
+  rejects any other key, and that check runs after the coins are spent. The
+  planner and `selectArkChannelCoins` leave coins from before an operator key
+  rotation out until their refresh, and `channelSourceAdmissionHeight` makes
+  recovery's own check before the funding commits. Compare x-only keys: a round
+  and a transfer store the same key with different parity. The planner uses the
+  cached terms, so `act` plans again after `registerPayout` refreshed them.
 - **Opening and closing the automatic channel take turns with sends.** A pass
   and `FreeWalletFunds` each hold `arkChannelAutoManager.step`, taken before
   they read the wallet, so they never work on the same coins. A freed amount
   stays out of the next channel for `autoChannelSendHold`. If a step hangs for
   `autoChannelSendWait`, a send that the VTXOs cover goes on without it.
+  Without a manager, `FreeWalletFunds` returns `Unavailable` unless the setting
+  is manual, because the channel may hold the money.
+- `ListArkChannelPayouts` counts a channel that does not work yet only while it
+  has the wallet's coins (`channelTookCoins`), so that no money counts twice.
 - **Host-driven daemons start channels with the first foreground session.**
   `enterForeground` arms them once and asks the manager for a pass on every
   return. The manager does nothing while `serverConnected` is false, because
@@ -436,7 +447,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   before the window ends. The channel workers that it starts belong to the
   daemon. It may use only operator answers that `receiptIngressPolicy` admits,
   so the payout address is registered when the channel opens
-  (`registerPayout`), for longer than the channel can live.
+  (`registerPayout`), for longer than the channel can live. Never send a request
+  whose answer that policy refuses: it stays in the mailbox and blocks later
+  windows. Return `errChannelNeedsForeground` instead.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

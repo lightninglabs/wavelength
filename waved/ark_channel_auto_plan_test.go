@@ -52,6 +52,8 @@ func TestPlanNewAutoChannel(t *testing.T) {
 	// The two transfers of a channel funded by one coin are 520 vbytes.
 	longHistory := freshCoin(100_000)
 	longHistory.history = coinHistory{{1}: 300, {2}: 200}
+	otherKey := freshCoin(30_000)
+	otherKey.operator = operatorID{1}
 	refreshed := freshCoin(50_000)
 	refreshed.history = coinHistory{}
 	tests := []struct {
@@ -122,6 +124,15 @@ func TestPlanNewAutoChannel(t *testing.T) {
 				return v
 			}(),
 			state: autoWaitingFunds,
+		},
+		{
+			name:  "one coin under an old operator key",
+			view:  autoView(otherKey, freshCoin(70_000)),
+			state: autoSettingUp, open: 69_000,
+		},
+		{
+			name: "only an old operator key",
+			view: autoView(otherKey), state: autoWaitingRefresh,
 		},
 		{
 			name: "old coin", view: autoView(oldCoin),
@@ -371,6 +382,9 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 				expiry: autoTestHeight + rapid.Int32Range(
 					0, 2_016,
 				).Draw(rt, "life"),
+				operator: operatorID{
+					rapid.ByteRange(0, 1).Draw(rt, "key"),
+				},
 			}
 			balance += coin.amount
 			view.coins = append(view.coins, coin)
@@ -409,11 +423,16 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 			require.LessOrEqual(rt, funding, view.maxVTXO)
 		}
 
-		// The opening transfer picks among all coins again. It must end
-		// up with ones that let the channel live, and its change must
-		// be large enough for a VTXO.
+		// The opening transfer picks again among all coins under the
+		// operator's key. It must end up with ones that let the channel
+		// live, and its change must be large enough for a VTXO.
+		current := slices.DeleteFunc(
+			slices.Clone(view.coins), func(c autoCoin) bool {
+				return c.operator != view.operator
+			},
+		)
 		selected, err := selectChannelCoins(
-			view.coins, funding, view.minVTXO,
+			current, funding, view.minVTXO,
 		)
 		require.NoError(rt, err)
 		change := -funding
@@ -430,7 +449,8 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 			require.GreaterOrEqual(rt, change, view.minVTXO)
 		}
 
-		// A coin stays out only if it is old or the channel is full.
+		// A coin stays out only if it is old, under an old key, or the
+		// channel is full.
 		if view.maxVTXO == 0 {
 			require.Zero(rt, change)
 			for _, coin := range view.coins {
@@ -438,9 +458,7 @@ func TestPlanAutoChannelInvariants(t *testing.T) {
 					return c.outpoint == coin.outpoint
 				}
 				require.Equal(
-					rt, coin.fundsChannel(
-						view.height, view.exitDelay,
-					),
+					rt, coin.fundsChannel(view),
 					slices.ContainsFunc(selected, same),
 				)
 			}

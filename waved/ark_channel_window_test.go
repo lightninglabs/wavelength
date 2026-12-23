@@ -9,14 +9,21 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/indexer"
 	"github.com/lightninglabs/wavelength/lib/types"
 	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
+	mailboxrpc "github.com/lightninglabs/wavelength/mailbox/rpc"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightningnetwork/lnd/clock"
 	fn "github.com/lightningnetwork/lnd/fn/v2"
+	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestCloseInWindow verifies that a background window closes a channel that is
@@ -68,15 +75,26 @@ func TestCloseInWindow(t *testing.T) {
 }
 
 // TestCloseInWindowFailure verifies that a close that a window could not finish
-// does not make the app wait before it tries again.
+// does not make the app wait before it tries again, and that a send that needs
+// the money can try again too.
 func TestCloseInWindowFailure(t *testing.T) {
 	t.Parallel()
 
 	h, _ := newPayoutHarness(t)
 	h.backend.height = autoTestHeight + 2_016
-	h.channel.err = errors.New("no answer")
-	require.Error(t, h.manager.closeInWindow(t.Context()))
+	h.channel.err = errChannelNeedsForeground
+	require.ErrorIs(
+		t,
+		h.manager.closeInWindow(
+			t.Context(),
+		),
+		errChannelNeedsForeground,
+	)
 	require.False(t, h.manager.backingOff())
+
+	rpc := &RPCServer{server: h.server}
+	err := rpc.FreeWalletFunds(t.Context(), 50_000)
+	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 // TestWindowStartsChannelsToClose verifies that a wallet that the system woke
@@ -142,11 +160,13 @@ func TestMaintenanceWindowClosesChannel(t *testing.T) {
 		return 0, false, false
 	}
 	ended := false
-	controller.closeChannel = func(ctx context.Context) {
+	controller.closeChannel = func(ctx context.Context) bool {
 		close(closing)
 		<-answered
 		<-ctx.Done()
 		ended = true
+
+		return false
 	}
 
 	result, err := controller.runWindow(t.Context(), ReceiptWindowRequest{
@@ -155,6 +175,122 @@ func TestMaintenanceWindowClosesChannel(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.NeedsForeground)
 	require.True(t, ended)
+}
+
+// TestWindowReportsBlockedClose verifies that a window whose channel can close
+// only in the app says so, and still pumps for the rest of the wallet.
+func TestWindowReportsBlockedClose(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pumps := 0
+	ingress := &windowTestIngress{}
+	ingress.pump = func(context.Context) (serverconn.IngressPumpResult,
+		error) {
+
+		pumps++
+		if pumps == 3 {
+			cancel()
+		}
+
+		return serverconn.IngressPumpResult{}, nil
+	}
+	controller := newWindowTestController(t, ingress)
+	controller.maintain = func(context.Context) (uint32, bool, bool) {
+		return 0, false, false
+	}
+
+	// The answer counts even if it comes as the window ends.
+	controller.closeChannel = func(ctx context.Context) bool {
+		<-ctx.Done()
+
+		return true
+	}
+
+	result, err := controller.runWindow(ctx, ReceiptWindowRequest{
+		WindowID: "work",
+	}, false)
+	require.NoError(t, err)
+	require.True(t, result.NeedsForeground)
+	require.True(t, result.Interrupted)
+	require.Equal(t, 3, pumps)
+}
+
+// TestBackgroundCloseNeedsRegistration verifies that a close in a background
+// window never asks the operator for a registration, whose answer the window
+// would refuse, and that it uses one that the app made earlier.
+func TestBackgroundCloseNeedsRegistration(t *testing.T) {
+	t.Parallel()
+
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operatorRPC := &countingRPCClient{}
+	server := &Server{
+		db:              db.NewTestSqliteDB(t),
+		clk:             clock.NewTestClock(time.Now()),
+		proofKeyBackend: &fixedProofBackend{},
+		indexer: indexer.New(
+			operatorRPC, nil, "test-server", "client:test",
+			fn.None[btclog.Logger](),
+		),
+	}
+	server.storeClientKeyDesc(testKeyDescriptor(t, 11))
+	terms := &types.OperatorTerms{
+		PubKey: operator.PubKey(), VTXOExitDelay: 144,
+	}
+	ensure := func(foreground bool) error {
+		server.setServerConnected(foreground)
+
+		return server.ensureArkChannelRefreshDelivery(
+			t.Context(), terms, arkChannelRefreshMinLife,
+		)
+	}
+
+	require.ErrorIs(t, ensure(false), errChannelNeedsForeground)
+	require.Zero(t, operatorRPC.sent)
+	require.NoError(t, ensure(true))
+	require.Equal(t, 1, operatorRPC.sent)
+	require.NoError(t, ensure(false))
+	require.Equal(t, 1, operatorRPC.sent)
+
+	// A registration under an earlier operator key does not help.
+	rotated, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	terms.PubKey = rotated.PubKey()
+	require.ErrorIs(t, ensure(false), errChannelNeedsForeground)
+	require.Equal(t, 1, operatorRPC.sent)
+}
+
+// countingRPCClient counts the receive scripts that the operator registers.
+type countingRPCClient struct {
+	testReceiveScriptRPCClient
+
+	sent int
+}
+
+// SendRPC counts one registration.
+func (c *countingRPCClient) SendRPC(ctx context.Context,
+	method mailboxrpc.ServiceMethod, req proto.Message,
+	opts mailboxrpc.RPCOptions) (mailboxrpc.SendResult, error) {
+
+	c.sent++
+
+	return c.testReceiveScriptRPCClient.SendRPC(ctx, method, req, opts)
+}
+
+// fixedProofBackend signs indexer proofs without a wallet.
+type fixedProofBackend struct {
+	stubProofKeyBackend
+}
+
+// ProofSigner returns a signer with a fixed signature.
+func (*fixedProofBackend) ProofSigner(
+	desc keychain.KeyDescriptor) indexer.SchnorrSigner {
+
+	return &testOwnedReceiveScriptSigner{
+		keyDesc: desc, tagSig: []byte("test-tag-signature"),
+	}
 }
 
 // TestAutoChannelRegistersPayout verifies that no channel opens before the

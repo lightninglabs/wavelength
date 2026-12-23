@@ -83,26 +83,19 @@ type arkChannelAutoManager struct {
 // newArkChannelAutoManager returns a manager that is not running yet.
 func newArkChannelAutoManager(server *Server) *arkChannelAutoManager {
 	return &arkChannelAutoManager{
-		server:   server,
-		incoming: server.incomingFunds,
-		records:  server.arkChannelStore.ListNonTerminal,
-		registerPayout: func(ctx context.Context) error {
-			_, err := server.registerRefreshPolicy(
-				ctx, arkChannelOpenMinLife,
-			)
-
-			return err
-		},
-		wake: make(chan struct{}, 1),
-		step: make(chan struct{}, 1),
+		server:         server,
+		incoming:       server.incomingFunds,
+		records:        server.arkChannelStore.ListNonTerminal,
+		registerPayout: server.registerOpenPayout,
+		wake:           make(chan struct{}, 1),
+		step:           make(chan struct{}, 1),
 	}
 }
 
 // startArkChannelAutoManager runs the manager for as long as the daemon runs.
 // It stays idle until the user turns the automatic channel on.
 func (s *Server) startArkChannelAutoManager(ctx context.Context) {
-	if s.cfg.Swap == nil || s.cfg.Swap.SuppressArkChannelRuntime ||
-		s.cfg.Swap.ArkChannelMailbox == nil {
+	if !s.runsArkChannelAutoManager() {
 		return
 	}
 	manager := newArkChannelAutoManager(s)
@@ -115,6 +108,13 @@ func (s *Server) startArkChannelAutoManager(ctx context.Context) {
 		defer s.arkChannelStartupWg.Done()
 		manager.run(ctx)
 	}()
+}
+
+// runsArkChannelAutoManager reports whether this daemon gets a manager once its
+// wallet and mailbox intake are up.
+func (s *Server) runsArkChannelAutoManager() bool {
+	return s.cfg.Swap != nil && !s.cfg.Swap.SuppressArkChannelRuntime &&
+		s.cfg.Swap.ArkChannelMailbox != nil
 }
 
 // incomingFunds sums the money on its way into a VTXO.
@@ -365,16 +365,36 @@ func (m *arkChannelAutoManager) hold(delay time.Duration) {
 
 // FreeWalletFunds makes sure that the wallet's VTXOs can pay amount before the
 // caller spends them. If the user turned the automatic channel on, that may
-// close the channel, which opens again later on its own.
+// close the channel, which opens again later on its own. It returns Unavailable
+// while the channel cannot close yet.
 func (r *RPCServer) FreeWalletFunds(ctx context.Context,
 	amount btcutil.Amount) error {
 
 	manager := r.server.getArkChannelAutoManager()
 	if manager == nil {
-		return nil
+		return r.server.checkNoAutoChannel(ctx)
 	}
 
 	return channelStatusError(manager.free(ctx, amount))
+}
+
+// checkNoAutoChannel refuses a send while the manager is not running yet and
+// the automatic channel may hold the money. An app that starts in the
+// background gets its manager once it is shown or a channel has to close.
+func (s *Server) checkNoAutoChannel(ctx context.Context) error {
+	if !s.runsArkChannelAutoManager() {
+		return nil
+	}
+	mode, err := s.arkChannelStore.Mode(ctx)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "read automatic "+
+			"channel setting: %v", err)
+	}
+	if mode == arkchannel.ModeManual {
+		return nil
+	}
+
+	return status.Error(codes.Unavailable, "Ark channels are not ready")
 }
 
 // ListArkChannelPayouts returns what closing the wallet's channels now would
@@ -449,9 +469,6 @@ func (m *arkChannelAutoManager) act(ctx context.Context,
 		return nil
 	}
 
-	if err := m.checkCloseFloor(); err != nil {
-		return err
-	}
 	controller, err := m.server.channelActionController(ctx, channelOpen)
 	if err != nil {
 		return err
@@ -462,11 +479,17 @@ func (m *arkChannelAutoManager) act(ctx context.Context,
 	if err := m.registerPayout(ctx); err != nil {
 		return fmt.Errorf("register payout: %w", err)
 	}
+	if err := m.checkCloseFloor(); err != nil {
+		return err
+	}
 
 	// Starting the runtime can take a while. The user may have turned the
-	// setting off since the plan was made.
-	mode, err := m.server.arkChannelStore.Mode(ctx)
-	if err != nil || mode != arkchannel.ModeAutomatic {
+	// setting off since the plan was made, and the registration may have
+	// found a new operator key, which leaves today's coins out. An open
+	// without coins would only fail after it was stored. A send that did
+	// not wait for this step holds its coins with a delay.
+	plan, err = m.plan(ctx)
+	if err != nil || plan.open == 0 || m.backingOff() {
 		return err
 	}
 	m.server.log.InfoS(ctx, "Opening Ark channel automatically")
@@ -504,6 +527,7 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		exitDelay: terms.VTXOExitDelay +
 			arkscript.DefaultChannelReactionWindow,
 		maxHistory: int64(terms.MaxOORLineageVBytes),
+		operator:   newOperatorID(terms.PubKey),
 	}
 
 	records, err := m.records(ctx)
