@@ -1465,8 +1465,11 @@ type PrepareOutgoingPayment struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	PaymentRequest string                 `protobuf:"bytes,1,opt,name=payment_request,json=paymentRequest,proto3" json:"payment_request,omitempty"`
 	MaxFeeSat      uint64                 `protobuf:"varint,2,opt,name=max_fee_sat,json=maxFeeSat,proto3" json:"max_fee_sat,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Absent for legacy senders. An empty set can resume a prepared
+	// payment but cannot fund a new one.
+	Liquidity     *PaymentLiquidity `protobuf:"bytes,3,opt,name=liquidity,proto3" json:"liquidity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PrepareOutgoingPayment) Reset() {
@@ -1513,6 +1516,58 @@ func (x *PrepareOutgoingPayment) GetMaxFeeSat() uint64 {
 	return 0
 }
 
+func (x *PrepareOutgoingPayment) GetLiquidity() *PaymentLiquidity {
+	if x != nil {
+		return x.Liquidity
+	}
+	return nil
+}
+
+type PaymentLiquidity struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Each amount is an upper bound from the sender's live link.
+	Available     []*PaymentPart `protobuf:"bytes,1,rep,name=available,proto3" json:"available,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PaymentLiquidity) Reset() {
+	*x = PaymentLiquidity{}
+	mi := &file_ark_channel_peer_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PaymentLiquidity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PaymentLiquidity) ProtoMessage() {}
+
+func (x *PaymentLiquidity) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_peer_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PaymentLiquidity.ProtoReflect.Descriptor instead.
+func (*PaymentLiquidity) Descriptor() ([]byte, []int) {
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *PaymentLiquidity) GetAvailable() []*PaymentPart {
+	if x != nil {
+		return x.Available
+	}
+	return nil
+}
+
 type RegisterIncomingPayment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PaymentHash   []byte                 `protobuf:"bytes,1,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
@@ -1524,7 +1579,7 @@ type RegisterIncomingPayment struct {
 
 func (x *RegisterIncomingPayment) Reset() {
 	*x = RegisterIncomingPayment{}
-	mi := &file_ark_channel_peer_proto_msgTypes[19]
+	mi := &file_ark_channel_peer_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1536,7 +1591,7 @@ func (x *RegisterIncomingPayment) String() string {
 func (*RegisterIncomingPayment) ProtoMessage() {}
 
 func (x *RegisterIncomingPayment) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_peer_proto_msgTypes[19]
+	mi := &file_ark_channel_peer_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1549,7 +1604,7 @@ func (x *RegisterIncomingPayment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterIncomingPayment.ProtoReflect.Descriptor instead.
 func (*RegisterIncomingPayment) Descriptor() ([]byte, []int) {
-	return file_ark_channel_peer_proto_rawDescGZIP(), []int{19}
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RegisterIncomingPayment) GetPaymentHash() []byte {
@@ -1580,13 +1635,17 @@ type PreparePaymentResponse struct {
 	FeeSat           int64                  `protobuf:"varint,3,opt,name=fee_sat,json=feeSat,proto3" json:"fee_sat,omitempty"`
 	ChannelId        []byte                 `protobuf:"bytes,4,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
 	ReservedScid     uint64                 `protobuf:"varint,5,opt,name=reserved_scid,json=reservedScid,proto3" json:"reserved_scid,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Only populated for a split outgoing payment. All parts pay the same
+	// private hold invoice using this payment address and private_amount_sat.
+	Parts         []*PaymentPart `protobuf:"bytes,6,rep,name=parts,proto3" json:"parts,omitempty"`
+	PaymentAddr   []byte         `protobuf:"bytes,7,opt,name=payment_addr,json=paymentAddr,proto3" json:"payment_addr,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PreparePaymentResponse) Reset() {
 	*x = PreparePaymentResponse{}
-	mi := &file_ark_channel_peer_proto_msgTypes[20]
+	mi := &file_ark_channel_peer_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1598,7 +1657,7 @@ func (x *PreparePaymentResponse) String() string {
 func (*PreparePaymentResponse) ProtoMessage() {}
 
 func (x *PreparePaymentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_peer_proto_msgTypes[20]
+	mi := &file_ark_channel_peer_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1611,7 +1670,7 @@ func (x *PreparePaymentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreparePaymentResponse.ProtoReflect.Descriptor instead.
 func (*PreparePaymentResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_peer_proto_rawDescGZIP(), []int{20}
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *PreparePaymentResponse) GetPaymentHash() []byte {
@@ -1649,6 +1708,20 @@ func (x *PreparePaymentResponse) GetReservedScid() uint64 {
 	return 0
 }
 
+func (x *PreparePaymentResponse) GetParts() []*PaymentPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+func (x *PreparePaymentResponse) GetPaymentAddr() []byte {
+	if x != nil {
+		return x.PaymentAddr
+	}
+	return nil
+}
+
 type CancelPaymentRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PaymentHash   []byte                 `protobuf:"bytes,1,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
@@ -1660,7 +1733,7 @@ type CancelPaymentRequest struct {
 
 func (x *CancelPaymentRequest) Reset() {
 	*x = CancelPaymentRequest{}
-	mi := &file_ark_channel_peer_proto_msgTypes[21]
+	mi := &file_ark_channel_peer_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1672,7 +1745,7 @@ func (x *CancelPaymentRequest) String() string {
 func (*CancelPaymentRequest) ProtoMessage() {}
 
 func (x *CancelPaymentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_peer_proto_msgTypes[21]
+	mi := &file_ark_channel_peer_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1685,7 +1758,7 @@ func (x *CancelPaymentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelPaymentRequest.ProtoReflect.Descriptor instead.
 func (*CancelPaymentRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_peer_proto_rawDescGZIP(), []int{21}
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CancelPaymentRequest) GetPaymentHash() []byte {
@@ -1718,7 +1791,7 @@ type CancelPaymentResponse struct {
 
 func (x *CancelPaymentResponse) Reset() {
 	*x = CancelPaymentResponse{}
-	mi := &file_ark_channel_peer_proto_msgTypes[22]
+	mi := &file_ark_channel_peer_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1730,7 +1803,7 @@ func (x *CancelPaymentResponse) String() string {
 func (*CancelPaymentResponse) ProtoMessage() {}
 
 func (x *CancelPaymentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_peer_proto_msgTypes[22]
+	mi := &file_ark_channel_peer_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1743,7 +1816,7 @@ func (x *CancelPaymentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelPaymentResponse.ProtoReflect.Descriptor instead.
 func (*CancelPaymentResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_peer_proto_rawDescGZIP(), []int{22}
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CancelPaymentResponse) GetCancelled() bool {
@@ -1770,7 +1843,7 @@ type PeerMessageEnvelope struct {
 
 func (x *PeerMessageEnvelope) Reset() {
 	*x = PeerMessageEnvelope{}
-	mi := &file_ark_channel_peer_proto_msgTypes[23]
+	mi := &file_ark_channel_peer_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1782,7 +1855,7 @@ func (x *PeerMessageEnvelope) String() string {
 func (*PeerMessageEnvelope) ProtoMessage() {}
 
 func (x *PeerMessageEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_peer_proto_msgTypes[23]
+	mi := &file_ark_channel_peer_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1795,7 +1868,7 @@ func (x *PeerMessageEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerMessageEnvelope.ProtoReflect.Descriptor instead.
 func (*PeerMessageEnvelope) Descriptor() ([]byte, []int) {
-	return file_ark_channel_peer_proto_rawDescGZIP(), []int{23}
+	return file_ark_channel_peer_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *PeerMessageEnvelope) GetBoltMessage() []byte {
@@ -1925,22 +1998,27 @@ const file_ark_channel_peer_proto_rawDesc = "" +
 	"\x15PreparePaymentRequest\x12C\n" +
 	"\boutgoing\x18\x01 \x01(\v2%.arkchannelrpc.PrepareOutgoingPaymentH\x00R\boutgoing\x12D\n" +
 	"\bincoming\x18\x02 \x01(\v2&.arkchannelrpc.RegisterIncomingPaymentH\x00R\bincomingB\v\n" +
-	"\tdirection\"a\n" +
+	"\tdirection\"\xa0\x01\n" +
 	"\x16PrepareOutgoingPayment\x12'\n" +
 	"\x0fpayment_request\x18\x01 \x01(\tR\x0epaymentRequest\x12\x1e\n" +
-	"\vmax_fee_sat\x18\x02 \x01(\x04R\tmaxFeeSat\"\x80\x01\n" +
+	"\vmax_fee_sat\x18\x02 \x01(\x04R\tmaxFeeSat\x12=\n" +
+	"\tliquidity\x18\x03 \x01(\v2\x1f.arkchannelrpc.PaymentLiquidityR\tliquidity\"L\n" +
+	"\x10PaymentLiquidity\x128\n" +
+	"\tavailable\x18\x01 \x03(\v2\x1a.arkchannelrpc.PaymentPartR\tavailable\"\x80\x01\n" +
 	"\x17RegisterIncomingPayment\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1d\n" +
 	"\n" +
 	"amount_sat\x18\x02 \x01(\x03R\tamountSat\x12#\n" +
-	"\rreserved_scid\x18\x03 \x01(\x04R\freservedScid\"\xc6\x01\n" +
+	"\rreserved_scid\x18\x03 \x01(\x04R\freservedScid\"\x9b\x02\n" +
 	"\x16PreparePaymentResponse\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12,\n" +
 	"\x12private_amount_sat\x18\x02 \x01(\x03R\x10privateAmountSat\x12\x17\n" +
 	"\afee_sat\x18\x03 \x01(\x03R\x06feeSat\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x04 \x01(\fR\tchannelId\x12#\n" +
-	"\rreserved_scid\x18\x05 \x01(\x04R\freservedScid\"m\n" +
+	"\rreserved_scid\x18\x05 \x01(\x04R\freservedScid\x120\n" +
+	"\x05parts\x18\x06 \x03(\v2\x1a.arkchannelrpc.PaymentPartR\x05parts\x12!\n" +
+	"\fpayment_addr\x18\a \x01(\fR\vpaymentAddr\"m\n" +
 	"\x14CancelPaymentRequest\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1a\n" +
 	"\bincoming\x18\x02 \x01(\bR\bincoming\x12\x16\n" +
@@ -1979,7 +2057,7 @@ func file_ark_channel_peer_proto_rawDescGZIP() []byte {
 }
 
 var file_ark_channel_peer_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_ark_channel_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_ark_channel_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_ark_channel_peer_proto_goTypes = []any{
 	(ChannelEventType)(0),                 // 0: arkchannelrpc.ChannelEventType
 	(*GetPeerInfoRequest)(nil),            // 1: arkchannelrpc.GetPeerInfoRequest
@@ -2001,47 +2079,52 @@ var file_ark_channel_peer_proto_goTypes = []any{
 	(*QuotePaymentResponse)(nil),          // 17: arkchannelrpc.QuotePaymentResponse
 	(*PreparePaymentRequest)(nil),         // 18: arkchannelrpc.PreparePaymentRequest
 	(*PrepareOutgoingPayment)(nil),        // 19: arkchannelrpc.PrepareOutgoingPayment
-	(*RegisterIncomingPayment)(nil),       // 20: arkchannelrpc.RegisterIncomingPayment
-	(*PreparePaymentResponse)(nil),        // 21: arkchannelrpc.PreparePaymentResponse
-	(*CancelPaymentRequest)(nil),          // 22: arkchannelrpc.CancelPaymentRequest
-	(*CancelPaymentResponse)(nil),         // 23: arkchannelrpc.CancelPaymentResponse
-	(*PeerMessageEnvelope)(nil),           // 24: arkchannelrpc.PeerMessageEnvelope
-	(*ChannelRecoveryPackage)(nil),        // 25: arkchannelrpc.ChannelRecoveryPackage
-	(*ArkChannel)(nil),                    // 26: arkchannelrpc.ArkChannel
+	(*PaymentLiquidity)(nil),              // 20: arkchannelrpc.PaymentLiquidity
+	(*RegisterIncomingPayment)(nil),       // 21: arkchannelrpc.RegisterIncomingPayment
+	(*PreparePaymentResponse)(nil),        // 22: arkchannelrpc.PreparePaymentResponse
+	(*CancelPaymentRequest)(nil),          // 23: arkchannelrpc.CancelPaymentRequest
+	(*CancelPaymentResponse)(nil),         // 24: arkchannelrpc.CancelPaymentResponse
+	(*PeerMessageEnvelope)(nil),           // 25: arkchannelrpc.PeerMessageEnvelope
+	(*ChannelRecoveryPackage)(nil),        // 26: arkchannelrpc.ChannelRecoveryPackage
+	(*ArkChannel)(nil),                    // 27: arkchannelrpc.ArkChannel
+	(*PaymentPart)(nil),                   // 28: arkchannelrpc.PaymentPart
 }
 var file_ark_channel_peer_proto_depIdxs = []int32{
 	7,  // 0: arkchannelrpc.SyncFundingRequest.register:type_name -> arkchannelrpc.ChannelTerms
 	8,  // 1: arkchannelrpc.SyncFundingRequest.bind_oor:type_name -> arkchannelrpc.ChannelVTXOBinding
 	9,  // 2: arkchannelrpc.SyncFundingRequest.install_backing:type_name -> arkchannelrpc.ChannelBacking
-	25, // 3: arkchannelrpc.SyncFundingRequest.install_recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
+	26, // 3: arkchannelrpc.SyncFundingRequest.install_recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
 	10, // 4: arkchannelrpc.SyncFundingRequest.apply_event:type_name -> arkchannelrpc.ChannelEvent
-	26, // 5: arkchannelrpc.SyncFundingResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	27, // 5: arkchannelrpc.SyncFundingResponse.channel:type_name -> arkchannelrpc.ArkChannel
 	0,  // 6: arkchannelrpc.ChannelEvent.event_type:type_name -> arkchannelrpc.ChannelEventType
 	12, // 7: arkchannelrpc.CooperativeCloseRPCRequest.sign:type_name -> arkchannelrpc.CooperativeCloseSign
-	26, // 8: arkchannelrpc.AbortCooperativeCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	27, // 8: arkchannelrpc.AbortCooperativeCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
 	19, // 9: arkchannelrpc.PreparePaymentRequest.outgoing:type_name -> arkchannelrpc.PrepareOutgoingPayment
-	20, // 10: arkchannelrpc.PreparePaymentRequest.incoming:type_name -> arkchannelrpc.RegisterIncomingPayment
-	1,  // 11: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:input_type -> arkchannelrpc.GetPeerInfoRequest
-	3,  // 12: arkchannelrpc.ArkChannelPeerService.GetChannelState:input_type -> arkchannelrpc.GetChannelStateRequest
-	5,  // 13: arkchannelrpc.ArkChannelPeerService.SyncFunding:input_type -> arkchannelrpc.SyncFundingRequest
-	11, // 14: arkchannelrpc.ArkChannelPeerService.CooperativeClose:input_type -> arkchannelrpc.CooperativeCloseRPCRequest
-	14, // 15: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:input_type -> arkchannelrpc.AbortCooperativeCloseRequest
-	16, // 16: arkchannelrpc.ArkChannelPeerService.QuotePayment:input_type -> arkchannelrpc.QuotePaymentRequest
-	18, // 17: arkchannelrpc.ArkChannelPeerService.PreparePayment:input_type -> arkchannelrpc.PreparePaymentRequest
-	22, // 18: arkchannelrpc.ArkChannelPeerService.CancelPayment:input_type -> arkchannelrpc.CancelPaymentRequest
-	2,  // 19: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:output_type -> arkchannelrpc.GetPeerInfoResponse
-	4,  // 20: arkchannelrpc.ArkChannelPeerService.GetChannelState:output_type -> arkchannelrpc.GetChannelStateResponse
-	6,  // 21: arkchannelrpc.ArkChannelPeerService.SyncFunding:output_type -> arkchannelrpc.SyncFundingResponse
-	13, // 22: arkchannelrpc.ArkChannelPeerService.CooperativeClose:output_type -> arkchannelrpc.CooperativeCloseRPCResponse
-	15, // 23: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:output_type -> arkchannelrpc.AbortCooperativeCloseResponse
-	17, // 24: arkchannelrpc.ArkChannelPeerService.QuotePayment:output_type -> arkchannelrpc.QuotePaymentResponse
-	21, // 25: arkchannelrpc.ArkChannelPeerService.PreparePayment:output_type -> arkchannelrpc.PreparePaymentResponse
-	23, // 26: arkchannelrpc.ArkChannelPeerService.CancelPayment:output_type -> arkchannelrpc.CancelPaymentResponse
-	19, // [19:27] is the sub-list for method output_type
-	11, // [11:19] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	21, // 10: arkchannelrpc.PreparePaymentRequest.incoming:type_name -> arkchannelrpc.RegisterIncomingPayment
+	20, // 11: arkchannelrpc.PrepareOutgoingPayment.liquidity:type_name -> arkchannelrpc.PaymentLiquidity
+	28, // 12: arkchannelrpc.PaymentLiquidity.available:type_name -> arkchannelrpc.PaymentPart
+	28, // 13: arkchannelrpc.PreparePaymentResponse.parts:type_name -> arkchannelrpc.PaymentPart
+	1,  // 14: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:input_type -> arkchannelrpc.GetPeerInfoRequest
+	3,  // 15: arkchannelrpc.ArkChannelPeerService.GetChannelState:input_type -> arkchannelrpc.GetChannelStateRequest
+	5,  // 16: arkchannelrpc.ArkChannelPeerService.SyncFunding:input_type -> arkchannelrpc.SyncFundingRequest
+	11, // 17: arkchannelrpc.ArkChannelPeerService.CooperativeClose:input_type -> arkchannelrpc.CooperativeCloseRPCRequest
+	14, // 18: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:input_type -> arkchannelrpc.AbortCooperativeCloseRequest
+	16, // 19: arkchannelrpc.ArkChannelPeerService.QuotePayment:input_type -> arkchannelrpc.QuotePaymentRequest
+	18, // 20: arkchannelrpc.ArkChannelPeerService.PreparePayment:input_type -> arkchannelrpc.PreparePaymentRequest
+	23, // 21: arkchannelrpc.ArkChannelPeerService.CancelPayment:input_type -> arkchannelrpc.CancelPaymentRequest
+	2,  // 22: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:output_type -> arkchannelrpc.GetPeerInfoResponse
+	4,  // 23: arkchannelrpc.ArkChannelPeerService.GetChannelState:output_type -> arkchannelrpc.GetChannelStateResponse
+	6,  // 24: arkchannelrpc.ArkChannelPeerService.SyncFunding:output_type -> arkchannelrpc.SyncFundingResponse
+	13, // 25: arkchannelrpc.ArkChannelPeerService.CooperativeClose:output_type -> arkchannelrpc.CooperativeCloseRPCResponse
+	15, // 26: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:output_type -> arkchannelrpc.AbortCooperativeCloseResponse
+	17, // 27: arkchannelrpc.ArkChannelPeerService.QuotePayment:output_type -> arkchannelrpc.QuotePaymentResponse
+	22, // 28: arkchannelrpc.ArkChannelPeerService.PreparePayment:output_type -> arkchannelrpc.PreparePaymentResponse
+	24, // 29: arkchannelrpc.ArkChannelPeerService.CancelPayment:output_type -> arkchannelrpc.CancelPaymentResponse
+	22, // [22:30] is the sub-list for method output_type
+	14, // [14:22] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_ark_channel_peer_proto_init() }
@@ -2074,7 +2157,7 @@ func file_ark_channel_peer_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ark_channel_peer_proto_rawDesc), len(file_ark_channel_peer_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   24,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
