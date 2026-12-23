@@ -84,4 +84,21 @@ func TestSpendingReservationStoreUpsertList(t *testing.T) {
 	got, err = store.ListReservedOutpoints(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []wire.OutPoint{opA, opB}, got)
+
+	// ReservationOwner reports the latest owner for a reserved outpoint
+	// and false for an unreserved one.
+	kind, gotOwner, found, err := store.ReservationOwner(ctx, opA)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, ownerKindOOROutgoing, kind)
+	require.Equal(t, newOwner, gotOwner)
+
+	_, _, found, err = store.ReservationOwner(
+		ctx, wire.OutPoint{
+			Hash:  chainhash.Hash{0xcc},
+			Index: 1,
+		},
+	)
+	require.NoError(t, err)
+	require.False(t, found)
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/serverconn"
+	"github.com/lightninglabs/wavelength/tapassets"
 	"github.com/lightninglabs/wavelength/unroll"
 	"github.com/lightninglabs/wavelength/unrollplan"
 	"github.com/lightninglabs/wavelength/vtxo"
@@ -134,6 +136,24 @@ type RPCServer struct {
 	// carrier float lease without booting a mailbox transport.
 	oorCarrierLeaseOverride func(context.Context, btcutil.Amount,
 		string) (*oor.OORCarrierLease, error)
+
+	// assetOORTransferBuilderOverride lets focused RPC tests substitute
+	// tapassets.BuildOORTransfer without booting a full Taproot Assets
+	// backend.
+	assetOORTransferBuilderOverride func(context.Context,
+		tapassets.OORTransferRequest) (*tapassets.OORTransfer, error)
+
+	// assetVTXOPieceDecoderOverride lets focused RPC tests substitute
+	// tapassets.DecodeAssetVTXOClaimInputs without constructing a signed
+	// Taproot Assets transfer package.
+	assetVTXOPieceDecoderOverride func([]byte, wire.OutPoint) (
+		[]tapassets.AssetVTXOClaimInput, error)
+
+	// assetCustomInputVerifierOverride lets focused RPC unit tests inject
+	// a custom pre-lease proof verifier instead of running the embedded
+	// Taproot Assets verifier against synthetic test fixtures. Nil in
+	// production.
+	assetCustomInputVerifierOverride customAssetInputVerifierFunc
 }
 
 // NewRPCServer creates a new RPCServer backed by the given Server.
@@ -240,6 +260,10 @@ func vtxoAdmissionCode(err error) codes.Code {
 	case errors.Is(err, vtxo.ErrChangeBelowMin):
 		return codes.OutOfRange
 
+	case errors.Is(err, round.ErrRoundAssemblyConflict),
+		errors.Is(err, round.ErrAssetDepositInFlight):
+		return codes.FailedPrecondition
+
 	default:
 		return codes.Internal
 	}
@@ -345,7 +369,8 @@ func classifyCustomOORInputs(inputs []*waverpc.CustomOORInput) ([]wire.OutPoint,
 			len(input.GetPkScript()) > 0 ||
 			len(input.GetExternalSignatures()) > 0 ||
 			input.GetPreserveSourceOwners() ||
-			len(input.GetPayoutSignatures()) > 0
+			len(input.GetPayoutSignatures()) > 0 ||
+			customInputHasAssetFields(input)
 		if explicit {
 			hasCustom = true
 		} else {
@@ -913,7 +938,7 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// Fetch boarding balance by querying the boarding store directly.
 	// Going through the wallet actor's Ask path would serialize this
 	// read behind any backlogged actor work — each tip-tick handler
-	// runs one ListUnspent per tip advance, and a slow backend can
+	// can run a ListUnspent scan, and a slow backend can
 	// keep that call in flight long enough to stall the mailbox while
 	// a GetBalance Ask sits queued behind it. The actor's
 	// handleGetBoardingBalance is a pure read of boarding lifecycle
@@ -935,44 +960,10 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// trusts the response, which is the same rationale that makes
 	// fetchBoardingBalance error-strict above.
 	if r.server.vtxoStore != nil {
-		// Only the Live subset is spendable; the other non-terminal
-		// states would overstate vtxo_balance_sat.
-		liveVTXOs, err := r.server.vtxoStore.ListLiveVTXOs(ctx)
+		err := r.fillVTXOBalances(ctx, resp)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch vtxo "+
-				"balance: %v", err)
+			return nil, err
 		}
-		resp.AssetBalances, err = liveAssetBalances(liveVTXOs)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch "+
-				"asset balances: %v", err)
-		}
-		resp.VtxoBalanceSat = int64(vtxo.SumSpendableBalance(liveVTXOs))
-		resp.VtxoPendingSat = int64(vtxo.SumPendingBalance(liveVTXOs))
-
-		// Exiting VTXOs aren't in ListLiveVTXOs; query them directly.
-		// Light skips the ancestry side table a balance never walks.
-		exiting, err := r.server.vtxoStore.ListVTXOsByStatusLight(
-			ctx, vtxo.VTXOStatusUnilateralExit,
-		)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "fetch "+
-				"exiting vtxo balance: %v", err)
-		}
-
-		// Exclude recovery-only exit targets (not wallet liquidity).
-		// Absent the exit-job store, no such targets exist.
-		exitSat := vtxo.SumBalance(exiting)
-		if r.server.ueStore != nil {
-			exitSat, err = sumWalletUnilateralExits(
-				ctx, exiting, r.server.ueStore,
-			)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal,
-					"sum exiting vtxo balance: %v", err)
-			}
-		}
-		resp.VtxoUnilateralExitSat = int64(exitSat)
 	}
 
 	// Fetch the confirmed balance of the backing on-chain wallet so
@@ -992,6 +983,64 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 		resp.VtxoBalanceSat
 
 	return resp, nil
+}
+
+// fillVTXOBalances populates the VTXO and asset balance fields of resp from
+// the VTXO store. Query errors are returned rather than zeroed, as a zero is
+// indistinguishable from "no VTXOs".
+func (r *RPCServer) fillVTXOBalances(ctx context.Context,
+	resp *waverpc.GetBalanceResponse) error {
+
+	// Only the Live subset is spendable; the other non-terminal
+	// states would overstate vtxo_balance_sat.
+	liveVTXOs, err := r.server.vtxoStore.ListLiveVTXOs(ctx)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch vtxo balance: %v",
+			err)
+	}
+	resp.VtxoBalanceSat = int64(vtxo.SumSpendableBalance(liveVTXOs))
+	resp.VtxoPendingSat = int64(vtxo.SumPendingBalance(liveVTXOs))
+
+	// Exiting VTXOs aren't in ListLiveVTXOs; query them directly.
+	// Light skips the ancestry side table a balance never walks.
+	exiting, err := r.server.vtxoStore.ListVTXOsByStatusLight(
+		ctx, vtxo.VTXOStatusUnilateralExit,
+	)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch exiting vtxo "+
+			"balance: %v", err)
+	}
+
+	// Exclude recovery-only exit targets (not wallet liquidity) from the
+	// asset view as well as the Bitcoin one, so the two agree on which
+	// exits are the wallet's. Absent the exit-job store, no such targets
+	// exist.
+	if r.server.ueStore != nil {
+		exiting, err = walletUnilateralExits(
+			ctx, exiting, r.server.ueStore,
+		)
+		if err != nil {
+			return status.Errorf(codes.Internal, "sum exiting "+
+				"vtxo balance: %v", err)
+		}
+	}
+
+	// Asset holdings that are live, pending a spend or exiting report
+	// under asset_balances, since their carriers are in no Bitcoin field.
+	resp.AssetBalances, err = assetBalances(
+		slices.Concat(liveVTXOs, exiting),
+	)
+	if err != nil {
+		return status.Errorf(codes.Internal, "fetch asset balances: %v",
+			err)
+	}
+
+	// Asset carriers are excluded: an asset exit pays its carrier to the
+	// asset wallet, not the on-chain wallet.
+	exitSat := vtxo.SumBitcoinBalance(exiting)
+	resp.VtxoUnilateralExitSat = int64(exitSat)
+
+	return nil
 }
 
 // fetchBoardingBalance populates the boarding-related fields of resp by
@@ -1063,23 +1112,23 @@ type exitJobLookup interface {
 		target wire.OutPoint) (*db.UnilateralExitJobRecord, error)
 }
 
-// sumWalletUnilateralExits sums unilateral-exit VTXOs that are wallet
-// inventory, excluding recovery-only targets (a non-standard exit policy,
-// e.g. a vHTLC refund) whose value is not spendable wallet liquidity.
-func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
-	jobs exitJobLookup) (btcutil.Amount, error) {
+// walletUnilateralExits returns the unilateral-exit VTXOs that are wallet
+// inventory, dropping recovery-only targets (a non-standard exit policy, e.g.
+// a vHTLC refund) whose value is not spendable wallet liquidity.
+func walletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
+	jobs exitJobLookup) ([]*vtxo.Descriptor, error) {
 
-	var total btcutil.Amount
+	var wallet []*vtxo.Descriptor
 	for _, desc := range exiting {
 		job, err := jobs.GetJob(ctx, desc.Outpoint)
 
 		// No job: standard wallet exit.
 		if errors.Is(err, db.ErrUnilateralExitJobNotFound) {
-			total += desc.Amount
+			wallet = append(wallet, desc)
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 
 		// Non-standard policy: recovery-only, not wallet value.
@@ -1087,10 +1136,24 @@ func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
 			continue
 		}
 
-		total += desc.Amount
+		wallet = append(wallet, desc)
 	}
 
-	return total, nil
+	return wallet, nil
+}
+
+// sumWalletUnilateralExits sums the Bitcoin value of the wallet's
+// unilateral-exit VTXOs, leaving out asset VTXOs, whose carrier the claim pays
+// to the asset wallet.
+func sumWalletUnilateralExits(ctx context.Context, exiting []*vtxo.Descriptor,
+	jobs exitJobLookup) (btcutil.Amount, error) {
+
+	wallet, err := walletUnilateralExits(ctx, exiting, jobs)
+	if err != nil {
+		return 0, err
+	}
+
+	return vtxo.SumBitcoinBalance(wallet), nil
 }
 
 // fetchUnconfirmedBoardingBalance sums zero-conf wallet UTXOs that pay to known
@@ -1928,16 +1991,25 @@ func (r *RPCServer) RefreshVTXOs(ctx context.Context,
 	}
 
 	// Send the refresh request to the wallet actor and await its
-	// response.
+	// response. AllowFreeAssetOnly is set strictly when resolveRefresh
+	// PreviewTargets admitted an asset-only selection inside the
+	// operator's free refresh window.
 	refreshReq := &wallet.RefreshVTXOsRequest{
-		TargetOutpoints: targets,
-		ForceRefresh:    true,
+		TargetOutpoints:    targets,
+		ForceRefresh:       true,
+		AllowFreeAssetOnly: !hasPlainBTCDescriptor(descs),
 	}
 	future := wRef.Ask(ctx, refreshReq)
 	result := future.Await(ctx)
 
 	refreshResp, err := result.Unpack()
 	if err != nil {
+		if errors.Is(err, round.ErrRoundAssemblyConflict) ||
+			errors.Is(err, round.ErrAssetDepositInFlight) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"%v", err)
+		}
+
 		return nil, status.Errorf(codes.Internal, "refresh request "+
 			"failed: %v", err)
 	}
@@ -2692,6 +2764,12 @@ func (r *RPCServer) leaveVTXOs(ctx context.Context,
 
 	leaveResp, err := result.Unpack()
 	if err != nil {
+		if errors.Is(err, round.ErrRoundAssemblyConflict) ||
+			errors.Is(err, round.ErrAssetDepositInFlight) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"%v", err)
+		}
+
 		return nil, status.Errorf(codes.Internal, "leave request "+
 			"failed: %v", err)
 	}
@@ -3245,6 +3323,9 @@ func (r *RPCServer) SendOOR(ctx context.Context, req *waverpc.SendOORRequest) (
 		return nil, status.Errorf(codes.InvalidArgument,
 			"admission_deadline_unix_nanos must not be negative")
 	}
+	if err := rejectPlainOORAssetFields(req.CustomInputs); err != nil {
+		return nil, err
+	}
 
 	if req.GetIdempotencyKey() != "" && !req.DryRun {
 		phaseStart := time.Now()
@@ -3722,6 +3803,9 @@ func (r *RPCServer) PrepareOOR(ctx context.Context,
 		return nil, status.Errorf(codes.InvalidArgument, "custom "+
 			"inputs are required")
 	}
+	if err := rejectPlainOORAssetFields(req.GetCustomInputs()); err != nil {
+		return nil, err
+	}
 	_, err := checkCooperativeIntent(
 		req.CustomInputs, []*waverpc.Output{req.Recipient}, false,
 	)
@@ -3893,6 +3977,11 @@ func (r *RPCServer) SignOORCustomInput(ctx context.Context,
 	if req.GetCustomInput() == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "custom "+
 			"input is required")
+	}
+	if err := rejectPlainOORAssetFields(
+		[]*waverpc.CustomOORInput{req.GetCustomInput()},
+	); err != nil {
+		return nil, err
 	}
 
 	if r.server.vtxoStore == nil {

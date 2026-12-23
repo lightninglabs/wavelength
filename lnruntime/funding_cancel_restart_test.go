@@ -119,9 +119,9 @@ func TestFundingCancelRestoredBacking(t *testing.T) {
 	point := backing.ChannelPoint
 	other := point
 	other.Index++
-	require.Error(t, f.CancelBacking(id, &other))
+	require.Error(t, f.CancelBacking(id, &other, nil))
 	require.Contains(t, notifier.virtualFunding, point.Hash)
-	require.NoError(t, f.CancelBacking(id, &point))
+	require.NoError(t, f.CancelBacking(id, &point, nil))
 	require.NotContains(t, notifier.virtualFunding, point.Hash)
 
 	// The peer acknowledgement was lost before FundingCanceled.
@@ -257,7 +257,7 @@ func TestFundingCancelStoredEvidence(t *testing.T) {
 				wallet:          &lnwallet.LightningWallet{},
 				localPendingIDs: ids,
 			}
-			err := f.CancelBacking(id, &point)
+			err := f.CancelBacking(id, &point, nil)
 			if tc.success {
 				require.NoError(t, err)
 				require.NotContains(t, f.localPendingIDs, id)

@@ -34,6 +34,12 @@ func TestUnknownWalletOutput(t *testing.T) {
 	t.Parallel()
 
 	rpcUnknownOutput := status.Error(codes.Unknown, "unknown output")
+
+	// lnd maps the wallet error to a legacy sentinel with the same text.
+	mappedMiss := status.Error(
+		codes.Unknown, "unknown output: unknown output",
+	)
+
 	tests := []struct {
 		name string
 		err  error
@@ -62,6 +68,30 @@ func TestUnknownWalletOutput(t *testing.T) {
 			name: "wrapped rpc unknown output",
 			err:  fmt.Errorf("release: %w", rpcUnknownOutput),
 			want: true,
+		},
+		{
+			name: "lnd mapped rpc unknown output",
+			err:  mappedMiss,
+			want: true,
+		},
+		{
+			name: "wrapped lnd mapped rpc unknown output",
+			err:  fmt.Errorf("release: %w", mappedMiss),
+			want: true,
+		},
+		{
+			name: "mapped message with different rpc code",
+			err: status.Error(
+				codes.Internal,
+				"unknown output: unknown output",
+			),
+		},
+		{
+			name: "rpc message with extra context",
+			err: status.Error(
+				codes.Unknown,
+				"read failed: unknown output: unknown output",
+			),
 		},
 		{
 			name: "ownership mismatch",

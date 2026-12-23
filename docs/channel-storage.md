@@ -15,7 +15,7 @@ filesystem VFS. Failure to open persistent storage prevents channel startup.
 
 The existing application database continues to hold Ark lifecycle and source
 recovery records. These coordinate OOR funding and materialization with LND;
-they do not replace its commitment or payment records. SwapDK shares one native channel database and switch across its Ark peers;
+they do not replace its commitment or payment records. The swap server shares one native channel database and switch across its Ark peers;
 lookups and commands remain bound to the authenticated peer. The public lnd
 node still has its own database and switch.
 

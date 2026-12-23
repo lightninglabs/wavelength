@@ -16,7 +16,7 @@ import (
 // bounded by the FSM's cumulative retry-window cap — until the transient
 // condition clears and the transfer recovers), while every other rejection,
 // unspecified included, stays terminal. This is the
-// server-reject-to-client-retry link behind the darepo-client#938 fix:
+// server-reject-to-client-retry link behind the retryable-rejection fix:
 // paired with oor.TestHandleOutboxError (retryable OutboxError re-drives
 // instead of failing), it shows a transient rejection recovers rather than
 // wedging.

@@ -222,7 +222,7 @@ const (
 	// has been determined.
 	SendRail_SEND_RAIL_UNSPECIFIED SendRail = 0
 	// SEND_RAIL_OFFCHAIN_UNKNOWN is used when the wallet can parse the
-	// invoice locally but the swapserver has not supplied a quote that
+	// invoice locally but the swap server has not supplied a quote that
 	// distinguishes same-Ark settlement from Lightning settlement.
 	SendRail_SEND_RAIL_OFFCHAIN_UNKNOWN SendRail = 1
 	// SEND_RAIL_IN_ARK is same-Ark peer-to-peer settlement, where the
@@ -972,7 +972,7 @@ type CreateResponse struct {
 	// recovered_oor_events is the number of OOR recipient events processed
 	// during recovery.
 	RecoveredOorEvents uint32 `protobuf:"varint,8,opt,name=recovered_oor_events,json=recoveredOorEvents,proto3" json:"recovered_oor_events,omitempty"`
-	// Recovery counts for validated swapserver rows and daemon jobs.
+	// Recovery counts for validated swap server rows and daemon jobs.
 	RecoveredVhtlcs       uint32 `protobuf:"varint,9,opt,name=recovered_vhtlcs,json=recoveredVhtlcs,proto3" json:"recovered_vhtlcs,omitempty"`
 	RecoveredVhtlcRefunds uint32 `protobuf:"varint,10,opt,name=recovered_vhtlc_refunds,json=recoveredVhtlcRefunds,proto3" json:"recovered_vhtlc_refunds,omitempty"`
 	RecoveredVhtlcClaims  uint32 `protobuf:"varint,11,opt,name=recovered_vhtlc_claims,json=recoveredVhtlcClaims,proto3" json:"recovered_vhtlc_claims,omitempty"`

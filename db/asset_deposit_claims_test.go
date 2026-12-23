@@ -61,3 +61,37 @@ func TestAssetDepositClaimLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
+
+// TestDeleteAssetDepositClaim checks that a pending claim can be removed,
+// that a confirmed claim stays, and that removing a missing claim is a no-op.
+func TestDeleteAssetDepositClaim(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newTestAssetDepositStore(t)
+	require.NoError(t, store.DeleteAssetDepositClaim(ctx, "alice-1"))
+
+	for _, id := range []string{"alice-1", "bob-1"} {
+		_, err := store.CreateAssetDeposit(
+			ctx, testAssetDepositRequest(t, id),
+		)
+		require.NoError(t, err)
+		_, err = store.CreateAssetDepositClaim(
+			ctx, id,
+			chainhash.HashH(
+				[]byte(id),
+			),
+		)
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.MarkAssetDepositClaimed(ctx, "bob-1"))
+
+	require.NoError(t, store.DeleteAssetDepositClaim(ctx, "alice-1"))
+	_, err := store.GetAssetDepositClaim(ctx, "alice-1")
+	require.ErrorIs(t, err, ErrAssetDepositClaimNotFound)
+
+	require.NoError(t, store.DeleteAssetDepositClaim(ctx, "bob-1"))
+	claim, err := store.GetAssetDepositClaim(ctx, "bob-1")
+	require.NoError(t, err)
+	require.Equal(t, AssetDepositClaimed, claim.Status)
+}

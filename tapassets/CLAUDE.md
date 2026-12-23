@@ -48,7 +48,9 @@ packages for restart recovery.
 - `BatchAnchorRequest` / `BatchAnchorCommit` / `BatchAnchorScript` — The
   request describing the asset move (sources, amount, cosigners, sweep leaf,
   output index), the sealed result, and the derived batch output script with
-  its internal key, signing tweak, and Taproot Asset commitment root.
+  its internal key, signing tweak, and Taproot Asset commitment root. The tree
+  materializer takes only the commitment root and derives every node's tweak
+  with `tree.AssetSigningTweak`, the rule the client checks.
 - `BatchAnchorSource` / `BatchAnchorChange` — One confirmed asset input
   (proof file, anchor outpoint, verifier), and the optional surplus output
   returned to the operator's asset wallet via `DeriveBatchAnchorChange`.
@@ -182,7 +184,10 @@ packages for restart recovery.
   step must anchor in the commitment transaction or on the client's tree
   path. Deposits from other clients are not in this wallet, so their anchor
   inventory comes from `customanchor.DeriveConfirmedProofInventory`, and the
-  backend only verifies the confirmed proof chain.
+  backend only verifies the confirmed proof chain. Each step's tapd
+  inclusion proof is what binds the input asset root, which the tree's tweak
+  hashes, to the real commitment leaf, so an operator cannot hide a script
+  beside the commitment inside that root.
 - **Custom spend tx-context is stamped before asset commitment.**
   `OORAssetInput.CustomSpend` must bind to `Checkpoint.SpentVTXO.Output.PkScript`
   (`VerifyBindsToPkScript`), rejects mixed block-height and timestamp locktimes

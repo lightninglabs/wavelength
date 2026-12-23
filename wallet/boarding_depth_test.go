@@ -3,9 +3,12 @@ package wallet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -193,4 +196,113 @@ func TestUnconfirmedBoardingBalanceBelowOperatorDepth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, btcutil.Amount(7_000), total)
 	require.Equal(t, 1, count)
+}
+
+// expectScan queues the result of the wallet's next ListUnspent calls.
+func expectScan(fix *eagerBoardFixture, utxos ...*Utxo) *mock.Call {
+	return fix.backend.On(
+		"ListUnspent", mock.Anything, int32(MinBoardingConfs),
+		int32(MaxConfsForListUnspent),
+	).Return(utxos, nil)
+}
+
+// idleTicks runs n ticks at an unchanged tip and returns the 1-based ticks
+// that scanned the backend.
+func idleTicks(t *testing.T, fix *eagerBoardFixture, n int) []int {
+	t.Helper()
+
+	var scans []int
+	for i := 1; i <= n; i++ {
+		before := countMockListUnspentCalls(fix.backend)
+		res := fix.wallet.handleProcessTipTick(t.Context())
+		require.True(t, res.IsOk())
+		if countMockListUnspentCalls(fix.backend) != before {
+			scans = append(scans, i)
+		}
+	}
+
+	return scans
+}
+
+// TestBoardingUtxoDetectedWhenBackendLagsEpoch checks that a deposit the
+// backing wallet has not yet indexed when the block epoch arrives is still
+// detected, without waiting for another block, whichever rescan first sees it,
+// and that an eager wallet then joins a round once.
+func TestBoardingUtxoDetectedWhenBackendLagsEpoch(t *testing.T) {
+	t.Parallel()
+
+	for missed := range tipRescanTicks {
+		t.Run(fmt.Sprintf("missed=%d", missed+1), func(t *testing.T) {
+			t.Parallel()
+
+			fix := newEagerBoardFixture(t, true)
+			utxo := takeListUnspent(t, fix)
+			expectScan(fix).Times(missed + 1)
+			expectScan(fix, utxo)
+
+			// The first scan misses the deposit, but the tip is
+			// still processed at once.
+			tick(t, fix, 101)
+			require.Equal(
+				t, int32(101),
+				fix.wallet.processedTipHeight.Load(),
+			)
+
+			found := tipRescanTicks[missed]
+			idleTicks(t, fix, found-1)
+			fix.store.AssertNotCalled(
+				t, "InsertBoardingIntents", mock.Anything,
+				mock.Anything,
+			)
+			idleTicks(t, fix, 1)
+			fix.store.AssertNumberOfCalls(
+				t, "InsertBoardingIntents", 1,
+			)
+
+			// Later rescans see the same deposit and leave it.
+			idleTicks(t, fix, 30)
+			fix.store.AssertNumberOfCalls(
+				t, "InsertBoardingIntents", 1,
+			)
+			require.Eventually(t, func() bool {
+				return fix.roundActor.TriggerBoardCalls() == 1
+			}, 2*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+// TestTipRescanSchedule checks that a tip is rescanned only on the ticks in
+// tipRescanTicks, that the next block starts the schedule again, and that each
+// block resumes boarding sweeps at its first scan and not on the rescans.
+func TestTipRescanSchedule(t *testing.T) {
+	t.Parallel()
+
+	fix := newEagerBoardFixture(t, false)
+	takeListUnspent(t, fix)
+	expectScan(fix)
+
+	// The handler only checks that the sweep dependencies are set.
+	fix.wallet.sweepStore = struct{ BoardingSweepStore }{}
+	fix.wallet.sweepSigner = struct{ SweepSigner }{}
+	self := actor.NewChannelTellOnlyRef[WalletMsg]("test-wallet-self", 64)
+	fix.wallet.selfRef = self
+	requireOneResume := func() {
+		msg, ok := self.AwaitMessage(time.Second)
+		require.True(t, ok)
+		require.IsType(t, &ResumeBoardingSweepsRequest{}, msg)
+		require.Empty(t, self.Messages())
+	}
+
+	tick(t, fix, 101)
+	requireOneResume()
+	require.Equal(t, tipRescanTicks, idleTicks(t, fix, 60))
+
+	// A block that arrives partway through restarts the schedule.
+	tick(t, fix, 102)
+	requireOneResume()
+	require.Equal(t, tipRescanTicks[:2], idleTicks(t, fix, 5))
+	tick(t, fix, 103)
+	requireOneResume()
+	require.Equal(t, tipRescanTicks, idleTicks(t, fix, 60))
+	require.Empty(t, self.Messages())
 }

@@ -255,19 +255,16 @@ func validateExpiryFragment(fragment Ancestry) error {
 		)
 	}
 
+	// An asset batch output is tweaked by the same rule the round-time
+	// check applies to every asset tree node.
 	rootTweak := fragment.TreePath.SweepTapscriptRoot
 	if len(fragment.TreePath.BatchAssetRoot) > 0 {
-		if len(fragment.TreePath.BatchAssetRoot) != chainhash.HashSize {
-			return invalidBatchExpiry(
-				"batch asset root must be %d bytes, got %d",
-				chainhash.HashSize,
-				len(fragment.TreePath.BatchAssetRoot),
-			)
+		rootTweak, err = tree.AssetSigningTweak(
+			sweepRoot[:], fragment.TreePath.BatchAssetRoot,
+		)
+		if err != nil {
+			return invalidBatchExpiry("batch asset root: %v", err)
 		}
-		var assetRoot chainhash.Hash
-		copy(assetRoot[:], fragment.TreePath.BatchAssetRoot)
-		composedRoot := arkscript.TapBranchHash(sweepRoot, assetRoot)
-		rootTweak = composedRoot[:]
 	}
 
 	finalKey, err := tree.ComputeFinalKey(

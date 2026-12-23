@@ -231,6 +231,11 @@ jobs:
         env:
           GOWORK: off
 
+      - name: Check Lean asset model and vector conformance
+        run: ./formal/lean/assets/check.sh
+        env:
+          GOWORK: off
+
   ########################
   # TLA+ formal model check
   ########################

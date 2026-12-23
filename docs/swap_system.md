@@ -24,7 +24,7 @@ A swap is a four-party affair, even though the user only ever sees two of them.
 |-------|-----------|----------------|
 | **The client** (`waved`) | The user's daemon. Holds the wallet, derives keys, drives the swap FSM. | This repo. |
 | **The swap server** (`swapd`) | The bridge between Lightning and Ark. Intercepts Lightning HTLCs, funds vHTLCs, pays invoices. | Operator infrastructure (separate repo). |
-| **The Ark operator** (`lumosd`) | The Ark service provider. Runs rounds, and — crucially for us — runs **the indexer**, the authoritative record of which virtual outputs exist. | Operator infrastructure (separate repo). |
+| **The Ark operator** | The Ark service provider. Runs rounds, and — crucially for us — runs **the indexer**, the authoritative record of which virtual outputs exist. | Operator infrastructure (separate repo). |
 | **The counterparty** | A Lightning node paying the invoice, *or* another client of the same Ark. | Anywhere. |
 
 The single most important idea in this document is that the swap server and the
@@ -262,7 +262,7 @@ sequenceDiagram
     participant U as User / CLI
     participant C as Client (waved)
     participant S as swapd (swap server)
-    participant A as lumosd + indexer
+    participant A as Ark operator + indexer
     participant L as Lightning payer
 
     U->>C: wave recv --offchain --amt N
@@ -345,7 +345,7 @@ sequenceDiagram
     participant U as User / CLI
     participant C as Client (waved)
     participant S as swapd (swap server)
-    participant A as lumosd + indexer
+    participant A as Ark operator + indexer
     participant P as Lightning payee
 
     U->>C: wave send <invoice> --offchain
@@ -552,19 +552,19 @@ flowchart TD
 ### 5.7 The server runs the same playbook in mirror
 
 None of this would be safe if only the client armed a lifeboat. The swap server
-arms its own recovery rows symmetrically (swapdk-server #43): on an out-swap it
+arms its own recovery rows symmetrically: on an out-swap it
 arms a refund-without-receiver row so it can reclaim the funding it advanced if
 the client never claims, and on an in-swap it arms a claim row *before it pays
 the Lightning invoice* so it can always collect the vHTLC it is about to earn.
 The same off-chain-first discipline governs the server: it co-signs the client's
 immediate cooperative refund only when it has terminally failed the payment and
 holds no preimage, and it checks that the outpoint, amount, policy template, and
-spend path all match the Refund leaf exactly before it signs (swapdk-server #55)
+spend path all match the Refund leaf exactly before it signs
 — it will never sign a refund once a preimage exists, because then the right
 outcome is a claim, not a refund. Payments it cannot make atomically, such as AMP
-invoices, it fails fast into that same refund path (swapdk-server #67) rather
+invoices, it fails fast into that same refund path rather
 than spinning, and an out-swap with no liquidity to fund the vHTLC fails the held
-Lightning HTLC immediately (swapdk-server #59) instead of stranding the payer
+Lightning HTLC immediately instead of stranding the payer
 until the invoice expires.
 
 ### 5.8 Where a recovered swap ends up
@@ -794,7 +794,7 @@ Everything the client asks of the **operator's indexer** (via the daemon) is a
 proof-gated query — chiefly `ListVTXOsByScripts`, reached through
 `FindLiveVTXOByPkScript` → `GetIndexedVTXOByPkScript`
 (waved/rpc_swap_lookup.go) → `indexer.ListVTXOsByScriptsTaproot`. The indexer
-is not part of `swapd`; it belongs to `lumosd`. That separation — the swap server
+is not part of `swapd`; it belongs to the Ark operator. That separation — the swap server
 funds, but the operator's indexer witnesses — is the defining structure of the
 receive path.
 

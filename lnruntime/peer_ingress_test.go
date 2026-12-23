@@ -18,7 +18,6 @@ import (
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // TestPeerMessageIngressDefersLNDUntilCommit proves mailbox ingress only
@@ -66,7 +65,7 @@ func TestPeerMessageIngressDefersLNDUntilCommit(t *testing.T) {
 	})
 	payload, err := MarshalPeerMessage(lnwire.NewPing(11))
 	require.NoError(t, err)
-	body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+	body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 	require.NoError(t, err)
 	envelope := &mailboxpb.Envelope{Body: body}
 
@@ -160,7 +159,9 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 
 				switch message.(type) {
 				case *lnwire.OpenChannel:
-					return errDuplicateFundingOpen
+					// A consumed duplicate open returns
+					// nil and does not block the lane.
+					return nil
 
 				case *lnwire.FundingSigned:
 					attempts++
@@ -203,7 +204,7 @@ func TestPeerMessageIngressParksOrderedLane(t *testing.T) {
 	} {
 		payload, err := MarshalPeerMessage(message)
 		require.NoError(t, err)
-		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+		body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 		require.NoError(t, err)
 		err = store.ExecTx(
 			t.Context(), false,
@@ -310,7 +311,7 @@ func TestPeerMessageIngressIsolatesChannelLanes(t *testing.T) {
 			ChanID: channelID, FeePerKw: fee,
 		})
 		require.NoError(t, err)
-		body, err := anypb.New(&wrapperspb.BytesValue{Value: payload})
+		body, err := anypb.New(PeerEvent{Payload: payload}.Envelope())
 		require.NoError(t, err)
 		require.NoError(
 			t,
@@ -376,18 +377,33 @@ func TestPeerMessageLaneRejectsUnsupportedMessages(t *testing.T) {
 }
 
 // TestPeerMessageLaneNativeFunding keeps both sides of lnd's opening
-// handshake in the funding FIFO, but excludes the retired custom protocol.
+// handshake in ordered funding FIFOs, but excludes the retired custom protocol.
 func TestPeerMessageLaneNativeFunding(t *testing.T) {
 	t.Parallel()
 
 	for _, message := range []lnwire.Message{
 		&lnwire.OpenChannel{}, &lnwire.AcceptChannel{},
-		&lnwire.FundingCreated{}, &lnwire.FundingSigned{},
-		&lnwire.ChannelReady{}, &lnwire.Warning{}, &lnwire.Error{},
+		&lnwire.FundingCreated{}, &lnwire.Warning{}, &lnwire.Error{},
 	} {
 		lane, supported := peerMessageLane("test-peer", message)
 		require.True(t, supported)
 		require.Equal(t, "test-peer:funding", lane)
+	}
+
+	// funding_signed and channel_ready share a per-channel lane, so a
+	// channel_ready that lnd parks cannot hold the shared one.
+	id := lnwire.ChannelID{1}
+	for _, message := range []lnwire.Message{
+		&lnwire.FundingSigned{
+			ChanID: id,
+		},
+		&lnwire.ChannelReady{
+			ChanID: id,
+		},
+	} {
+		lane, supported := peerMessageLane("test-peer", message)
+		require.True(t, supported)
+		require.Equal(t, "test-peer:funding:"+id.String(), lane)
 	}
 
 	message, err := lnwire.NewCustom(42069, []byte{1})
@@ -410,4 +426,101 @@ func TestPeerMessageRetryPolicyNeverAdvances(t *testing.T) {
 		require.Positive(t, delay)
 		require.LessOrEqual(t, delay, peerMessageMaxRetryDelay)
 	}
+}
+
+// TestPeerMessageIngressKeepsReestablishReply proves the reply mark survives
+// the durable ingress queue, and that a reply shares its channel's FIFO lane
+// with plain channel_reestablish messages and commitment updates.
+func TestPeerMessageIngressKeepsReestablishReply(t *testing.T) {
+	t.Parallel()
+
+	rawStore := db.NewTestDB(t)
+	actorQueries := adsqlc.New(rawStore.DB)
+	actorDB := db.NewTransactionExecutor(
+		rawStore.BaseDB,
+		func(tx *sql.Tx) actordelivery.ActorDeliveryQueries {
+			return actorQueries.WithTx(tx)
+		},
+		btclog.Disabled,
+	)
+	store := actordelivery.NewTxAwareActorDeliveryStore(
+		actorDB, rawStore.BaseDB, clock.NewDefaultClock(),
+	)
+
+	handled := make(chan lnwire.Message, 2)
+	ingress, err := NewPeerMessageIngress(PeerMessageIngressConfig{
+		ActorID: "test-peer-ingress-reply",
+		Store:   store,
+		Handler: func(_ context.Context, message lnwire.Message) error {
+			handled <- message
+
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(
+			context.Background(), 5*time.Second,
+		)
+		defer cancel()
+
+		require.NoError(t, ingress.StopAndWait(ctx))
+	})
+
+	id := lnwire.ChannelID{7}
+	reestablish := &lnwire.ChannelReestablish{
+		ChanID:                    id,
+		NextLocalCommitHeight:     4,
+		LocalUnrevokedCommitPoint: testIntentKey(t).PubKey(),
+	}
+	dispatch := ingress.Dispatcher()
+	for _, reply := range []bool{true, false} {
+		payload, err := MarshalPeerMessage(reestablish)
+		require.NoError(t, err)
+		body, err := anypb.New(
+			PeerEvent{
+				Payload: payload, ReestablishReply: reply,
+			}.Envelope(),
+		)
+		require.NoError(t, err)
+		err = store.ExecTx(
+			t.Context(), false,
+			func(txCtx context.Context,
+				_ actor.DeliveryStore) error {
+
+				return dispatch(txCtx, &mailboxpb.Envelope{
+					Body: body,
+				})
+			},
+		)
+		require.NoError(t, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, wantReply := range []bool{true, false} {
+		select {
+		case message := <-handled:
+			_, reply := message.(*ReestablishReply)
+			require.Equal(t, wantReply, reply)
+
+		case <-ctx.Done():
+			t.Fatal("staged reestablish was not handled")
+		}
+	}
+
+	replyLane, supported := peerMessageLane(
+		"test-peer", &ReestablishReply{
+			ChannelReestablish: reestablish,
+		},
+	)
+	require.True(t, supported)
+	plainLane, _ := peerMessageLane("test-peer", reestablish)
+	updateLane, _ := peerMessageLane(
+		"test-peer", &lnwire.UpdateFee{
+			ChanID: id,
+		},
+	)
+	require.Equal(t, plainLane, replyLane)
+	require.Equal(t, updateLane, replyLane)
 }

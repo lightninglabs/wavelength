@@ -2,7 +2,6 @@ package lnruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -14,7 +13,6 @@ import (
 	fn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/tlv"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -54,6 +52,7 @@ type PeerMessageIngress struct {
 type peerMessageIngressMsg struct {
 	actor.BaseMessage
 
+	// Payload is one serialized PeerMessageEnvelope.
 	Payload []byte
 	Lane    string
 }
@@ -119,17 +118,14 @@ func (b *peerMessageIngressBehavior) Receive(ctx context.Context,
 	msg *peerMessageIngressMsg,
 	ax actor.Exec[struct{}]) fn.Result[struct{}] {
 
-	message, err := UnmarshalPeerMessage(msg.Payload)
+	message, err := UnmarshalPeerEnvelope(msg.Payload)
 	if err != nil {
 		return fn.Err[struct{}](
 			fmt.Errorf("decode durable lnd peer message: %w", err),
 		)
 	}
-	// A repeated open cannot replace the peer's existing reservation.
-	// Consume only that exact rejection; every other error parks the lane.
-	_, open := message.(*lnwire.OpenChannel)
 	err = b.handler(ctx, message)
-	if err != nil && !(open && errors.Is(err, errDuplicateFundingOpen)) {
+	if err != nil {
 		return fn.Err[struct{}](
 			fmt.Errorf("handle durable lnd peer message: %w", err),
 		)
@@ -228,17 +224,13 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 		if i == nil || i.durable == nil {
 			return fmt.Errorf("lnd peer ingress is not initialized")
 		}
-		if env == nil || env.Body == nil {
+		if env == nil {
 			return fmt.Errorf("lnd peer event body is required")
 		}
 
-		body := &wrapperspb.BytesValue{}
-		if err := env.Body.UnmarshalTo(body); err != nil {
-			return fmt.Errorf("decode lnd peer event body: %w", err)
-		}
-		message, err := UnmarshalPeerMessage(body.Value)
+		message, err := DecodePeerMessageBody(env.Body)
 		if err != nil {
-			return fmt.Errorf("decode lnd peer message: %w", err)
+			return err
 		}
 		lane, supported := peerMessageLane(i.actorID, message)
 		if !supported {
@@ -256,7 +248,7 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 		}
 
 		return i.durable.Ref().Tell(ctx, &peerMessageIngressMsg{
-			Payload: append([]byte(nil), body.Value...),
+			Payload: append([]byte(nil), env.Body.GetValue()...),
 			Lane:    lane,
 		})
 	}
@@ -268,9 +260,20 @@ func (i *PeerMessageIngress) Dispatcher() serverconn.EnvelopeDispatcher {
 func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	switch message := message.(type) {
 	case *lnwire.OpenChannel, *lnwire.AcceptChannel,
-		*lnwire.FundingCreated, *lnwire.FundingSigned,
-		*lnwire.ChannelReady, *lnwire.Warning, *lnwire.Error:
+		*lnwire.FundingCreated, *lnwire.Warning, *lnwire.Error:
 		return actorID + ":funding", true
+
+	// lnd parks channel_ready until the channel's backing is confirmed,
+	// which can take minutes. It gets its own lane, shared with the
+	// funding_signed it must follow, so it cannot hold up the peer's other
+	// funding messages.
+	// funding_signed no longer orders against warning and error; lnd
+	// reaches the same reservation state in either order.
+	case *lnwire.FundingSigned:
+		return peerMessageFundingLane(actorID, message.ChanID), true
+
+	case *lnwire.ChannelReady:
+		return peerMessageFundingLane(actorID, message.ChanID), true
 
 	case lnwire.LinkUpdater:
 		return peerMessageChannelLane(
@@ -280,6 +283,9 @@ func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	case *lnwire.ChannelReestablish:
 		return peerMessageChannelLane(actorID, message.ChanID), true
 
+	case *ReestablishReply:
+		return peerMessageChannelLane(actorID, message.ChanID), true
+
 	case *lnwire.Ping, *lnwire.Pong, *lnwire.NodeAnnouncement1,
 		*lnwire.ChannelAnnouncement1, *lnwire.ChannelUpdate1:
 		return actorID + ":control", true
@@ -287,6 +293,12 @@ func peerMessageLane(actorID string, message lnwire.Message) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// peerMessageFundingLane returns the FIFO key for one channel's funding_signed
+// and channel_ready.
+func peerMessageFundingLane(actorID string, channelID lnwire.ChannelID) string {
+	return actorID + ":funding:" + channelID.String()
 }
 
 // peerMessageChannelLane returns one stable per-channel FIFO key.

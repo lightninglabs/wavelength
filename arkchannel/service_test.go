@@ -627,3 +627,184 @@ func TestServiceResumeIsolatesChannelFailures(t *testing.T) {
 }
 
 var _ FundingFinalizationSource = (*staticFundingFinalizationSource)(nil)
+
+// stubClientHandlers returns a complete client handler set whose callbacks
+// succeed without side effects, so a test can replace only the ones it needs.
+func stubClientHandlers() ActionHandlers {
+	return ActionHandlers{
+		ConfirmBacking: func(chainhash.Hash) error {
+			return nil
+		},
+		CancelChannel: func(context.Context, ID, Terms, VTXOBinding,
+			*Backing, string) error {
+
+			return nil
+		},
+		NegotiateChannel: func(context.Context, ID, Terms,
+			VTXOBinding) error {
+
+			return nil
+		},
+		PrepareChannelRecovery: func(context.Context, ID, Terms,
+			VTXOBinding) error {
+
+			return nil
+		},
+		ValidatePreparedOOR: func(context.Context, Terms,
+			VTXOBinding) error {
+
+			return nil
+		},
+		HandoffChannel: func(wire.OutPoint) error {
+			return nil
+		},
+		EnsureForceCloseChannel: func(wire.OutPoint) error {
+			return nil
+		},
+		NegotiateCooperativeClose: func(context.Context, ID, Terms,
+			VTXOBinding, Backing, CooperativeCloseRequest) error {
+
+			return nil
+		},
+		PublishCooperativeClose: func(context.Context, ID, Terms,
+			VTXOBinding, CooperativeClose) error {
+
+			return nil
+		},
+		FinalizeCooperativeClose: func(context.Context, ID, Terms,
+			Backing, VTXOBinding, CooperativeCloseRequest,
+			CooperativeClose) error {
+
+			return nil
+		},
+	}
+}
+
+// TestServiceReportsPostPONRFailureOnce proves the commit gate records a
+// post-PONR OOR failure as an unknown outcome and reports it once, instead of
+// failing every later replay of the same terminal session.
+func TestServiceReportsPostPONRFailureOnce(t *testing.T) {
+	t.Parallel()
+
+	coordinator, err := NewCoordinator(newMemoryStore())
+	require.NoError(t, err)
+	terms := testTerms(t, KindPromotion)
+	_, err = coordinator.Request(t.Context(), terms)
+	require.NoError(t, err)
+	binding := testBinding(terms)
+	backing := testBacking(t, terms, binding)
+	for _, event := range []Event{
+		&BindVTXO{
+			Binding: binding,
+		},
+		&BackingSigned{
+			Backing: backing,
+		},
+		&FundingFinalized{
+			Party: PartyClient,
+		},
+	} {
+		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
+		require.NoError(t, err)
+	}
+
+	// The OOR session failed after the operator co-signed it, so every
+	// observation returns the same post-PONR failure.
+	commits := 0
+	handlers := stubClientHandlers()
+	handlers.CommitPreparedOOR = func(context.Context, ID, Terms,
+		VTXOBinding) error {
+
+		commits++
+
+		return fmt.Errorf("observe session: %w", ErrOORPostPONRFailure)
+	}
+	service, err := NewService(PartyClient, coordinator, handlers)
+	require.NoError(t, err)
+
+	_, err = service.ApplyPeerEvent(
+		t.Context(), terms.ID, &FundingFinalized{
+			Party: PartyHub,
+		},
+	)
+	require.ErrorIs(t, err, ErrOORPostPONRFailure)
+	require.Equal(t, 1, commits)
+
+	record, err := service.GetChannel(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, PhaseBackingReady, record.Snapshot.Phase)
+	require.True(t, record.Snapshot.OORUnresolved)
+
+	// Later replays still observe the session and keep failing, so a
+	// resume worker retries until an incoming self-transfer resolves
+	// it, but they do not record the outcome again.
+	for range 2 {
+		_, err = service.ResumeChannelAction(t.Context(), terms.ID)
+		require.ErrorIs(t, err, ErrOORPostPONRFailure)
+		require.ErrorContains(t, err, "awaiting resolution")
+	}
+	require.Equal(t, 3, commits)
+	unchanged, err := service.GetChannel(t.Context(), terms.ID)
+	require.NoError(t, err)
+	require.Equal(t, record.Revision, unchanged.Revision)
+	require.ErrorIs(t, service.Resume(t.Context()), ErrOORPostPONRFailure)
+	require.Equal(t, 4, commits)
+
+	// Any other observation error is still reported.
+	handlers.CommitPreparedOOR = func(context.Context, ID, Terms,
+		VTXOBinding) error {
+
+		return fmt.Errorf("OOR actor unavailable")
+	}
+	require.NoError(t, service.SetHandlers(handlers))
+	_, err = service.ResumeChannelAction(t.Context(), terms.ID)
+	require.ErrorContains(t, err, "OOR actor unavailable")
+}
+
+// TestCooperativeCloseFailedRequiresLocalClientEvidence proves only the
+// client's own close OOR can assert a pre-PONR close failure.
+func TestCooperativeCloseFailedRequiresLocalClientEvidence(t *testing.T) {
+	t.Parallel()
+
+	terms := testTerms(t, KindPromotion)
+	failed := &CooperativeCloseFailed{}
+	for _, tc := range []struct {
+		party  Party
+		origin eventOrigin
+		ok     bool
+	}{
+		{
+			party:  PartyClient,
+			origin: eventOriginLocal,
+			ok:     true,
+		},
+		{
+			party:  PartyClient,
+			origin: eventOriginPeer,
+		},
+		{
+			party:  PartyHub,
+			origin: eventOriginLocal,
+		},
+		{
+			party:  PartyHub,
+			origin: eventOriginPeer,
+		},
+	} {
+		coordinator, err := NewCoordinator(newMemoryStore())
+		require.NoError(t, err)
+		_, err = coordinator.Request(t.Context(), terms)
+		require.NoError(t, err)
+		service, err := NewService(tc.party, coordinator)
+		require.NoError(t, err)
+
+		err = service.authorizeEvent(
+			t.Context(), terms.ID, failed, tc.origin,
+		)
+		if tc.ok {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
+}

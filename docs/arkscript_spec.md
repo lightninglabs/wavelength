@@ -399,7 +399,7 @@ that deadline would be able to double-spend the funds the receiver has
 already committed to. The CSV alone enforces only that recovery follows the
 descriptor's local timeout — it does not bind the sender to the Lightning
 HTLC expiry. Pairing CSV and CLTV mirrors the
-[swapdk-server](https://github.com/lightninglabs/swapdk-server) sender-side
+swap server's sender-side
 expectation that the unilateral refund-without-receiver leaf is reachable
 only after the invoice has expired.
 

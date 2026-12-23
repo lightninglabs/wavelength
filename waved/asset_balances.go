@@ -26,15 +26,17 @@ func validateAssetRefFilter(value string) error {
 	return nil
 }
 
-// liveAssetBalances groups confirmed live holdings by semantic asset reference.
-// Amounts from different assets are never summed, and no decimal conversion is
-// inferred from an identifier. Carrier satoshis stay separate from asset units.
-func liveAssetBalances(descs []*vtxo.Descriptor) ([]*waverpc.AssetBalance,
-	error) {
-
+// assetBalances groups asset holdings by semantic asset reference. A live
+// holding counts toward amount and carrier_sat, one being consumed by an
+// in-flight spend toward the pending fields, and one mid unilateral exit
+// toward the exiting fields, so a holding stays visible while it is in
+// flight. Other statuses are skipped. Amounts from different assets are
+// never summed, and no decimal conversion is inferred from an identifier.
+// Carrier satoshis stay separate from asset units.
+func assetBalances(descs []*vtxo.Descriptor) ([]*waverpc.AssetBalance, error) {
 	byRef := make(map[string]*waverpc.AssetBalance)
 	for _, desc := range descs {
-		if desc == nil || desc.Status != vtxo.VTXOStatusLive {
+		if desc == nil {
 			continue
 		}
 		if desc.TaprootAssetRoot == nil {
@@ -46,6 +48,33 @@ func liveAssetBalances(descs []*vtxo.Descriptor) ([]*waverpc.AssetBalance,
 
 			continue
 		}
+
+		var amount *uint64
+		var carrier *int64
+		balance := byRef[desc.TaprootAssetRef]
+		if balance == nil {
+			balance = &waverpc.AssetBalance{
+				AssetRef: desc.TaprootAssetRef,
+			}
+		}
+		switch desc.Status {
+		case vtxo.VTXOStatusLive:
+			amount, carrier = &balance.Amount, &balance.CarrierSat
+
+		case vtxo.VTXOStatusPendingForfeit,
+			vtxo.VTXOStatusForfeiting, vtxo.VTXOStatusSpending:
+
+			amount = &balance.PendingAmount
+			carrier = &balance.PendingCarrierSat
+
+		case vtxo.VTXOStatusUnilateralExit:
+			amount = &balance.ExitingAmount
+			carrier = &balance.ExitingCarrierSat
+
+		default:
+			continue
+		}
+
 		if desc.TaprootAssetRef == "" || desc.TaprootAssetAmount == 0 ||
 			desc.Amount <= 0 {
 			return nil, fmt.Errorf("asset holding is incomplete")
@@ -55,20 +84,14 @@ func liveAssetBalances(descs []*vtxo.Descriptor) ([]*waverpc.AssetBalance,
 		); err != nil {
 			return nil, err
 		}
-		balance := byRef[desc.TaprootAssetRef]
-		if balance == nil {
-			balance = &waverpc.AssetBalance{
-				AssetRef: desc.TaprootAssetRef,
-			}
-			byRef[desc.TaprootAssetRef] = balance
-		}
-		if desc.TaprootAssetAmount > math.MaxUint64-balance.Amount ||
-			int64(desc.Amount) > math.MaxInt64-balance.CarrierSat {
+		if desc.TaprootAssetAmount > math.MaxUint64-*amount ||
+			int64(desc.Amount) > math.MaxInt64-*carrier {
 			return nil, fmt.Errorf("asset balance overflow for %s",
 				desc.TaprootAssetRef)
 		}
-		balance.Amount += desc.TaprootAssetAmount
-		balance.CarrierSat += int64(desc.Amount)
+		*amount += desc.TaprootAssetAmount
+		*carrier += int64(desc.Amount)
+		byRef[desc.TaprootAssetRef] = balance
 	}
 
 	refs := make([]string, 0, len(byRef))

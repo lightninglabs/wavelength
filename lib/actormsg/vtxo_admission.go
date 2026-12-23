@@ -54,11 +54,12 @@ type SelectedVTXO struct {
 	// Outpoint is the selected VTXO's outpoint.
 	Outpoint wire.OutPoint
 
-	// ReserveEpoch is the manager's monotonic reservation epoch for this
-	// VTXO, echoed back so the spend that carries it into its durable
-	// state can present it on release and have a superseded reservation
-	// refused (see vtxo.Manager.handleReleaseSpend). Zero for reservations
-	// that are not spend reservations (e.g. forfeit inputs).
+	// ReserveEpoch is the manager's per-process reservation epoch for this
+	// VTXO (monotonic within one process; compare for equality only),
+	// echoed back so the spend that carries it into its durable state can
+	// present it on release and have a superseded reservation refused (see
+	// vtxo.Manager.handleReleaseSpend). Zero for reservations that are not
+	// spend reservations (e.g. forfeit inputs).
 	ReserveEpoch uint64
 
 	// Amount is the value of this VTXO in satoshis.
@@ -96,6 +97,11 @@ type SelectAndReserveAssetSpendRequest struct {
 
 	// MaxInputs bounds how many asset VTXOs may be merged in one transfer.
 	MaxInputs int
+
+	// Outpoints optionally pins exact live asset VTXOs to reserve instead
+	// of running coin selection. Every listed outpoint must exist in
+	// VTXOStatusLive, carry AssetRef, and not already be reserved.
+	Outpoints []wire.OutPoint
 }
 
 // VTXOManagerMsg implements VTXOManagerMsg marker interface.
@@ -112,8 +118,9 @@ type SelectedAssetVTXO struct {
 	// Outpoint is the selected VTXO's outpoint.
 	Outpoint wire.OutPoint
 
-	// ReserveEpoch is the manager's monotonic reservation epoch for this
-	// VTXO, echoed back so release refuses superseded reservations.
+	// ReserveEpoch is the manager's per-process reservation epoch for this
+	// VTXO (monotonic within one process; compare for equality only),
+	// echoed back so release refuses superseded reservations.
 	ReserveEpoch uint64
 
 	// Amount is the Bitcoin carrier value of this VTXO in satoshis.
@@ -148,14 +155,13 @@ type ReleaseSpendRequest struct {
 	Outpoints []wire.OutPoint
 
 	// ReserveEpochs optionally names, per outpoint, the reservation epoch
-	// the releasing owner held. When an entry is present, the manager
-	// releases the VTXO only if its current reservation epoch still
-	// matches: a stale release from a session whose reservation was
-	// superseded (released and re-reserved by a newer session, e.g. after
-	// a rolled-back failure redelivered the release) is refused rather
-	// than returning a coin the newer session is spending to the live set.
-	// An absent entry (or a nil map) releases unconditionally, preserving
-	// the behaviour for callers that hold no epoch (e.g. a manual unlock).
+	// the releasing owner held. When an entry is non-zero, the manager
+	// refuses the release if a live non-zero in-memory reservation names a
+	// different epoch (the coin was superseded by a newer owner in this
+	// process); missing or zero marks still release so resumed pre-restart
+	// sessions are not stranded. An absent entry (or a nil map) releases
+	// unconditionally, preserving the behaviour for callers that hold no
+	// epoch (e.g. a manual unlock).
 	ReserveEpochs map[wire.OutPoint]uint64
 }
 

@@ -1096,6 +1096,16 @@ CREATE TABLE oor_dispatch_attempts (
     created_at BIGINT NOT NULL
 );
 
+CREATE TABLE oor_package_assets (
+    session_id BLOB PRIMARY KEY NOT NULL CHECK (length(session_id) = 32),
+    taproot_asset_transfer BLOB NOT NULL
+        CHECK (length(taproot_asset_transfer) > 0),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES oor_packages(session_id)
+        ON DELETE CASCADE
+);
+
 CREATE TABLE oor_package_checkpoints (
     -- session_id references the owning OOR package row.
     session_id BLOB NOT NULL,
@@ -1637,6 +1647,12 @@ CREATE TABLE round_vtxo_requests (
         OR
         (refresh_source_hash IS NOT NULL AND refresh_source_index IS NOT NULL
          AND refresh_source_index BETWEEN 0 AND 4294967295)
+    ), asset_ref TEXT, asset_amount BLOB
+    CHECK (
+        (asset_ref IS NULL AND asset_amount IS NULL)
+        OR
+        (asset_ref IS NOT NULL AND asset_amount IS NOT NULL
+         AND length(asset_amount) = 8)
     ),
 
     PRIMARY KEY (round_id, request_index),

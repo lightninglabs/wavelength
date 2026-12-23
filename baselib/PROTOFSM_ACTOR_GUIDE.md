@@ -863,8 +863,6 @@ Check `baselib/example/` for a complete document approval workflow:
 
 Or study the production implementations:
 - `sdk/swaps/in/` - Client in-swap (simple: fund → monitor → complete/refund)
-- `swapserver/out/` - Server out-swap (complex: intercept → fund → monitor → settle HTLC)
-- `swapserver/in/` - Server in-swap (multi-actor: monitor → pay invoice → claim)
 
 ---
 

@@ -154,8 +154,9 @@ type DaemonServiceClient interface {
 	// client and operator, without waiting for a round.
 	SendOOR(ctx context.Context, in *SendOORRequest, opts ...grpc.CallOption) (*SendOORResponse, error)
 	// SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
-	// between the client and operator, merging up to eight live asset VTXOs
-	// and leasing an operator carrier float for the new asset leaves.
+	// between the client and operator, merging up to eight live wallet asset
+	// VTXOs or explicit custom_inputs and leasing an operator carrier float
+	// for the new asset leaves.
 	SendAssetOOR(ctx context.Context, in *SendAssetOORRequest, opts ...grpc.CallOption) (*SendAssetOORResponse, error)
 	// PrepareOOR builds the deterministic OOR package without submitting it.
 	// This lets callers collect signatures from external custom-input
@@ -990,8 +991,9 @@ type DaemonServiceServer interface {
 	// client and operator, without waiting for a round.
 	SendOOR(context.Context, *SendOORRequest) (*SendOORResponse, error)
 	// SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
-	// between the client and operator, merging up to eight live asset VTXOs
-	// and leasing an operator carrier float for the new asset leaves.
+	// between the client and operator, merging up to eight live wallet asset
+	// VTXOs or explicit custom_inputs and leasing an operator carrier float
+	// for the new asset leaves.
 	SendAssetOOR(context.Context, *SendAssetOORRequest) (*SendAssetOORResponse, error)
 	// PrepareOOR builds the deterministic OOR package without submitting it.
 	// This lets callers collect signatures from external custom-input

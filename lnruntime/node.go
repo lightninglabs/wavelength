@@ -14,6 +14,7 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/channeldb"
@@ -113,6 +114,10 @@ type NativeNodeConfig struct {
 	Transport        MessageTransport
 	Intents          ChannelIntentSource
 	EventSink        FundingEventSink
+
+	// Log receives channel acceptor rejection logs. Nil disables them.
+	Log btclog.Logger
+
 	// MaterializationDelta reserves the source-recovery window before
 	// native Lightning publication deadlines. Zero preserves stock timing
 	// for ordinary, already-on-chain runtime users.
@@ -288,13 +293,18 @@ func newNativeRuntime(cfg NativeNodeConfig, shared *NativeNodeGroup,
 	}
 	intents := cfg.Intents
 	lifecycle := cfg.ChannelLifecycle
+	var channelStore chanstate.Store
 	if shared != nil {
 		intents, lifecycle = shared, shared
+		channelStore = &quarantineStore{
+			Store: cfg.DB.ChannelStateDB(), group: shared,
+		}
 	}
 	acceptor, err := NewIntentAcceptor(cfg.Party, intents)
 	if err != nil {
 		return nil, nil, err
 	}
+	acceptor.SetLogger(cfg.Log)
 
 	runtime, err := NewRuntime(RuntimeConfig{
 		DB:       cfg.DB,
@@ -317,6 +327,7 @@ func newNativeRuntime(cfg NativeNodeConfig, shared *NativeNodeGroup,
 				MinHTLCOut:    1,
 				TimeLockDelta: 18,
 			},
+			ChannelStore:     channelStore,
 			NotifyWhenOnline: notifyOnline,
 			WatchNewChannel: func(*chanstate.OpenChannel,
 				*btcec.PublicKey) error {
@@ -556,6 +567,32 @@ func (n *NativeNode) ConfirmBacking(txID chainhash.Hash) error {
 	return n.runtime.Funding().ConfirmBacking(txID)
 }
 
+// errChannelNotYetActive reports that this node's link is not up yet. An
+// inline caller leaves the action pending, and the resume worker retries it at
+// debug level and re-reads the row each time, so a newer action such as
+// source-expiry publication is never queued behind it.
+var errChannelNotYetActive = fmt.Errorf("channel link not active yet: %w",
+	arkchannel.ErrActionNotReady)
+
+// CheckChannelActive records ChannelActive once this node's own lnd link for
+// the exact channel can carry payments, and otherwise returns
+// errChannelNotYetActive without waiting. The funder's barrier also polls its
+// peer, but a peer whose reply was lost never sees that poll again, so the
+// endpoint drives its own half from its durable Activating row.
+func (n *NativeNode) CheckChannelActive(ctx context.Context, _ arkchannel.ID,
+	terms arkchannel.Terms, backing arkchannel.Backing) error {
+
+	active, err := n.fundingEndpoint.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return errChannelNotYetActive
+	}
+
+	return nil
+}
+
 // RestoreBacking registers one durable virtual funding transaction before the
 // native funding manager restores pending channels from lnd's database.
 func (n *NativeNode) RestoreBacking(terms arkchannel.Terms,
@@ -620,14 +657,22 @@ func (n *NativeNode) NewNegotiator(remote RecoveryCounterparty,
 // messages.
 func (n *NativeNode) PeerMessageHandler() PeerEventHandler {
 	return func(ctx context.Context, message lnwire.Message) error {
-		reestablish, ok := message.(*lnwire.ChannelReestablish)
-		if ok {
+		switch message := message.(type) {
+		case *lnwire.ChannelReestablish:
 			return n.runtime.HandleChannelReestablish(
-				reestablish, n.peer, n.restoredLinkConfig,
+				ctx, message, false, n.peer,
+				n.restoredLinkConfig,
 			)
-		}
 
-		return n.runtime.HandlePeerMessage(ctx, message, n.peer)
+		case *ReestablishReply:
+			return n.runtime.HandleChannelReestablish(
+				ctx, message.ChannelReestablish, true, n.peer,
+				n.restoredLinkConfig,
+			)
+
+		default:
+			return n.runtime.HandlePeerMessage(ctx, message, n.peer)
+		}
 	}
 }
 
@@ -1254,27 +1299,28 @@ func (n *NativeNode) sendInvoiceAttempt(ctx context.Context,
 	if amount <= 0 {
 		return nil, fmt.Errorf("payment amount must be positive")
 	}
+
+	// A route whose expiry bound no height can satisfy is rejected before
+	// waiting on the link. Callers such as a no-new-attempt probe rely on
+	// this to learn that nothing was started even while the peer is
+	// offline.
+	if _, err := n.paymentLockTime(record, maxExpiryHeight); err != nil {
+		return nil, err
+	}
 	if err := n.WaitChannelActive(ctx, record); err != nil {
 		return nil, err
 	}
-	_, height, err := n.cfg.Chain.GetBestBlock()
-	if err != nil {
-		return nil, fmt.Errorf("read payment height: %w", err)
-	}
-	if height < 0 {
-		return nil, fmt.Errorf("invalid payment height %d", height)
-	}
 
+	// The wait can span many blocks, so the dispatched lock time is
+	// derived from the height after it.
+	lockTime, err := n.paymentLockTime(record, maxExpiryHeight)
+	if err != nil {
+		return nil, err
+	}
 	terms := record.Snapshot.Terms
 	remoteNode := terms.HubNodeKey
 	if n.cfg.Party == arkchannel.PartyHub {
 		remoteNode = terms.ClientNodeKey
-	}
-	lockTime, err := arkChannelPaymentLockTime(
-		uint32(height), terms.VTXO, maxExpiryHeight, n.cfg.Party,
-	)
-	if err != nil {
-		return nil, err
 	}
 	msat := lnwire.NewMSatFromSatoshis(amount)
 	paymentRoute := &route.Route{
@@ -1292,6 +1338,26 @@ func (n *NativeNode) sendInvoiceAttempt(ctx context.Context,
 
 	return n.runtime.Payments().SendToOperator(
 		ctx, hash, paymentRoute, nil,
+	)
+}
+
+// paymentLockTime returns the lock time of a private payment dispatched at the
+// current best height, or ErrPrivatePaymentExpiryNotNested when it exceeds
+// maxExpiryHeight.
+func (n *NativeNode) paymentLockTime(record arkchannel.Record,
+	maxExpiryHeight uint32) (uint32, error) {
+
+	_, height, err := n.cfg.Chain.GetBestBlock()
+	if err != nil {
+		return 0, fmt.Errorf("read payment height: %w", err)
+	}
+	if height < 0 {
+		return 0, fmt.Errorf("invalid payment height %d", height)
+	}
+
+	return arkChannelPaymentLockTime(
+		uint32(height), record.Snapshot.Terms.VTXO, maxExpiryHeight,
+		n.cfg.Party,
 	)
 }
 

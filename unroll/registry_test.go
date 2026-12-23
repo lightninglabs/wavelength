@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -864,6 +865,13 @@ func TestRegistryRestoreNonTerminal(t *testing.T) {
 // TestRegistryStatusUsesCachedActiveRecord verifies that live status probes do
 // not enqueue read-only GetStateRequest messages into the child actor.
 func TestRegistryStatusUsesCachedActiveRecord(t *testing.T) {
+	synctest.Test(t, testRegistryStatusUsesCachedActiveRecord)
+}
+
+// testRegistryStatusUsesCachedActiveRecord is the body of
+// TestRegistryStatusUsesCachedActiveRecord. It runs inside a synctest bubble
+// so that synctest.Wait can observe the registry reach quiescence.
+func testRegistryStatusUsesCachedActiveRecord(t *testing.T) {
 	proof := buildLinearProof(t)
 	desc := testDescriptor(t, proof.TargetOutpoint(), proof.CSVDelay())
 	store := newMemRegistryStore()
@@ -922,9 +930,12 @@ func TestRegistryStatusUsesCachedActiveRecord(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, ensureResp.Created)
 
-	require.Eventually(t, func() bool {
-		return stateRequests.Load() == 1
-	}, testTimeout, 10*time.Millisecond)
+	// The registry records the child's refined phase from a follow-up
+	// message, which can land after the child has answered its state
+	// probe. Waiting for the bubble to go idle guarantees that message
+	// has been applied before the first status read, with no polling.
+	synctest.Wait()
+	require.EqualValues(t, 1, stateRequests.Load())
 
 	for i := 0; i < 3; i++ {
 		resp, err := registry.Ref().Ask(

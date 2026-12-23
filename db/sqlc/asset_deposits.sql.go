@@ -10,6 +10,21 @@ import (
 	"database/sql"
 )
 
+const DeleteAssetDepositClaim = `-- name: DeleteAssetDepositClaim :execrows
+DELETE FROM asset_deposit_claims
+WHERE request_id = $1 AND status = 'claiming'
+`
+
+// DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+// stays.
+func (q *Queries) DeleteAssetDepositClaim(ctx context.Context, requestID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, DeleteAssetDepositClaim, requestID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const GetAssetDeposit = `-- name: GetAssetDeposit :one
 SELECT request_id, status, asset_ref, asset_amount, carrier_value_sat, fee_rate_sat_per_vbyte, target_conf, max_fee_sat, operator_key, exit_delay, funding_proofs, outpoint_hash, outpoint_index, value_sat, fee_sat, pk_script, policy_template, owner_key_family, owner_key_index, owner_pubkey, digest, script_key, taproot_asset_root, op_true_witness, proof_file, confirmed_height, last_error, created_at, updated_at, leaves FROM asset_deposits WHERE request_id = $1
 `
@@ -118,7 +133,7 @@ func (q *Queries) GetAssetDepositClaim(ctx context.Context, requestID string) (A
 }
 
 const GetAssetDepositRound = `-- name: GetAssetDepositRound :one
-SELECT rad.round_id, r.status
+SELECT rad.round_id, r.status, r.confirmation_height
 FROM round_asset_deposits AS rad
 JOIN rounds AS r ON r.round_id = rad.round_id
 WHERE rad.request_id = $1 AND r.status != 'failed'
@@ -127,8 +142,9 @@ LIMIT 1
 `
 
 type GetAssetDepositRoundRow struct {
-	RoundID string
-	Status  string
+	RoundID            string
+	Status             string
+	ConfirmationHeight sql.NullInt32
 }
 
 // GetAssetDepositRound returns the round that spends a deposit. A failed round
@@ -136,7 +152,7 @@ type GetAssetDepositRoundRow struct {
 func (q *Queries) GetAssetDepositRound(ctx context.Context, requestID string) (GetAssetDepositRoundRow, error) {
 	row := q.db.QueryRowContext(ctx, GetAssetDepositRound, requestID)
 	var i GetAssetDepositRoundRow
-	err := row.Scan(&i.RoundID, &i.Status)
+	err := row.Scan(&i.RoundID, &i.Status, &i.ConfirmationHeight)
 	return i, err
 }
 
@@ -539,6 +555,41 @@ func (q *Queries) MarkAssetDepositPublished(ctx context.Context, arg MarkAssetDe
 		arg.ScriptKey,
 		arg.TaprootAssetRoot,
 		arg.OpTrueWitness,
+		arg.UpdatedAt,
+		arg.Leaves,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const RefreshAssetDepositProofs = `-- name: RefreshAssetDepositProofs :execrows
+UPDATE asset_deposits SET
+    proof_file = $2,
+    confirmed_height = $3,
+    leaves = $5,
+    updated_at = $4
+WHERE request_id = $1 AND status = 'confirmed'
+`
+
+type RefreshAssetDepositProofsParams struct {
+	RequestID       string
+	ProofFile       []byte
+	ConfirmedHeight sql.NullInt32
+	UpdatedAt       int64
+	Leaves          []byte
+}
+
+// RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+// confirmation height with the asset backend's current ones, which change
+// when a reorganization moves the deposit to another block. Only a confirmed
+// deposit moves.
+func (q *Queries) RefreshAssetDepositProofs(ctx context.Context, arg RefreshAssetDepositProofsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, RefreshAssetDepositProofs,
+		arg.RequestID,
+		arg.ProofFile,
+		arg.ConfirmedHeight,
 		arg.UpdatedAt,
 		arg.Leaves,
 	)

@@ -419,6 +419,8 @@ func TestAuthenticateBatchExpiryAssetBatchOutput(t *testing.T) {
 			t.Context(), []Ancestry{bad}, resolve,
 		)
 		require.ErrorIs(t, err, ErrInvalidBatchExpiryEvidence)
-		require.ErrorContains(t, err, "batch asset root must be 32")
+		require.ErrorContains(
+			t, err, "batch asset root: asset root must be 32",
+		)
 	})
 }

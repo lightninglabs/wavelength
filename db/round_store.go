@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -447,7 +448,7 @@ func (s *RoundPersistenceStore) CommitState(ctx context.Context, r *round.Round,
 			CommitmentTx:          commitmentTxBytes,
 			CommitmentTxid:        commitmentTxid,
 			VtxtTree:              vtxtTreeBytes,
-			Status:                "input_sig_sent",
+			Status:                RoundStatusInputSigSent,
 			CreationTime:          nowUnix,
 			LastUpdateTime:        nowUnix,
 			StartHeight:           int32(r.StartHeight),
@@ -1434,7 +1435,7 @@ func (s *RoundPersistenceStore) reconstructFSMState(ctx context.Context,
 	dbTrees []RoundClientTreeRow) (round.ClientState, error) {
 
 	switch dbRound.Status {
-	case "input_sig_sent":
+	case RoundStatusInputSigSent:
 		return s.reconstructInputSigSentState(
 			ctx, q, dbRound, dbIntents, dbTrees,
 		)
@@ -1785,6 +1786,17 @@ func vtxoRequestToRoundParams(ctx context.Context, q RoundStore, now int64,
 		}
 	}
 
+	// An asset output keeps its asset across the checkpoint, so a restored
+	// round reads the confirmed tree's asset leaf as the asset it asked
+	// for.
+	var assetRef sql.NullString
+	var assetAmount []byte
+	if req.AssetRef != "" {
+		assetRef = sql.NullString{String: req.AssetRef, Valid: true}
+		assetAmount = make([]byte, 8)
+		binary.BigEndian.PutUint64(assetAmount, req.AssetAmount)
+	}
+
 	return sqlc.InsertRoundVtxoRequestParams{
 		RoundID:            roundID,
 		RequestIndex:       int32(requestIndex),
@@ -1799,6 +1811,8 @@ func vtxoRequestToRoundParams(ctx context.Context, q RoundStore, now int64,
 		Origin:             int32(req.Origin),
 		RefreshSourceHash:  sourceHash,
 		RefreshSourceIndex: sourceIndex,
+		AssetRef:           assetRef,
+		AssetAmount:        assetAmount,
 	}, nil
 }
 
@@ -1862,6 +1876,15 @@ func dbVtxoRequestRowToVTXORequest(ctx context.Context, q RoundStore,
 		}
 	}
 
+	var assetAmount uint64
+	if t.AssetAmount != nil {
+		if len(t.AssetAmount) != 8 {
+			return nil, fmt.Errorf("invalid asset amount "+
+				"length: %d", len(t.AssetAmount))
+		}
+		assetAmount = binary.BigEndian.Uint64(t.AssetAmount)
+	}
+
 	return &types.VTXORequest{
 		Amount:                btcutil.Amount(t.Amount),
 		PolicyTemplate:        bytes.Clone(t.PolicyTemplate),
@@ -1873,6 +1896,8 @@ func dbVtxoRequestRowToVTXORequest(ctx context.Context, q RoundStore,
 		SigningKey:            signingKey,
 		Origin:                types.VTXOOrigin(t.Origin),
 		RefreshSourceOutpoint: refreshSource,
+		AssetRef:              t.AssetRef.String,
+		AssetAmount:           assetAmount,
 	}, nil
 }
 

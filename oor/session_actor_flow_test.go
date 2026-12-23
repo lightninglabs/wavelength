@@ -480,6 +480,12 @@ func (s *failingReservationStore) UpsertReservation(context.Context,
 	return s.err
 }
 
+func (s *failingReservationStore) ReservationOwner(context.Context,
+	wire.OutPoint) (int, chainhash.Hash, bool, error) {
+
+	return 0, chainhash.Hash{}, false, nil
+}
+
 // TestSessionActorReservationWriteErrorPropagates verifies a failed
 // spending-reservation write surfaces from recordReservations (and therefore
 // fails the admission turn whose commit work stages it), while a nil store

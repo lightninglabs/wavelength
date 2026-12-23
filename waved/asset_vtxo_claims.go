@@ -407,13 +407,19 @@ func (s *Server) unrollAssetClaimer(chainSource chainSourceRef,
 // then any matching configured assets.defaultexitaddress. If neither is set,
 // it returns unroll.ErrAssetDestinationRequired so the job parks safely with
 // the leaf confirmed on-chain until the user supplies a destination.
+//
+// A default it falls back to is stored as the VTXO's destination before it is
+// returned. The claim journal binds the destination of the first attempt, so
+// a later attempt must resolve the same address: without the pin, a config
+// change made the next attempt conflict with the journal, and an Unroll
+// naming another address passed the guard that refuses a change once a claim
+// is journaled, since that guard compares against the stored destination.
 func (c *assetVTXOClaimer) resolveDestinationAddress(ctx context.Context,
 	outpoint wire.OutPoint, assetRef string) (string, error) {
 
+	key := vtxoClaimDestPrefix + outpoint.String()
 	if c.destStore != nil {
-		raw, err := c.destStore.Load(
-			ctx, vtxoClaimDestPrefix+outpoint.String(),
-		)
+		raw, err := c.destStore.Load(ctx, key)
 		if err == nil && len(raw) != 0 {
 			return string(raw), nil
 		}
@@ -429,6 +435,15 @@ func (c *assetVTXOClaimer) resolveDestinationAddress(ctx context.Context,
 				"for %v: %w", outpoint, err)
 		}
 		if addr != "" {
+			if c.destStore != nil {
+				err := c.destStore.Store(ctx, key, []byte(addr))
+				if err != nil {
+					return "", fmt.Errorf("pin default "+
+						"exit address for %v: %w",
+						outpoint, err)
+				}
+			}
+
 			return addr, nil
 		}
 	}

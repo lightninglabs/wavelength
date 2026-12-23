@@ -2328,8 +2328,8 @@ func TestIntentCompositionRequiresVTXOReader(t *testing.T) {
 // behind every other Ask on the wallet actor. The block-epoch handler
 // must complete in constant time (atomic store of the latest tip),
 // the tip-tick handler must collapse the burst into one ListUnspent
-// against the latest height, and subsequent ticks must short-circuit
-// when the tip has not advanced. This is the load-bearing fix for
+// against the latest height, and subsequent ticks at that tip must run
+// only the bounded rescans. This is the load-bearing fix for
 // bug-2 in BUGS_FOUND.md: a 200-block catch-up burst previously took
 // ~7 minutes to drain while every wallet RPC hung behind it.
 func TestBlockEpochBurstCoalescesToOneTipPass(t *testing.T) {
@@ -2392,8 +2392,8 @@ func TestBlockEpochBurstCoalescesToOneTipPass(t *testing.T) {
 	// burstSize times; coalescing collapses that to one. A backend
 	// whose UTXO reporting lags the block epoch surfaces the missing
 	// UTXO on the next chain advance (whichever tick processes the
-	// new tip will re-run the scan), so we do not need an inline
-	// multi-tick retry budget here.
+	// new tip will re-run the scan), or on one of the few rescans at
+	// this tip, which are bounded and never per block.
 	result := walletActor.Receive(
 		t.Context(), ProcessTipTickNotification{},
 	)
@@ -2407,17 +2407,17 @@ func TestBlockEpochBurstCoalescesToOneTipPass(t *testing.T) {
 		"the burst tick must issue exactly one ListUnspent",
 	)
 
-	// A follow-up tick with no new blocks must short-circuit:
-	// processedTipHeight matches the latest tip and no further
-	// ListUnspent should fire.
-	result = walletActor.Receive(
-		t.Context(), ProcessTipTickNotification{},
-	)
-	require.True(t, result.IsOk())
+	// With no new blocks, later ticks repeat the scan only on the ticks
+	// in tipRescanTicks and then go idle, however large the burst was.
+	for range 60 {
+		result = walletActor.Receive(
+			t.Context(), ProcessTipTickNotification{},
+		)
+		require.True(t, result.IsOk())
+	}
 	require.Equal(
-		t, 1, countMockListUnspentCalls(backend),
-		"an idle tick at an already-processed tip must not issue "+
-			"any ListUnspent calls",
+		t, 1+len(tipRescanTicks), countMockListUnspentCalls(backend),
+		"an idle tip must cost only the bounded rescans",
 	)
 }
 

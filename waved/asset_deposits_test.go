@@ -2,9 +2,11 @@ package waved
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -13,7 +15,9 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	tapsdk "github.com/lightninglabs/tap-sdk"
+	"github.com/lightninglabs/tap-sdk/embedded"
 	"github.com/lightninglabs/wavelength/db"
+	"github.com/lightninglabs/wavelength/db/sqlc"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/round"
@@ -367,6 +371,13 @@ func TestBoardingAmounts(t *testing.T) {
 	// Below carrier floor after fee: refused!
 	_, _, ok = boardingAmounts(terms, 1_000, 671)
 	require.False(t, ok)
+
+	// Terms with no dust limit, VTXO minimum, or asset floor give a zero
+	// effective carrier floor. Boarding must refuse rather than board a
+	// 0-sat asset VTXO and 10 sat of change, as the out-of-round path
+	// refuses that floor.
+	_, _, ok = boardingAmounts(&types.OperatorTerms{}, 1_010, 1_000)
+	require.False(t, ok)
 }
 
 // confirmSeededDeposit marks a seeded published deposit as confirmed at height
@@ -477,6 +488,47 @@ func TestAssetDepositBoard(t *testing.T) {
 	require.Len(t, f.boardings, 3)
 	require.EqualValues(t, 800, f.boardings[2].AssetVTXOAmount)
 	require.Zero(t, f.boardings[2].ChangeAmount)
+}
+
+// TestAssetDepositBoardCurrentProof checks that boarding hands the operator
+// the proof from the block that confirms the deposit now, not the one stored
+// at confirmation, and stores it so a restored round rebuilds its intent from
+// the same proof.
+func TestAssetDepositBoardCurrentProof(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+
+	// A reorganization moves the deposit three blocks higher, with
+	// another proof.
+	f.backend.receives[0].ConfirmationHeight = 213
+	f.backend.proof = []byte("proof at 213")
+	f.backend.height = 215
+
+	_, err := f.service.Board(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Len(t, f.boardings, 1)
+	require.Equal(
+		t, []byte("proof at 213"),
+		f.boardings[0].Boarding.Request.AssetProof,
+	)
+	require.EqualValues(
+		t, 213, f.boardings[0].Boarding.ChainInfo.ConfHeight,
+	)
+
+	stored, err := f.store.GetAssetDeposit(ctx, "alice-1")
+	require.NoError(t, err)
+	require.EqualValues(t, 213, stored.ConfirmedHeight)
+	leaves := stored.EffectiveLeaves()
+	require.Equal(t, []byte("proof at 213"), leaves[0].ProofFile)
+	boarding, err := stored.RoundBoarding()
+	require.NoError(t, err)
+	require.Equal(t, []byte("proof at 213"), boarding.AssetProof)
 }
 
 // fakeAssetClaimer returns a fixed claim and records the last request.
@@ -658,6 +710,335 @@ func TestAssetDepositClaim(t *testing.T) {
 	require.Equal(t, 3, claimer.calls)
 	require.Equal(t, 3, broadcasts)
 	require.Equal(t, 2, claimer.prepares)
+}
+
+// TestAssetDepositClaimRetryKeepsPreparedDestination checks that a claim
+// prepared but not recorded, because a round held the deposit, holds a retry
+// to its destination. The claim journal binds it, so another destination is
+// refused up front rather than failing in Prepare as a journal conflict.
+func TestAssetDepositClaimRetryKeepsPreparedDestination(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	reserveErr := round.ErrBoardingInFlight
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return reserveErr
+	}
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	f.backend.height = 210 + 143
+
+	// The first attempt prepares, which journals its destination, and
+	// then finds the deposit in a round.
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Equal(t, 1, claimer.prepares)
+	claimer.journaled = true
+
+	// Once the round lets go, a retry naming another destination is
+	// refused before Prepare.
+	reserveErr = nil
+	otherDest := "taprt1qotherclaimdestination"
+	f.backend.decoded[otherDest] = f.backend.decoded[testExternalV2Dest]
+	_, err = f.service.Claim(ctx, "alice-1", otherDest)
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Equal(t, 1, claimer.prepares)
+
+	// The prepared destination claims.
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+	require.Equal(t, testExternalV2Dest, claimer.request.DestinationAddress)
+}
+
+// heldDepositStore reports every deposit as spent by one round with a fixed
+// status.
+type heldDepositStore struct {
+	assetDepositStore
+
+	roundID     string
+	roundStatus string
+	roundHeight uint32
+}
+
+func (s *heldDepositStore) AssetDepositRoundHeight(context.Context, string) (
+	uint32, error) {
+
+	return s.roundHeight, nil
+}
+
+func (s *heldDepositStore) AssetDepositRoundStatus(context.Context, string) (
+	string, string, error) {
+
+	return s.roundID, s.roundStatus, nil
+}
+
+// TestAssetDepositClaimPastSignedRound checks that a round the client signed
+// but has not seen confirm does not hold a matured deposit back from a claim,
+// since its operator may never broadcast or answer, while a confirmed round
+// that spent the deposit does.
+func TestAssetDepositClaimPastSignedRound(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return nil
+	}
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	held := &heldDepositStore{
+		assetDepositStore: f.store,
+		roundID:           "round-1",
+		roundStatus:       "confirmed",
+	}
+	f.service.store = held
+
+	// A confirmed round spent the deposit.
+	f.backend.height = 210 + 143
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "held by round round-1")
+	require.Zero(t, claimer.prepares)
+
+	// A signed round still waits on the exit leaf like any deposit.
+	held.roundStatus = db.RoundStatusInputSigSent
+	f.backend.height = 210 + 142
+	_, err = f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.ErrorContains(t, err, "can be claimed from height")
+	require.Zero(t, claimer.prepares)
+
+	// Once the exit leaf opens the claim goes ahead.
+	f.backend.height = 210 + 143
+	claimed, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+	require.Equal(t, "alice-1", claimed.Request.RequestID)
+	require.Equal(t, 1, claimer.calls)
+}
+
+// TestAssetDepositClaimSupersededByRound checks that a claim made past a
+// signed round is retired once the round confirms and spends the deposit:
+// the claim row goes, txconfirm stops tracking the claim, and a restart does
+// not hand it to txconfirm again. The asset engine's pending transfer for
+// the claim is dropped as well, because the engine cannot cancel it.
+func TestAssetDepositClaimSupersededByRound(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	claimer := &fakeAssetClaimer{tx: claimTx}
+	var broadcasts int
+	f.service.claimer = claimer
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		broadcasts++
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return nil
+	}
+	var untracked []chainhash.Hash
+	f.service.untrackClaim = func(_ context.Context,
+		txid chainhash.Hash) error {
+
+		untracked = append(untracked, txid)
+
+		return nil
+	}
+	var (
+		dropped  []chainhash.Hash
+		attempts int
+		dropFail = true
+	)
+	f.service.dropClaimTransfer = func(_ context.Context,
+		txid chainhash.Hash) error {
+
+		attempts++
+		if dropFail {
+			return errors.New("engine store unavailable")
+		}
+		dropped = append(dropped, txid)
+
+		return nil
+	}
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	held := &heldDepositStore{
+		assetDepositStore: f.store,
+		roundID:           "round-1",
+		roundStatus:       db.RoundStatusInputSigSent,
+	}
+	f.service.store = held
+
+	// The claim goes ahead past the signed round.
+	f.backend.height = 210 + 143
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+	require.Equal(t, 1, broadcasts)
+
+	// While the round is unconfirmed the claim stays pending.
+	f.service.confirmClaims(ctx)
+	claim, err := f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Zero(t, attempts)
+
+	// The round's commitment confirms, but not deep enough to rule out a
+	// reorganization that mines the claim instead. The claim and its
+	// engine transfer stay.
+	tip := f.backend.height
+	held.roundStatus = "confirmed"
+	held.roundHeight = tip
+	f.service.confirmClaims(ctx)
+	claim, err = f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Zero(t, attempts)
+
+	// Once the confirmation is final the claim can never confirm, so it
+	// is retired. A failure to drop the engine's transfer keeps the claim
+	// row, so the next poll retires it again.
+	held.roundHeight = tip - claimFinalityDepth + 1
+	f.service.confirmClaims(ctx)
+	claim, err = f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Equal(t, 1, attempts)
+	require.Empty(t, dropped)
+
+	dropFail = false
+	f.service.confirmClaims(ctx)
+	claim, err = f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Nil(t, claim)
+	require.Empty(t, f.service.trackedClaims)
+
+	// The failed first attempt untracked the claim as well; untracking
+	// twice is harmless.
+	require.NotEmpty(t, untracked)
+	for _, txid := range untracked {
+		require.Equal(t, claimTx.TxHash(), txid)
+	}
+
+	// The asset engine's pending transfer for the claim is dropped too.
+	require.Equal(t, []chainhash.Hash{claimTx.TxHash()}, dropped)
+	require.Equal(t, 2, attempts)
+
+	// A restart does not hand the claim to txconfirm again.
+	f.service.trackedClaims = make(map[chainhash.Hash]struct{})
+	f.service.confirmClaims(ctx)
+	require.Equal(t, 1, broadcasts)
+}
+
+// TestAssetDepositClaimKeptWhenTransferAdvanced checks that a claim whose
+// engine transfer has already confirmed is not retired, even when its round's
+// record says the deposit is spent: the claim's transaction did confirm, so the
+// transfer row and the claim stay for the watcher to settle. The engine store
+// is the real one, so the test fails if retiring ignores the transfer's state.
+func TestAssetDepositClaimKeptWhenTransferAdvanced(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+
+	claimTx := wire.NewMsgTx(3)
+	claimTx.AddTxIn(&wire.TxIn{PreviousOutPoint: f.output})
+	claimTx.AddTxOut(wire.NewTxOut(10_000, []byte{0x51}))
+	f.service.claimer = &fakeAssetClaimer{tx: claimTx}
+	f.service.broadcastClaim = func(context.Context, *wire.MsgTx,
+		uint32) error {
+
+		return nil
+	}
+	f.service.reserveClaim = func(context.Context, wire.OutPoint) error {
+		return nil
+	}
+
+	engineDB := db.NewTestDB(t)
+	engineStore := &db.AssetEngineStore{
+		TransactionExecutor: db.NewTransactionExecutor(
+			engineDB.BaseDB,
+			func(tx *sql.Tx) *sqlc.Queries {
+				return engineDB.WithTx(tx)
+			},
+			btclog.Disabled,
+		),
+	}
+	f.service.dropClaimTransfer = engineStore.DeletePendingTransfer
+
+	f.seedPublishedDeposit(t, "alice-1", 600, 10_000)
+	f.backend.height = 210
+	f.confirmSeededDeposit(t, "alice-1", 210)
+	held := &heldDepositStore{
+		assetDepositStore: f.store,
+		roundID:           "round-1",
+		roundStatus:       db.RoundStatusInputSigSent,
+	}
+	f.service.store = held
+
+	f.backend.height = 210 + 143
+	_, err := f.service.Claim(ctx, "alice-1", testExternalV2Dest)
+	require.NoError(t, err)
+
+	// The claim's transfer confirmed in the engine, one block deep.
+	confirmed := embedded.Transfer{
+		AnchorTxid: claimTx.TxHash(),
+		State:      embedded.TransferConfirmed,
+		BlockHash: chainhash.Hash{
+			0xaa,
+		},
+		BlockHeight: f.backend.height,
+		CreatedAt:   time.Unix(1_700_000_000, 0),
+		Payload:     []byte("confirmed"),
+	}
+	require.NoError(t, engineStore.InsertTransfer(ctx, confirmed, nil))
+
+	// The round's record also reads confirmed and buried.
+	held.roundStatus = "confirmed"
+	held.roundHeight = f.backend.height - claimFinalityDepth + 1
+	f.service.confirmClaims(ctx)
+
+	claim, err := f.service.ClaimOf(ctx, "alice-1")
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	transfers, err := engineStore.ListTransfers(ctx, &confirmed.AnchorTxid)
+	require.NoError(t, err)
+	require.Equal(t, []embedded.Transfer{confirmed}, transfers)
 }
 
 // TestAssetDepositClaimCurrentProof checks that a claim proves the asset

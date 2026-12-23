@@ -108,8 +108,9 @@ service DaemonService {
     rpc SendOOR (SendOORRequest) returns (SendOORResponse);
 
     // SendAssetOOR initiates an out-of-round Taproot Asset transfer directly
-    // between the client and operator, merging up to eight live asset VTXOs
-    // and leasing an operator carrier float for the new asset leaves.
+    // between the client and operator, merging up to eight live wallet asset
+    // VTXOs or explicit custom_inputs and leasing an operator carrier float
+    // for the new asset leaves.
     rpc SendAssetOOR (SendAssetOORRequest) returns (SendAssetOORResponse);
 
     // PrepareOOR builds the deterministic OOR package without submitting it.
@@ -578,7 +579,7 @@ message InitWalletResponse {
     // during recovery.
     uint32 recovered_oor_events = 7;
 
-    // recovered_vhtlcs is the number of swapserver recoverable vHTLC rows
+    // recovered_vhtlcs is the number of swap server recoverable vHTLC rows
     // validated during recovery.
     uint32 recovered_vhtlcs = 8;
 
@@ -659,25 +660,53 @@ message GetBalanceResponse {
     // vtxo_pending_sat is the value of VTXOs being consumed by an
     // in-flight round or out-of-round spend (pending-forfeit,
     // forfeiting, spending). Excluded from vtxo_balance_sat and
-    // total_confirmed_sat.
+    // total_confirmed_sat. Asset carriers are excluded, as from
+    // vtxo_balance_sat; asset_balances reports them as pending.
     int64 vtxo_pending_sat = 9;
 
     // vtxo_unilateral_exit_sat is the value of VTXOs mid unilateral
     // exit, not yet swept. Excluded from vtxo_balance_sat and
     // total_confirmed_sat; reappears under onchain_wallet_confirmed_sat
-    // once the sweep confirms.
+    // once the sweep confirms. Asset carriers are excluded: an asset
+    // claim pays its carrier to the asset wallet, and asset_balances
+    // reports it as exiting.
     int64 vtxo_unilateral_exit_sat = 10;
 
-    // asset_balances reports live asset holdings separately from spendable
-    // Bitcoin. Carrier satoshis are excluded from vtxo_balance_sat.
+    // asset_balances reports asset holdings separately from Bitcoin: live,
+    // pending and exiting, each with its carrier satoshis. Carrier
+    // satoshis are excluded from vtxo_balance_sat, vtxo_pending_sat and
+    // vtxo_unilateral_exit_sat.
     repeated AssetBalance asset_balances = 11;
 }
 
-// AssetBalance is a confirmed live holding, not a claim of spend availability.
+// AssetBalance is a per-asset holding, not a claim of spend availability.
+// amount and carrier_sat count live holdings. The pending and exiting fields
+// count holdings that are still the wallet's but not spendable: pending ones
+// are being consumed by an in-flight round or out-of-round spend, and exiting
+// ones are mid unilateral exit. The three groups never overlap, so their sum
+// is the wallet's whole stake in the asset. An asset with only pending or
+// exiting holdings is listed with amount and carrier_sat of zero. Exits that
+// only recover a vHTLC are not the wallet's inventory and are left out of the
+// exiting fields, as they are from vtxo_unilateral_exit_sat.
 message AssetBalance {
     string asset_ref = 1;
     uint64 amount = 2;
     int64 carrier_sat = 3;
+
+    // pending_amount is the asset units of holdings being consumed by an
+    // in-flight round or out-of-round spend.
+    uint64 pending_amount = 4;
+
+    // pending_carrier_sat is the carrier satoshis under those holdings.
+    // They are not in vtxo_pending_sat, which counts Bitcoin only.
+    int64 pending_carrier_sat = 5;
+
+    // exiting_amount is the asset units of holdings mid unilateral exit.
+    uint64 exiting_amount = 6;
+
+    // exiting_carrier_sat is the carrier satoshis under those holdings.
+    // They are not in vtxo_unilateral_exit_sat, which counts Bitcoin only.
+    int64 exiting_carrier_sat = 7;
 }
 
 // VTXOStatus represents the lifecycle state of a virtual transaction
@@ -1068,6 +1097,19 @@ message GetIndexedVTXOByPkScriptRequest {
     // for one explicit LIVE or SPENT status. Zero preserves immediate reads.
     // Returned rows still undergo the same proof and expiry authentication.
     uint32 wait_for_match_ms = 4;
+
+    // taproot_asset_root optionally supplies the 32-byte (not all zero) Taproot
+    // Asset commitment sibling root (TapCommitment.TapscriptRoot(nil) in
+    // internal byte order) composed beside policy_template. When set,
+    // policy_template is required and pk_script must match the composed P2TR
+    // script; the daemon commits this root in the signed policy scope proof.
+    //
+    // Note: this lookup proves only that the composed script exists on the
+    // indexer; it does NOT verify an asset transfer package or prove asset
+    // funding. Returned VTXO asset_* fields are operator-reported and
+    // unverified — callers must NOT release a preimage before full incoming
+    // asset package verification succeeds.
+    bytes taproot_asset_root = 5;
 }
 
 message GetIndexedVTXOByPkScriptResponse {
@@ -1250,32 +1292,68 @@ message CustomOORInput {
     // outpoint identifies the VTXO to spend in "txid:vout" format.
     string outpoint = 1;
 
-    // vtxo_policy_template is the serialized arkscript policy for the spent
-    // input VTXO. When empty, the daemon derives the standard Ark policy from
-    // the local descriptor.
+    // vtxo_policy_template is the serialized uncomposed arkscript policy for
+    // the spent input VTXO. Required for SendAssetOOR custom_inputs (the
+    // daemon composes it with taproot_asset_root to verify pk_script). For
+    // SendOOR, when empty, the daemon derives the standard Ark policy from the
+    // local descriptor.
     bytes vtxo_policy_template = 2;
 
     // spend_path is the serialized arkscript spend path selected for the
-    // checkpoint spend of the input VTXO.
+    // checkpoint spend of the input VTXO. For SendAssetOOR custom_inputs, this
+    // must be derived from the composed policy (vtxo_policy_template composed
+    // with taproot_asset_root) and its locktime and sequence must match the
+    // selected leaf's AST node.
     bytes spend_path = 3;
 
-    // amount_sat is the VTXO value in satoshis.
+    // amount_sat is the VTXO Bitcoin value in satoshis. For SendAssetOOR
+    // custom_inputs, this is the carrier output value reclaimed into the
+    // operator's carrier pool (required together with pk_script when the VTXO
+    // is not in the local store).
     int64 amount_sat = 4;
 
-    // pk_script is the VTXO taproot output script.
+    // pk_script is the VTXO taproot output script (composed with
+    // taproot_asset_root for SendAssetOOR custom_inputs).
     bytes pk_script = 5;
 
     // external_signatures are taproot script-spend signatures produced by
     // other parties required by the selected spend path. The local daemon still
     // validates the policy/spend-path binding and adds its own signature before
-    // assembling the final witness.
+    // assembling the final witness. Rejected by SendAssetOOR.
     repeated TaprootScriptSignature external_signatures = 6;
 
     // Preserve the exact funded multisig leaf on the checkpoint output.
+    // Rejected by SendAssetOOR.
     bool preserve_source_owners = 7;
 
-    // Independent co-owner signatures on the final Ark payout.
+    // Independent co-owner signatures on the final Ark payout. Rejected by
+    // SendAssetOOR.
     repeated TaprootScriptSignature payout_signatures = 8;
+
+    // taproot_asset_root is the optional 32-byte non-zero Taproot Asset
+    // commitment sibling root (TapCommitment.TapscriptRoot(nil) in internal
+    // byte order) composed beside vtxo_policy_template. Must be set together
+    // with taproot_asset_ref and taproot_asset_amount, or all three must be
+    // omitted (falling back to a live local VTXO descriptor for SendAssetOOR).
+    // Rejected with InvalidArgument by plain Bitcoin OOR RPCs.
+    bytes taproot_asset_root = 9;
+
+    // taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+    // or group key) carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_amount.
+    string taproot_asset_ref = 10;
+
+    // taproot_asset_amount is the optional positive number of Taproot Asset
+    // units carried by the input VTXO. Must be set together with
+    // taproot_asset_root and taproot_asset_ref.
+    uint64 taproot_asset_amount = 11;
+
+    // taproot_asset_sealed_package is the optional sealed Ark asset package
+    // carrying the input VTXO's asset transition proof (not a raw transfer
+    // container). Required for SendAssetOOR custom_inputs when the local VTXO
+    // store does not already hold the sealed package. Rejected with
+    // InvalidArgument by plain Bitcoin OOR RPCs.
+    bytes taproot_asset_sealed_package = 12;
 }
 
 // TaprootScriptSignature carries one externally produced tapscript signature
@@ -1345,18 +1423,30 @@ message SendAssetOORRequest {
         bytes policy_template = 4;
     }
 
-    // dry_run validates the request, operator terms, and asset input
-    // availability without leasing a carrier float or submitting a transfer.
+    // dry_run runs the full request, operator-terms, and input validation
+    // pipeline (including custom_inputs policy, maturity, sealed-package, and
+    // proof checks) without reserving VTXOs, leasing a carrier float, or
+    // submitting a transfer.
     bool dry_run = 5;
 
     // idempotency_key is an optional caller-provided key that identifies
-    // this send intent across crashes and retries.
+    // this send intent (including any custom_inputs outpoints and spend paths)
+    // across crashes and retries.
     string idempotency_key = 6;
 
     // admission_deadline_unix_nanos is the latest wall-clock time at which
     // the daemon may admit a new transfer for this request. Zero leaves
     // admission unbounded.
     int64 admission_deadline_unix_nanos = 7;
+
+    // custom_inputs overrides wallet asset VTXO selection (at most 8 inputs).
+    // When set, the daemon spends these explicitly described asset VTXOs
+    // instead of selecting from the wallet, reserving any locally stored Live
+    // inputs through the VTXO manager and rejecting non-Live stored rows. This
+    // enables non-standard asset spend paths such as composed vHTLC claims and
+    // timeout refunds. Outpoint-only selection, preserve_source_owners,
+    // payout_signatures, and external_signatures are not supported.
+    repeated CustomOORInput custom_inputs = 8;
 }
 
 message SendAssetOORResponse {
@@ -1371,8 +1461,8 @@ message SendAssetOORResponse {
     // recipient asset output. Empty on dry_run or when unavailable.
     string recipient_outpoint = 3;
 
-    // selected_input_count is the number of live asset VTXOs merged by this
-    // transfer.
+    // selected_input_count is the number of asset VTXOs (wallet-selected or
+    // explicit custom_inputs) merged by this transfer.
     uint32 selected_input_count = 4;
 
     // asset_change_amount is the surplus asset units returned to the sender
@@ -1387,6 +1477,33 @@ message SendAssetOORResponse {
     // failed_before_ponr is set only on a replay with status "failed" when
     // the session provably failed before the point of no return.
     bool failed_before_ponr = 7;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+    // (TapCommitment.TapscriptRoot(nil) in internal byte order) composed into
+    // the recipient asset output. Empty on dry_run, on a failed replay, on a
+    // replay whose session predates a stored replay row, on a legacy v2 replay,
+    // or against an older daemon that does not populate this field.
+    bytes taproot_asset_root = 8;
+
+    // recipient_pk_script is the composed P2TR output script created for the
+    // recipient asset output. Empty on dry_run, on a failed replay, on a replay
+    // whose session predates a stored replay row, on a legacy v2 replay, or
+    // against an older daemon that does not populate this field.
+    bytes recipient_pk_script = 9;
+
+    // reclaimed_carrier_sat is the Bitcoin carrier value of the spent asset
+    // VTXOs. The transfer pays it to the operator's carrier float, not back
+    // to the sender; the operator funds the new asset outputs' carriers
+    // instead. On dry_run it is the carrier value of the VTXOs the transfer
+    // would spend. Zero on a replay.
+    int64 reclaimed_carrier_sat = 10;
+
+    // spent_outpoints are the asset VTXO outpoints ("txid:vout") selected or
+    // explicitly provided for this transfer, in input order. Populated on
+    // submitted sends, dry_run previews, and v4 custom-input replays so
+    // callers can confirm custom_inputs were honored rather than silently
+    // replaced by wallet selection on an older daemon.
+    repeated string spent_outpoints = 11;
 }
 
 message PrepareOORRequest {
@@ -3223,6 +3340,25 @@ message ArmVHTLCRecoveryRequest {
 
     // max_fee_rate_sat_per_kw caps the final exit spend fee rate.
     int32 max_fee_rate_sat_per_kw = 18;
+
+    // taproot_asset_root is the optional 32-byte (not all zero) Taproot Asset
+    // commitment sibling root (TapCommitment.TapscriptRoot(nil) in internal
+    // byte order) composed beside the vHTLC policy tree. Must be set together
+    // with taproot_asset_ref and taproot_asset_amount, or all three must be
+    // omitted for plain Bitcoin vHTLCs. Callers targeting mixed-version daemons
+    // must check that the returned status echoes these fields, since older
+    // daemons silently ignore unknown fields and would arm a plain Bitcoin job.
+    bytes taproot_asset_root = 19;
+
+    // taproot_asset_ref is the optional canonical SDK asset reference (asset ID
+    // or group key) carried by the vHTLC. Must be set together with
+    // taproot_asset_root and taproot_asset_amount.
+    string taproot_asset_ref = 20;
+
+    // taproot_asset_amount is the optional positive number of Taproot Asset
+    // units carried by the vHTLC. Must be set together with taproot_asset_root
+    // and taproot_asset_ref.
+    uint64 taproot_asset_amount = 21;
 }
 
 message ArmVHTLCRecoveryResponse {
@@ -3380,6 +3516,19 @@ message VHTLCRecoveryStatus {
     // unilateral_refund_without_receiver_delay is the Ark CSV delay for the
     // unilateral refund leaf recorded on the recovery row.
     int32 unilateral_refund_without_receiver_delay = 25;
+
+    // taproot_asset_root is the 32-byte Taproot Asset commitment sibling root
+    // (TapCommitment.TapscriptRoot(nil) in internal byte order) composed beside
+    // the vHTLC policy tree, or empty for plain Bitcoin vHTLCs.
+    bytes taproot_asset_root = 26;
+
+    // taproot_asset_ref is the canonical SDK asset reference carried by the
+    // vHTLC, or empty for plain Bitcoin vHTLCs.
+    string taproot_asset_ref = 27;
+
+    // taproot_asset_amount is the number of Taproot Asset units carried by the
+    // vHTLC, or zero for plain Bitcoin vHTLCs.
+    uint64 taproot_asset_amount = 28;
 }
 
 message SignOutSwapHtlcAckRequest {

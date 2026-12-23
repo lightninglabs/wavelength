@@ -86,13 +86,34 @@ func SumSpendableBalance(descs []*Descriptor) btcutil.Amount {
 	return total
 }
 
+// SumBitcoinBalance sums the descriptors that carry no asset. An asset VTXO's
+// satoshis are its carrier, which moves with the asset units, so the
+// Bitcoin balance views leave it out, as SumSpendableBalance does, and the
+// asset balance reports it instead.
+func SumBitcoinBalance(descs []*Descriptor) btcutil.Amount {
+	var total btcutil.Amount
+	for _, d := range descs {
+		if d.TaprootAssetRoot == nil {
+			total += d.Amount
+		}
+	}
+
+	return total
+}
+
 // SumPendingBalance sums VTXOs in a non-terminal, non-spendable state
 // (PendingForfeit, Forfeiting, Spending): the complement of
 // SumSpendableBalance over the set ListLiveVTXOs returns. UnilateralExit
-// is not in that set and is accounted for separately.
+// is not in that set and is accounted for separately. Asset carriers are
+// excluded, as SumSpendableBalance excludes them, so a VTXO's satoshis don't
+// enter the Bitcoin balance views only while it is pending.
 func SumPendingBalance(descs []*Descriptor) btcutil.Amount {
 	var total btcutil.Amount
 	for _, d := range descs {
+		if d.TaprootAssetRoot != nil {
+			continue
+		}
+
 		switch d.Status {
 		case VTXOStatusPendingForfeit, VTXOStatusForfeiting,
 			VTXOStatusSpending:

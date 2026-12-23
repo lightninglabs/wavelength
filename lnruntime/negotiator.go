@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
@@ -51,7 +52,8 @@ type NativeFundingBackend interface {
 	ChannelActive(context.Context, arkchannel.Terms,
 		arkchannel.Backing) (bool, error)
 
-	CancelBacking(lndfunding.PendingChanID, *wire.OutPoint) error
+	CancelBacking(lndfunding.PendingChanID, *wire.OutPoint,
+		*btcec.PublicKey) error
 }
 
 // FundingCounterparty is the application transport boundary used for the
@@ -642,6 +644,32 @@ func (n *ChannelNegotiator) finishFunding(ctx context.Context,
 		return fmt.Errorf("funder OOR did not finalize after lnd " +
 			"safety barrier")
 	}
+
+	return n.finishActivation(ctx, id, terms, source, backing, true)
+}
+
+// FinishActivation is the funder's ActivateChannel action. It tells the hub
+// that the funding OOR finalized and checks both lnd links once, returning
+// errChannelNotYetActive while either is down. A restart or an expired caller
+// replays it; the hub only learns OORFinalized here, and both remote calls are
+// idempotent. It does not wait, because the resume worker that runs it also
+// serves any newer action on the row, such as the source-expiry handoff.
+func (n *ChannelNegotiator) FinishActivation(ctx context.Context,
+	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
+	backing arkchannel.Backing) error {
+
+	return n.finishActivation(ctx, id, terms, source, backing, false)
+}
+
+// finishActivation sends OORFinalized to the hub, then either waits for both
+// links, as the funding call does, or checks them once.
+func (n *ChannelNegotiator) finishActivation(ctx context.Context,
+	id arkchannel.ID, terms arkchannel.Terms, source arkchannel.VTXOBinding,
+	backing arkchannel.Backing, wait bool) error {
+
+	if err := validateFundingRequest(ctx, id, terms, source); err != nil {
+		return err
+	}
 	if _, err := n.remote.ApplyChannelEvent(
 		ctx, id, &arkchannel.OORFinalized{
 			SessionID: source.OORSessionID,
@@ -649,8 +677,16 @@ func (n *ChannelNegotiator) finishFunding(ctx context.Context,
 	); err != nil {
 		return err
 	}
-	if err := n.waitForChannelActive(ctx, terms, backing); err != nil {
+	if wait {
+		return n.waitForChannelActive(ctx, terms, backing)
+	}
+
+	ready, err := n.channelActiveOnce(ctx, terms, backing)
+	if err != nil {
 		return err
+	}
+	if !ready {
+		return errChannelNotYetActive
 	}
 
 	return nil
@@ -760,7 +796,19 @@ func (e *NativeFundingEndpoint) cancelBacking(terms arkchannel.Terms,
 		channelPoint = &backing.ChannelPoint
 	}
 
-	return e.funding.CancelBacking(terms.PendingChannelID, channelPoint)
+	// The reservation is negotiated with the other party's node.
+	remoteKey := terms.ClientNodeKey
+	if e.party == arkchannel.PartyClient {
+		remoteKey = terms.HubNodeKey
+	}
+	remote, err := btcec.ParsePubKey(remoteKey[:])
+	if err != nil {
+		return fmt.Errorf("parse remote node key: %w", err)
+	}
+
+	return e.funding.CancelBacking(
+		terms.PendingChannelID, channelPoint, remote,
+	)
 }
 
 // waitForFundingFinalized polls the authoritative lnd databases rather than
@@ -789,6 +837,23 @@ func (n *ChannelNegotiator) waitForChannelActive(ctx context.Context,
 	}, func(ctx context.Context) (bool, error) {
 		return n.local.ChannelActive(ctx, terms, backing)
 	})
+}
+
+// channelActiveOnce evaluates both endpoints' activation once, local first as
+// waitForBoth does.
+func (n *ChannelNegotiator) channelActiveOnce(ctx context.Context,
+	terms arkchannel.Terms, backing arkchannel.Backing) (bool, error) {
+
+	localReady, err := n.local.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return false, err
+	}
+	remoteReady, err := n.remote.ChannelActive(ctx, terms, backing)
+	if err != nil {
+		return false, err
+	}
+
+	return localReady && remoteReady, nil
 }
 
 // waitForBoth evaluates local and remote durable facts until both hold.

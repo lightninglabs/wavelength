@@ -67,6 +67,10 @@ type ClientArkChannelController struct {
 	clientClose  *lnruntime.ClientCooperativeCloseProcess
 	startAttempt *arkChannelStartAttempt
 
+	// preparing marks channels whose OOR preparation window is owned by a
+	// PromoteVTXO call or the pre-PONR reaper.
+	preparing sync.Map
+
 	workersOnce   sync.Once
 	clientStarter func(context.Context) error
 }
@@ -303,6 +307,7 @@ func (c *ClientArkChannelController) startClient(ctx context.Context) error {
 	h.CancelChannel = negotiator.CancelChannel
 	h.NegotiateChannel = negotiator.NegotiateChannel
 	h.PrepareChannelRecovery = negotiator.PrepareChannelRecovery
+	h.FinishActivation = negotiator.FinishActivation
 	h.ValidatePreparedOOR = c.cfg.OOR.ValidatePreparedOOR
 	h.CommitPreparedOOR = c.cfg.OOR.CommitPreparedOOR
 	h.AbortPreparedOOR = c.cfg.OOR.AbortPreparedOOR
@@ -364,6 +369,10 @@ func (c *ClientArkChannelController) startClient(ctx context.Context) error {
 	c.StartLifecycleWorker(func(ctx context.Context) {
 		c.RunSourceExpiryGuard(ctx, service, node)
 	})
+	//nolint:contextcheck // resume ownership shares the lifecycle
+	c.StartLifecycleWorker(func(ctx context.Context) {
+		c.RunResumeOwner(ctx, service, node)
+	})
 
 	return nil
 }
@@ -414,27 +423,44 @@ func (c *ClientArkChannelController) PromoteVTXO(ctx context.Context,
 	if _, err := service.RegisterPromotion(ctx, terms); err != nil {
 		return arkchannel.Record{}, err
 	}
-	if _, err := service.StartOORPreparation(ctx, terms.ID); err != nil {
+	if err := c.prepareAndBind(ctx, service, terms); err != nil {
 		return arkchannel.Record{}, err
+	}
+
+	return c.waitPromotionCompletion(ctx, terms.ID)
+}
+
+// prepareAndBind prepares the funding OOR and binds it on both endpoints while
+// it owns the channel's preparation window. Until the local binding is
+// durable, the row only records that a preparation started, which the
+// pre-PONR reaper cannot tell apart from an abandoned one. The reaper skips an
+// owned channel, so it cannot fail the row under a preparation that is about
+// to succeed and leave its inputs locked behind a failed row.
+func (c *ClientArkChannelController) prepareAndBind(ctx context.Context,
+	service *arkchannel.Service, terms arkchannel.Terms) error {
+
+	if _, busy := c.preparing.LoadOrStore(terms.ID, struct{}{}); busy {
+		return fmt.Errorf("channel OOR preparation already in progress")
+	}
+	defer c.preparing.Delete(terms.ID)
+
+	if _, err := service.StartOORPreparation(ctx, terms.ID); err != nil {
+		return err
 	}
 	binding, err := c.cfg.PrepareOOR(
 		ctx, terms, arkchannel.DefaultBackingFee,
 	)
 	if err != nil {
-		return arkchannel.Record{}, err
+		return err
 	}
 	if _, err := c.remote.BindPreparedOOR(
 		ctx, terms.ID, binding,
 	); err != nil {
-		return arkchannel.Record{}, err
+		return err
 	}
-	if _, err := service.BindPreparedOOR(
-		ctx, terms.ID, binding,
-	); err != nil {
-		return arkchannel.Record{}, err
-	}
+	_, err = service.BindPreparedOOR(ctx, terms.ID, binding)
 
-	return c.waitPromotionCompletion(ctx, terms.ID)
+	return err
 }
 
 func (c *ClientArkChannelController) waitPromotionCompletion(

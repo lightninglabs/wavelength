@@ -393,6 +393,47 @@ func (s *AssetEngineStore) UpdateTransfer(ctx context.Context,
 	})
 }
 
+// ErrAssetTransferAdvanced reports that a transfer is recorded in a state
+// past pending, so it was not removed.
+var ErrAssetTransferAdvanced = errors.New("asset engine transfer is no " +
+	"longer pending")
+
+// DeletePendingTransfer removes a recorded transfer that is still pending. The
+// engine has no call to drop a transfer whose anchor transaction can never
+// confirm, such as a claim whose input a round spent, so the daemon removes the
+// record it owns; the engine then stops resuming it after a restart and no
+// longer counts it as unconfirmed. A transfer that is not recorded is a no-op.
+// One that has advanced to confirmed or final is left alone and reported as
+// ErrAssetTransferAdvanced, since its anchor transaction did confirm.
+//
+// The input the transfer spent keeps its spent flag, which is accurate for the
+// callers that retire a transfer: the output is spent, by another transaction.
+func (s *AssetEngineStore) DeletePendingTransfer(ctx context.Context,
+	anchorTxid chainhash.Hash) error {
+
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		rows, err := q.DeleteAssetEngineTransferInState(
+			ctx, sqlc.DeleteAssetEngineTransferInStateParams{
+				AnchorTxid: anchorTxid[:],
+				State:      int32(embedded.TransferPending),
+			},
+		)
+		if err != nil || rows > 0 {
+			return err
+		}
+
+		_, err = q.GetAssetEngineTransfer(ctx, anchorTxid[:])
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		return ErrAssetTransferAdvanced
+	})
+}
+
 // ListTransfers returns the recorded transfers, oldest first. A nil anchor
 // transaction ID matches every transfer.
 func (s *AssetEngineStore) ListTransfers(ctx context.Context,

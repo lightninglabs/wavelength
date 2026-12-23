@@ -2,10 +2,13 @@ package oor
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+	clientdb "github.com/lightninglabs/wavelength/db"
+	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	libtypes "github.com/lightninglabs/wavelength/lib/types"
 )
 
@@ -58,6 +61,50 @@ type PackagePersistence interface {
 		linkKind PackageLinkKind) error
 }
 
+// AssetPackagePersistence is an optional extension of PackagePersistence that
+// persists the raw versioned Taproot Asset transfer container alongside an
+// asset-bearing finalized OOR package.
+type AssetPackagePersistence interface {
+	// UpsertPackageWithAssetTransfer stores one session's finalized
+	// package artifacts and its optional raw Taproot Asset transfer
+	// container atomically, rejecting conflicting rewrites.
+	UpsertPackageWithAssetTransfer(ctx context.Context,
+		direction PackageDirection, sessionID chainhash.Hash,
+		ark *psbt.Packet, checkpoints []*psbt.Packet,
+		rawTransfer []byte) error
+}
+
+// Compile-time check that the artifact store (SQLite and Postgres) implements
+// the optional asset-transfer persistence extension so signature drift cannot
+// silently drop outgoing containers.
+var _ AssetPackagePersistence = (*clientdb.OORArtifactPersistenceStore)(nil)
+
+// upsertPackageWithOptionalAssets persists a finalized OOR package together
+// with its serialized TaprootAssetTransfer when both a transfer and an
+// AssetPackagePersistence-capable store are present.
+func upsertPackageWithOptionalAssets(ctx context.Context,
+	store PackagePersistence, direction PackageDirection,
+	sessionID chainhash.Hash, ark *psbt.Packet, checkpoints []*psbt.Packet,
+	transfer *oortx.TaprootAssetTransfer) error {
+
+	if transfer != nil {
+		if assetStore, ok := store.(AssetPackagePersistence); ok {
+			raw, err := transfer.MarshalBinary()
+			if err != nil {
+				return fmt.Errorf("marshal package asset "+
+					"transfer: %w", err)
+			}
+
+			return assetStore.UpsertPackageWithAssetTransfer(
+				ctx, direction, sessionID, ark, checkpoints,
+				raw,
+			)
+		}
+	}
+
+	return store.UpsertPackage(ctx, direction, sessionID, ark, checkpoints)
+}
+
 // ReservationOwnerKindOOROutgoing is the owner_kind value recorded for
 // reservations held by an outgoing OOR session. It is the only kind for now.
 const ReservationOwnerKindOOROutgoing = 0
@@ -74,6 +121,11 @@ type ReservationStore interface {
 	// owner identified by ownerKind/ownerID (the OOR session id).
 	UpsertReservation(ctx context.Context, outpoint wire.OutPoint,
 		ownerKind int, ownerID chainhash.Hash) error
+
+	// ReservationOwner returns the owner kind and owner id recorded for
+	// the outpoint, or false when no reservation row exists.
+	ReservationOwner(ctx context.Context, outpoint wire.OutPoint) (int,
+		chainhash.Hash, bool, error)
 }
 
 // PackageArtifact carries the finalized package data for one OOR session.

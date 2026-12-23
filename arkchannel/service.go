@@ -2,6 +2,7 @@ package arkchannel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -20,6 +21,8 @@ type ChannelEventSink interface {
 // emit channel events, and register handlers with SetHandlers (or NewService).
 type ActionHandlers struct {
 	ConfirmBacking            func(chainhash.Hash) error
+	FinishActivation          func(context.Context, ID, Terms, VTXOBinding, Backing) error          //nolint:ll
+	CheckChannelActive        func(context.Context, ID, Terms, Backing) error                       //nolint:ll
 	CancelChannel             func(context.Context, ID, Terms, VTXOBinding, *Backing, string) error //nolint:ll
 	NegotiateChannel          func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
 	PrepareChannelRecovery    func(context.Context, ID, Terms, VTXOBinding) error                   //nolint:ll
@@ -314,7 +317,8 @@ func (s *Service) applyEvent(ctx context.Context, id ID, event Event,
 	if err != nil {
 		return Record{}, err
 	}
-	if err := s.execute(ctx, id, actions); err != nil {
+	err = s.execute(ctx, id, actions)
+	if err != nil && !errors.Is(err, ErrActionNotReady) {
 		return Record{}, err
 	}
 	if len(actions) > 0 {
@@ -497,7 +501,7 @@ func (s *Service) authorizeEvent(ctx context.Context, id ID, event Event,
 
 	switch event := event.(type) {
 	case *OORPreparationStarted, *BindVTXO, *BackingSigned,
-		*OORFinalized, *OORAborted:
+		*OORFinalized, *OORAborted, *OORUnresolved:
 		return s.requireOriginParty(origin, terms.Funder, event)
 
 	case *FundingFinalized:
@@ -524,6 +528,16 @@ func (s *Service) authorizeEvent(ctx context.Context, id ID, event Event,
 
 	case *RequestCooperativeClose, *CooperativeCloseReady,
 		*CooperativeCloseAborted:
+		return s.requireOriginParty(origin, PartyClient, event)
+
+	case *CooperativeCloseFailed:
+		// Only the client runs the close OOR, so only its own session
+		// can prove the failure. A peer's claim is not evidence.
+		if origin != eventOriginLocal {
+			return fmt.Errorf("%T requires local OOR evidence",
+				event)
+		}
+
 		return s.requireOriginParty(origin, PartyClient, event)
 
 	case *ExpirePrePONR, *FundingCanceled, *ChannelActive, *Materialize,
@@ -651,7 +665,26 @@ func (s *Service) executeAction(ctx context.Context, id ID,
 				"unavailable")
 		}
 
-		return h.CommitPreparedOOR(ctx, id, action.Terms, action.Source)
+		err := h.CommitPreparedOOR(ctx, id, action.Terms, action.Source)
+		if !errors.Is(err, ErrOORPostPONRFailure) {
+			return err
+		}
+
+		// The outcome is already recorded. A replay re-observes the
+		// session and still fails, so the resume worker keeps retrying
+		// at debug level until an incoming self-transfer resolves it.
+		if action.Unresolved {
+			return fmt.Errorf("funding OOR outcome awaiting "+
+				"resolution: %w", err)
+		}
+
+		// Record the unknown outcome without executing the pending
+		// action again, then report the failure this one time.
+		_, recordErr := s.recordEvent(ctx, id, &OORUnresolved{
+			SessionID: action.Source.OORSessionID,
+		}, eventOriginLocal)
+
+		return errors.Join(err, recordErr)
 
 	case *PrepareRecovery:
 		if h.PrepareChannelRecovery == nil {
@@ -676,7 +709,35 @@ func (s *Service) executeAction(ctx context.Context, id ID,
 		)
 
 	case *ActivateChannel:
-		return h.ConfirmBacking(action.Backing.ChannelPoint.Hash)
+		err := h.ConfirmBacking(action.Backing.ChannelPoint.Hash)
+		if err != nil {
+			return err
+		}
+
+		// The endpoint that did not fund the channel has no barrier to
+		// replay. It checks once whether its own link is active and
+		// returns a retryable error otherwise, so a reply lost to the
+		// funder cannot leave it Activating, and a link that stays
+		// down cannot hold the row's worker from a newer action.
+		if action.Terms.Funder != s.localParty {
+			if h.CheckChannelActive == nil {
+				return nil
+			}
+
+			return h.CheckChannelActive(
+				ctx, id, action.Terms, action.Backing,
+			)
+		}
+		if h.FinishActivation == nil {
+			return nil
+		}
+
+		// The funder tells its peer that the OOR finalized and waits
+		// for both links here rather than in the funding call, so a
+		// restart or an expired caller resumes the same barrier.
+		return h.FinishActivation(
+			ctx, id, action.Terms, action.Source, action.Backing,
+		)
 
 	case *CancelFunding:
 		return h.CancelChannel(

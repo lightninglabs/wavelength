@@ -55,6 +55,18 @@ UPDATE asset_deposits SET
     updated_at = $4
 WHERE request_id = $1 AND status = 'published';
 
+-- name: RefreshAssetDepositProofs :execrows
+-- RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+-- confirmation height with the asset backend's current ones, which change
+-- when a reorganization moves the deposit to another block. Only a confirmed
+-- deposit moves.
+UPDATE asset_deposits SET
+    proof_file = $2,
+    confirmed_height = $3,
+    leaves = $5,
+    updated_at = $4
+WHERE request_id = $1 AND status = 'confirmed';
+
 -- name: SetAssetDepositError :exec
 -- SetAssetDepositError records the latest failure of a deposit that has not
 -- confirmed.
@@ -83,7 +95,7 @@ ORDER BY input_index;
 -- name: GetAssetDepositRound :one
 -- GetAssetDepositRound returns the round that spends a deposit. A failed round
 -- never broadcast its commitment, so it leaves the deposit free to board again.
-SELECT rad.round_id, r.status
+SELECT rad.round_id, r.status, r.confirmation_height
 FROM round_asset_deposits AS rad
 JOIN rounds AS r ON r.round_id = rad.round_id
 WHERE rad.request_id = $1 AND r.status != 'failed'
@@ -113,4 +125,10 @@ ORDER BY created_at, request_id;
 UPDATE asset_deposit_claims SET
     status = 'claimed',
     updated_at = $2
+WHERE request_id = $1 AND status = 'claiming';
+
+-- name: DeleteAssetDepositClaim :execrows
+-- DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+-- stays.
+DELETE FROM asset_deposit_claims
 WHERE request_id = $1 AND status = 'claiming';

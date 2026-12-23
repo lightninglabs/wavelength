@@ -24,7 +24,7 @@ when the local wallet owns the receive script.
   verbatim once persisted). Use `EffectivePkScript`/`EffectivePolicyTemplate`
   to derive the current script/policy rather than reading `PkScript`
   directly, since custom policies decode through `PolicyTemplate`.
-- `Manager` — Actor managing per-VTXO FSM instances, lifecycle, and admission gating. Configured via `ManagerConfig`. Supports `SelectAndReserveAssetSpendRequest` (via `SelectAssetVTXOCandidates`, strictly isolating live asset VTXOs matching one canonical `AssetRef` with sealed packages, largest-first up to `MaxInputs`) alongside Bitcoin spend/forfeit selection.
+- `Manager` — Actor managing per-VTXO FSM instances, lifecycle, and admission gating. Configured via `ManagerConfig`. Supports `SelectAndReserveAssetSpendRequest` (via `SelectAssetVTXOCandidates`, strictly isolating live asset VTXOs matching one canonical `AssetRef` with sealed packages and, through `ManagerConfig.AssetTransferRoom`, proof path room for a transfer, largest-first up to `MaxInputs`; or explicit exact-outpoint reservation when `Outpoints` is set, rejecting duplicates, missing, non-asset, non-`Live`, and already-reserved outpoints and returning real `ReserveEpoch`s) alongside Bitcoin spend/forfeit selection.
 - `ManagerConfig` — Configuration holding Store, Wallet, ChainSource,
   ActorSystem, ChainParams, ExpiryConfig, RoundActor ref, ChainResolver ref,
   `TimeoutActor`, optional `Log`, optional `LedgerSink fn.Option[ledger.Sink]`,
@@ -47,13 +47,26 @@ when the local wallet owns the receive script.
   spawned child uses to retain a manager notification that could not be
   delivered immediately; it must be running before manager recovery, and a nil
   ref preserves the legacy blocking `Tell`.
-- `ExpiryConfig.MinRefreshAmount` — `func() btcutil.Amount` returning the
-  operator's current minimum replacement-output amount, wired by `waved` from
-  the cached operator terms. Automatic one-for-one refresh preserves each
-  input's amount, so an input below this floor can never produce a valid
-  output; the unexported `ExpiryConfig.canAutoRefresh` consults it (and refuses
-  asset-bearing descriptors) before any automatic reservation. Nil preserves
-  the behavior of callers with no operator terms.
+- `ExpiryConfig.MinRefreshAmount` / `ExpiryConfig.MinAssetRefreshAmount` /
+  `ExpiryConfig.CanAutoRefreshAsset` — operator-term callbacks wired by `waved`.
+  Automatic one-for-one refresh preserves each input's amount, so an input
+  below its floor (`MinAssetRefreshAmount` for asset carriers when set,
+  `MinRefreshAmount` otherwise) stays live for later epochs. Asset-bearing
+  VTXOs fail closed unless `CanAutoRefreshAsset` is wired and admits the
+  descriptor's asset, metadata and keys are complete and its composed BIP-322
+  `AuthSpend` binds to `desc.PkScript` (checked before reservation so custom
+  or misbound scripts never churn `PendingForfeit`), and the VTXO is live
+  inside `FreeRefreshWindow`; `VTXOActor` attaches canonical `AssetRef`,
+  `AssetAmount`, and composed BIP-322 `AuthSpend` onto
+  `round.RefreshVTXORequest`, applies a staggered retry cooldown
+  (`autoRefreshRetryDelayBlocks + assetAutoRefreshRetryStaggerBlocks`) on
+  release to avoid lockstep retries with plain Bitcoin cohorts, and cohort
+  expansion groups same-batch siblings strictly within the same kind/asset.
+  For automatic asset refresh to fire before unilateral exit, the operator's
+  `FreeRefreshWindow` must exceed `CalculateCriticalThreshold(vtxo)`
+  (`max(36, 6*depth + RelativeExpiry)`); `VTXOActor` logs once at Info when a
+  non-zero window cannot clear the critical threshold. Critical asset exits
+  and expired asset VTXOs remain outside automatic refresh.
 - `CustomForfeitInput` (`lib/actormsg`) — Describes a caller-supplied VTXO
   outside the wallet's live coin set that still needs a local actor to sign
   the exact round forfeit tx. `ActivateCustomForfeitInputsRequest` (sent by
@@ -204,7 +217,7 @@ when the local wallet owns the receive script.
 - **New incoming expiry is authenticated before persistence.** The thin
   indexer event is only a wake-up hint. `AuthenticateBatchExpiry` reconstructs
   the sweep leaf, recomputes the tree-root output script (combining
-  `SweepTapscriptRoot` with `BatchAssetRoot` via `arkscript.TapBranchHash` when
+  `SweepTapscriptRoot` with `BatchAssetRoot` via `tree.AssetSigningTweak` when
   present on an asset tree), byte-matches that output in a locally confirmed
   commitment transaction, and derives the earliest
   `confirmation height + sweep delay` across ancestry fragments.
@@ -360,7 +373,7 @@ when the local wallet owns the receive script.
   past the FSM transition without affecting the transition outcome.
 - **Startup reconcile of unilateral-exit VTXOs.** When `ManagerConfig.ExitOutcomeResolver` is set, `Start` calls `reconcileUnilateralExits` after recovering actors. For each VTXO in `VTXOStatusUnilateralExit`, it resolves the terminal outcome (carrying the resolved `ExitPolicyKind` on the `ExitOutcomeNotification`): `ExitOutcomeRecoverable` (no on-chain footprint) rolls a standard-policy VTXO back to `LiveState` and spawns a fresh actor, but a recovery-only target (`ExitPolicyKind.Valid()`) is held in `UnilateralExitState` rather than relived; `ExitOutcomeConfirmed` retires it to `SpentState`. `None` (job still running) is left untouched.
 - **Startup sweep of orphaned Spending VTXOs.** When `ManagerConfig.ReservationStore` is set, `Start` calls `sweepOrphanedReservations` after all actors are recovered. A Spending VTXO with no reservation row in the durable index is provably orphaned (its spend session died before checkpointing) and is released back to `LiveState` via `SpendReleasedEvent`. The sweep aborts entirely if `ListReservedOutpoints` fails to avoid releasing VTXOs an in-flight spend still owns.
-- **Startup sweep of orphaned forfeits.** `Start` calls `releaseOrphanedForfeits` after actor recovery. Any VTXO still in `VTXOStatusPendingForfeit` is provably orphaned and returns to `LiveState`. A `Forfeiting` VTXO can also be stranded before signature handoff because actors persist their signed transaction while the round is still collecting peers. The manager releases it only when `forfeit_round_id` is present and the round store explicitly reports no durable checkpoint; a missing binding, lookup error, or existing round row fails closed and retains `Forfeiting`. A round row retired as `failed` does not count as a checkpoint: it records the operator's dead verdict, so a coin left bound to a retired round is released on the next start. The release carries the descriptor's `forfeit_round_id`.
+- **Startup sweep of orphaned forfeits.** `Start` calls `releaseOrphanedForfeits` after actor recovery. Any VTXO still in `VTXOStatusPendingForfeit` is provably orphaned and returns to `LiveState`. A `Forfeiting` VTXO can also be stranded before signature handoff because actors persist their signed transaction while the round is still collecting peers. The manager releases it only when `forfeit_round_id` is present and the round store explicitly reports no durable checkpoint; a missing binding, lookup error, or existing round row fails closed and retains `Forfeiting`. The release carries the descriptor's `forfeit_round_id`.
 - **Forfeit releases are round-fenced after signature handoff.**
   `PendingForfeitState` accepts an unscoped release because no round owns the
   coin yet. `ForfeitingState` accepts a release only when its round ID matches

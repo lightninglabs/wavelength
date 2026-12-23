@@ -144,13 +144,15 @@ func PendingAction(snapshot Snapshot) (Action, error) {
 		}
 
 		return &CommitOOR{
-			Terms:  snapshot.Terms.Clone(),
-			Source: snapshot.Source.Clone(),
+			Terms:      snapshot.Terms.Clone(),
+			Source:     snapshot.Source.Clone(),
+			Unresolved: snapshot.OORUnresolved,
 		}, nil
 
 	case PhaseActivating:
 		return &ActivateChannel{
 			Terms:   snapshot.Terms.Clone(),
+			Source:  snapshot.Source.Clone(),
 			Backing: snapshot.Backing.Clone(),
 		}, nil
 
@@ -276,6 +278,9 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 	case *OORFinalized:
 		return applyOORFinalized(next, event.SessionID)
 
+	case *OORUnresolved:
+		return applyOORUnresolved(next, event.SessionID)
+
 	case *RecoveryPackageInstalled:
 		return applyRecoveryPackageInstalled(next, event.Party)
 
@@ -359,6 +364,9 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 	case *CooperativeCloseFinalized:
 		return applyCooperativeCloseFinalized(next)
 
+	case *CooperativeCloseFailed:
+		return applyCooperativeCloseFailed(next, event.TxID)
+
 	case *CooperativeCloseAborted:
 		return applyCooperativeCloseAborted(next)
 
@@ -373,12 +381,16 @@ func applyEvent(next *Snapshot, event Event) (bool, error) {
 // applyOORPreparationStarted arms preparation once while immutable channel
 // terms are still the only externally visible protocol fact.
 func applyOORPreparationStarted(next *Snapshot) (bool, error) {
-	if next.OORPreparationStarted {
-		return false, nil
-	}
+	// Check the phase before treating a repeat as a replay. A row that
+	// failed or bound a source after an earlier start must refuse a new
+	// preparation, or the caller would lock fresh inputs for a channel
+	// that can no longer bind them.
 	if next.Phase != PhaseRequested || next.Source != nil {
 		return false, fmt.Errorf("cannot start OOR preparation from %s",
 			next.Phase)
+	}
+	if next.OORPreparationStarted {
+		return false, nil
 	}
 
 	next.OORPreparationStarted = true
@@ -528,6 +540,37 @@ func applyOORFinalized(next *Snapshot, sessionID [32]byte) (bool, error) {
 	}
 
 	next.OORFinalized = true
+	next.OORUnresolved = false
+
+	return true, nil
+}
+
+// applyOORUnresolved parks the commit gate after a post-PONR failure. The
+// outcome is unknown, so it neither releases the source nor activates lnd. A
+// later OORFinalized still resolves it, for example when an incoming
+// self-transfer replaces the failed outgoing session.
+func applyOORUnresolved(next *Snapshot, sessionID [32]byte) (bool, error) {
+	if next.Source == nil {
+		return false, fmt.Errorf("cannot mark OOR unresolved before " +
+			"VTXO binding")
+	}
+	if next.Source.OORSessionID != sessionID {
+		return false, fmt.Errorf("unresolved OOR session does not " +
+			"match channel source")
+	}
+	if next.OORFinalized || next.OORAborted {
+		return false, fmt.Errorf("cannot mark a resolved OOR " +
+			"transfer unresolved")
+	}
+	if next.OORUnresolved {
+		return false, nil
+	}
+	if next.Phase != PhaseBackingReady || !backingReady(*next) {
+		return false, fmt.Errorf("cannot mark OOR unresolved from %s",
+			next.Phase)
+	}
+
+	next.OORUnresolved = true
 
 	return true, nil
 }
@@ -661,6 +704,10 @@ func applyOORAborted(next *Snapshot, sessionID [32]byte,
 	}
 	if next.OORAborted {
 		return false, nil
+	}
+	if next.OORUnresolved {
+		return false, fmt.Errorf("cannot abort an OOR transfer that " +
+			"failed after its point of no return")
 	}
 	if next.Phase != PhaseNegotiating && next.Phase != PhaseCancelling &&
 		next.Phase != PhaseBackingReady {
@@ -908,6 +955,32 @@ func applyCooperativeCloseFinalized(next *Snapshot) (bool, error) {
 	return true, nil
 }
 
+// applyCooperativeCloseFailed falls back to materialization once the exact
+// authorized close failed before its point of no return. The authorization is
+// kept, as for an expiring source, because it stays valid until the channel
+// VTXO is spent and only chain evidence decides which spend won.
+func applyCooperativeCloseFailed(next *Snapshot,
+	txID chainhash.Hash) (bool, error) {
+
+	if next.CooperativeClose == nil || next.CooperativeClose.TxID != txID {
+		return false, fmt.Errorf("failed cooperative close does not " +
+			"match authorization")
+	}
+	switch next.Phase {
+	case PhaseCoopCloseSigned:
+		next.Phase = PhaseMaterializing
+
+		return true, nil
+
+	case PhaseMaterializing, PhaseOnChain:
+		return false, nil
+
+	default:
+		return false, fmt.Errorf("cannot fall back from failed "+
+			"cooperative close in %s", next.Phase)
+	}
+}
+
 // applyCooperativeCloseAborted permits recovery only before the hub-authorized
 // OOR package is durable at both endpoints.
 func applyCooperativeCloseAborted(next *Snapshot) (bool, error) {
@@ -1077,6 +1150,11 @@ func validateSnapshot(snapshot Snapshot) error {
 	if snapshot.OORFinalized && snapshot.OORAborted {
 		return fmt.Errorf("OOR transfer cannot be finalized and " +
 			"aborted")
+	}
+	if snapshot.OORUnresolved && (snapshot.Phase != PhaseBackingReady ||
+		snapshot.OORFinalized || snapshot.OORAborted) {
+		return fmt.Errorf("unresolved OOR transfer requires an " +
+			"unfinished commit gate")
 	}
 	if (snapshot.ClientRecoveryReady || snapshot.HubRecoveryReady) &&
 		!backingReady(snapshot) {

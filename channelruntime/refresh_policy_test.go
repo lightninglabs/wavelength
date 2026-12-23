@@ -83,7 +83,7 @@ func TestRefreshDeliveryRegistersRotatedPolicy(t *testing.T) {
 	owner := testKeyDescriptor(t, 7).PubKey
 	var registrationErr error
 	// Use the same static opening terms and live registration hook that
-	// SwapDK supplies to each native hub endpoint.
+	// the swap server supplies to each native hub endpoint.
 	controller := &Endpoint{
 		coordinator: coordinator,
 		cfg: EndpointConfig{

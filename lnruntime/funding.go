@@ -65,6 +65,12 @@ type FundingConfig struct {
 	NotifyFundingTimeout func(wire.OutPoint, *btcec.PublicKey)
 	ReportShortChannelID func(wire.OutPoint, lnwire.ShortChannelID) error
 
+	// ChannelStore is the channel store lnd's funding manager reads when
+	// it resumes pending funding at start. It defaults to the runtime
+	// database's store. A shared engine supplies a view that leaves out
+	// pending channels its host has quarantined.
+	ChannelStore chanstate.Store
+
 	MinChannelSize btcutil.Amount
 	MaxChannelSize btcutil.Amount
 }
@@ -141,6 +147,10 @@ type FundingRuntime struct {
 	maxChanSize  btcutil.Amount
 	acceptor     chanacceptor.ChannelAcceptor
 
+	// heldReady counts, per peer, the channel_ready waits that hold an
+	// ingress worker. See waitHeld.
+	heldReady sync.Map
+
 	mu      sync.Mutex
 	started bool
 	stopped bool
@@ -209,6 +219,11 @@ func newFundingRuntime(runtimeCfg RuntimeConfig, switcher *htlcswitch.Switch,
 		maxChanSize = lndfunding.MaxBtcFundingAmountWumbo
 	}
 
+	var channelStore chanstate.Store = runtimeCfg.DB.ChannelStateDB()
+	if cfg.ChannelStore != nil {
+		channelStore = cfg.ChannelStore
+	}
+
 	manager, err := lndfunding.NewFundingManager(lndfunding.Config{
 		NoWumboChans:       false,
 		IDKey:              cfg.IdentityKey.PubKey,
@@ -220,7 +235,7 @@ func newFundingRuntime(runtimeCfg RuntimeConfig, switcher *htlcswitch.Switch,
 		},
 		FeeEstimator:            runtimeCfg.FeeEstimator,
 		Notifier:                virtualNotifier,
-		ChannelDB:               runtimeCfg.DB.ChannelStateDB(),
+		ChannelDB:               channelStore,
 		SignMessage:             cfg.KeyRing.SignMessage,
 		CurrentNodeAnnouncement: emptyNodeAnnouncement,
 		SendAnnouncement:        ignoreAnnouncement,
@@ -569,10 +584,29 @@ func (f *FundingRuntime) RegisterBacking(funding VirtualFunding) error {
 	return f.notifier.RegisterVirtualFunding(funding)
 }
 
+// identityPeer carries only a peer's node key. lnd's funding manager indexes
+// its reservations by that key alone, and IsPendingChannel calls no other
+// method, so it is all that lookup needs. The embedded interface is nil on
+// purpose: use identityPeer only for IsPendingChannel, because any other
+// method call panics with a nil dereference.
+type identityPeer struct {
+	lnpeer.Peer
+
+	key *btcec.PublicKey
+}
+
+// IdentityKey returns the peer's node key.
+func (p identityPeer) IdentityKey() *btcec.PublicKey {
+	return p.key
+}
+
 // CancelBacking cancels either an in-memory PSBT intent or the pending lnd
-// channel that replaced it after commitment finalization.
+// channel that replaced it after commitment finalization. The remote key
+// names the peer that negotiates the reservation, and lets a missing intent
+// be settled when lnd's funding manager no longer holds that reservation. A
+// nil key keeps the stricter rule that only durable evidence settles it.
 func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
-	channelPoint *wire.OutPoint) error {
+	channelPoint *wire.OutPoint, remote *btcec.PublicKey) error {
 
 	if channelPoint != nil {
 		done, err := f.cancelStoredBacking(*channelPoint)
@@ -610,7 +644,16 @@ func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
 	}
 
 	// CompleteReservation removes the PSBT intent before it persists the
-	// pending channel. Absence alone cannot settle this case.
+	// pending channel. Absence alone cannot settle this case. lnd's funding
+	// manager keeps its reservation until that channel is persisted, so the
+	// reservation being gone is read before the stored channel is looked up
+	// again: a flow that completed in between is then found there.
+	reservationGone := remote != nil && f.manager != nil &&
+		!f.manager.IsPendingChannel(
+			pendingID, identityPeer{
+				key: remote,
+			},
+		)
 	done, err := f.cancelStoredBacking(*channelPoint)
 	if done || err != nil {
 		return err
@@ -623,6 +666,19 @@ func (f *FundingRuntime) CancelBacking(pendingID lndfunding.PendingChanID,
 	f.pendingMu.Unlock()
 	if ok && reservation.flow == nil &&
 		reservation.detached == *channelPoint {
+		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
+	}
+
+	// lnd dropped the reservation itself, as it does when the peer's
+	// funding error fails the flow. That is the state a restart rebuilds
+	// as a detached backing, so record it the same way.
+	if reservationGone {
+		f.pendingMu.Lock()
+		f.setReservation(pendingID, fundingReservation{
+			detached: *channelPoint,
+		})
+		f.pendingMu.Unlock()
+
 		return f.notifier.UnregisterVirtualFunding(channelPoint.Hash)
 	}
 
@@ -731,16 +787,87 @@ func (f *FundingRuntime) ProcessMessage(message lnwire.Message,
 	}
 }
 
+// maxHeldChannelReady bounds the channel_ready waits one peer can hold at
+// once. Each wait occupies one of the peer's ingress workers until the backing
+// confirms, so the bound must leave workers for every other lane of that peer.
+const maxHeldChannelReady = 2
+
+// The bound is checked at compile time: it must be below the worker count.
+const _ = uint(peerMessageWorkers - maxHeldChannelReady - 1)
+
+// errTooManyHeldReady asks the durable ingress to redeliver a channel_ready
+// later, because the peer already has the most waits it may hold.
+var errTooManyHeldReady = errors.New("too many channel_ready messages " +
+	"waiting for confirmation")
+
+// waitHeld runs a wait that can last until a backing confirms. It returns when
+// the wait does or when ctx ends, so the message stays unacked and is
+// redelivered. At most maxHeldChannelReady such waits run per peer, so a peer
+// opening many channels cannot take every ingress worker from its other
+// lanes; extras fail with a retryable error.
+func (f *FundingRuntime) waitHeld(ctx context.Context, peerKey *btcec.PublicKey,
+	wait func() error) error {
+
+	var key [33]byte
+	copy(key[:], peerKey.SerializeCompressed())
+	slots, _ := f.heldReady.LoadOrStore(
+		key, make(chan struct{}, maxHeldChannelReady),
+	)
+	sem, ok := slots.(chan struct{})
+	if !ok {
+		return fmt.Errorf("unexpected held channel_ready slots %T",
+			slots)
+	}
+	select {
+	case sem <- struct{}{}:
+		defer func() {
+			<-sem
+		}()
+
+	default:
+		return errTooManyHeldReady
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- wait()
+	}()
+	select {
+	case err := <-done:
+		return err
+
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // ProcessMessageSync dispatches one native funding message and waits until
-// lnd's funding coordinator has handled it. Durable ingress uses this before
-// acknowledging the application transport envelope.
+// lnd's funding coordinator has handled it, or until ctx ends for a
+// channel_ready that lnd parks. Durable ingress uses this before acknowledging
+// the application transport envelope.
 func (f *FundingRuntime) ProcessMessageSync(ctx context.Context,
 	message lnwire.Message, peer lnpeer.Peer) error {
 
 	switch message.(type) {
+	case *lnwire.ChannelReady:
+		// lnd completes a channel_ready only after its local discovery
+		// signal fires, which for a virtual channel waits on the Ark
+		// confirmation of the backing. lnd keeps a parked message in
+		// memory only, so the durable envelope must stay unacked until
+		// lnd has handled it. Return when the caller's context ends
+		// instead: the message is then redelivered, and lnd ignores a
+		// duplicate that it is already handling.
+		return f.waitHeld(
+			ctx, peer.IdentityKey(), func() error {
+				return f.manager.ProcessFundingMsgAndWait(
+					ctx, message, peer,
+				)
+			},
+		)
+
 	case *lnwire.OpenChannel, *lnwire.AcceptChannel,
 		*lnwire.FundingCreated, *lnwire.FundingSigned,
-		*lnwire.ChannelReady, *lnwire.Warning, *lnwire.Error:
+		*lnwire.Warning, *lnwire.Error:
 		return f.manager.ProcessFundingMsgAndWait(ctx, message, peer)
 
 	default:

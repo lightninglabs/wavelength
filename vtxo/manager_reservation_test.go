@@ -317,10 +317,10 @@ func TestReleaseSpendReleasesOnZeroEpoch(t *testing.T) {
 }
 
 // TestReleaseSpendReleasesAgainstUnknownSweepMark pins the restart-sweep path:
-// after a boot the orphan sweep re-marks a reserved coin with epoch 0 (the
-// counter restarts at 0 and cannot reconstruct the epoch the resumed session
-// holds). A later release from that session, carrying its persisted non-zero
-// epoch, must be honoured rather than refused against the unknown mark.
+// after a boot the orphan sweep re-marks a reserved coin with epoch 0 because
+// it cannot recover the epoch the resumed session persisted. A later release
+// from that session, carrying its persisted non-zero epoch, must be honoured
+// rather than refused against the unknown mark.
 func TestReleaseSpendReleasesAgainstUnknownSweepMark(t *testing.T) {
 	t.Parallel()
 
@@ -453,4 +453,82 @@ func TestSpendReservationFailedEpochGuard(t *testing.T) {
 		t, mgr.isReserved(op),
 		"matching-epoch failure must drop the reservation",
 	)
+}
+
+// TestReleaseSpendRefusesPreRestartEpochAfterReReservation verifies that a
+// fresh Manager created after a restart mints reservation epochs from an
+// independent per-process seed rather than restarting at 1. Otherwise the
+// first reservation after restart collides with the first reservation before
+// restart, letting a replayed pre-crash abort release the new owner's coin.
+func TestReleaseSpendRefusesPreRestartEpochAfterReReservation(t *testing.T) {
+	t.Parallel()
+
+	coin := makeDescriptor(t, 50000, 0)
+	op := coin.Outpoint
+
+	// Boot 1 mints its first reservation epoch for the coin.
+	mgr1 := NewManager(&ManagerConfig{
+		Store: &MockVTXOStore{},
+	})
+	epochBeforeRestart := mgr1.markReserved(op)
+	require.NotZero(t, epochBeforeRestart)
+
+	// Boot 2 starts a fresh Manager through the production NewManager
+	// constructor and immediately reserves the same coin for a new owner.
+	// Its first epoch must not collide with boot 1's first epoch, and
+	// subsequent marks within boot 2 stay monotonic.
+	mgr2 := NewManager(&ManagerConfig{
+		Store:            &MockVTXOStore{},
+		RoundActor:       newMockRoundActorRef(t),
+		ReservationStore: &mockReservationStore{},
+	})
+	mgr2.actors[op] = newMockVTXOActorRef(
+		op.String(),
+		&SpendingState{
+			VTXO:              coin,
+			LastCheckedHeight: coin.CreatedHeight,
+		},
+	)
+	epochAfterRestart := mgr2.markReserved(op)
+	require.NotZero(t, epochAfterRestart)
+	require.NotEqual(
+		t, epochBeforeRestart, epochAfterRestart,
+		"restarted manager must not collide with pre-restart epoch",
+	)
+
+	// Replaying boot 1's stale release must be refused while boot 2's
+	// live reservation stands.
+	result := mgr2.Receive(t.Context(), &ReleaseSpendRequest{
+		Outpoints: []wire.OutPoint{op},
+		ReserveEpochs: map[wire.OutPoint]uint64{
+			op: epochBeforeRestart,
+		},
+	})
+	resp, err := result.Unpack()
+	require.NoError(t, err)
+	rr, ok := resp.(*ReleaseSpendResponse)
+	require.True(t, ok, "expected *ReleaseSpendResponse")
+	require.Equal(t, 0, rr.ReleasedCount)
+	_, ok = actorState(t, mgr2, op).(*SpendingState)
+	require.True(t, ok, "pre-restart stale release moved the coin")
+	require.Equal(t, epochAfterRestart, mgr2.reserved[op])
+
+	// Boot 2's own matching epoch still releases the coin cleanly, and a
+	// follow-up reservation within boot 2 advances strictly monotonically.
+	result = mgr2.Receive(t.Context(), &ReleaseSpendRequest{
+		Outpoints: []wire.OutPoint{op},
+		ReserveEpochs: map[wire.OutPoint]uint64{
+			op: epochAfterRestart,
+		},
+	})
+	resp, err = result.Unpack()
+	require.NoError(t, err)
+	rr, ok = resp.(*ReleaseSpendResponse)
+	require.True(t, ok, "expected *ReleaseSpendResponse")
+	require.Equal(t, 1, rr.ReleasedCount)
+	_, ok = actorState(t, mgr2, op).(*LiveState)
+	require.True(t, ok, "matching post-restart release did not free coin")
+
+	nextEpoch := mgr2.markReserved(op)
+	require.Greater(t, nextEpoch, epochAfterRestart)
 }

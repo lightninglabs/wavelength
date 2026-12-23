@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,12 +50,19 @@ const (
 	// past the last successfully-processed height. New boarding UTXO
 	// detection latency is bounded above by one tick interval plus the
 	// chain's own block cadence; a backend whose UTXO reporting lags
-	// the block-epoch arrival is caught the next time the chain
-	// advances, since each tip advance re-runs ListUnspent.
+	// the block-epoch arrival is caught by the rescans in
+	// tipRescanTicks, or else at the next tip.
 	// Configurable via WithTipTickInterval; tests pin this short to
 	// keep assertions tight.
 	defaultTipTickInterval = 1 * time.Second
 )
+
+// tipRescanTicks lists the ticks after the first scan of a chain tip on which
+// ListUnspent runs again at that tip. The block epoch can arrive before the
+// backing wallet has processed the block, so the first scan can miss a deposit
+// that confirmed in it, and the next block may be far off. The gaps double
+// because a scan can cost one network request per watched address.
+var tipRescanTicks = []int{1, 3, 7, 15}
 
 // notifierInfo holds the configuration for a registered confirmation notifier.
 type notifierInfo struct {
@@ -259,10 +267,15 @@ type Ark struct {
 
 	// processedTipHeight is the height the wallet has successfully
 	// completed a per-tip work pass for. A tick whose latestKnownTip
-	// height equals processedTipHeight short-circuits with no work, so
-	// the steady-state idle cost of the tick loop is one atomic load
-	// per tick.
+	// height equals processedTipHeight only rescans on the ticks in
+	// tipRescanTicks and otherwise does no work, so an idle tick loop
+	// costs next to nothing.
 	processedTipHeight atomic.Int32
+
+	// tipTicks counts the ticks since the first scan at
+	// processedTipHeight, to time the rescans in tipRescanTicks. Only the
+	// tip-tick handler touches it.
+	tipTicks int
 
 	// tickInflight is set to true when a ProcessTipTickNotification
 	// has been enqueued and not yet processed. runTipTickLoop
@@ -1290,10 +1303,9 @@ func (a *Ark) handleBlockEpoch(ctx context.Context,
 
 // handleProcessTipTick runs the per-tip work for the most recently
 // observed chain tip when it has advanced past the last successfully-
-// processed height. Idempotent and short-circuits cheaply when the
-// tip has not moved, which is the steady-state once catch-up is
-// complete. See handleBlockEpoch for why the work was hoisted off the
-// per-block path.
+// processed height. At an unchanged tip it only repeats the boarding scan, on
+// the few ticks in tipRescanTicks, and otherwise short-circuits cheaply. See
+// handleBlockEpoch for why the work was hoisted off the per-block path.
 func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 	// Clear the inflight latch on every exit path so the next
 	// ticker.C event can fire a fresh tick. Pair-bonded with the
@@ -1314,16 +1326,25 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 	epoch := *tip
 
 	processed := a.processedTipHeight.Load()
-	if epoch.Height <= processed {
+	newTip := epoch.Height > processed
+	if newTip {
+		a.tipTicks = 0
 
-		// Already caught up to this tip.
-		return fn.Ok[WalletResp](nil)
+		a.logger(ctx).InfoS(ctx, "Processing new chain tip",
+			slog.Int("height", int(epoch.Height)),
+			slog.Int("last_processed", int(processed)),
+		)
+	} else {
+		a.tipTicks++
+		if !slices.Contains(tipRescanTicks, a.tipTicks) {
+			return fn.Ok[WalletResp](nil)
+		}
+
+		a.logger(ctx).DebugS(ctx, "Rescanning chain tip",
+			slog.Int("height", int(epoch.Height)),
+			slog.Int("ticks", a.tipTicks),
+		)
 	}
-
-	a.logger(ctx).InfoS(ctx, "Processing new chain tip",
-		slog.Int("height", int(epoch.Height)),
-		slog.Int("last_processed", int(processed)),
-	)
 
 	// Only UTXOs at the operator's boarding depth are recorded as
 	// confirmed intents, so every confirmed intent is one the operator
@@ -1364,7 +1385,7 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 		}
 	}
 
-	a.logger(ctx).InfoS(ctx, "ListUnspent returned UTXOs",
+	a.logger(ctx).DebugS(ctx, "ListUnspent returned UTXOs",
 		slog.Int("height", int(epoch.Height)),
 		slog.Int("utxo_count", len(utxos)),
 	)
@@ -1386,6 +1407,11 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 				slog.Int("height", int(epoch.Height)),
 			)
 		}
+	}
+
+	// The rest runs once per tip, so a rescan is done here.
+	if !newTip {
+		return fn.Ok[WalletResp](nil)
 	}
 
 	// Kick a boarding-sweep resume retry on each successful tip
@@ -1415,13 +1441,9 @@ func (a *Ark) handleProcessTipTick(ctx context.Context) fn.Result[WalletResp] {
 		}
 	}
 
-	// Mark the tip processed. We deliberately advance even when
-	// foundNew is false: a backend whose UTXO reporting lags past
-	// scan time will surface the missing UTXO on the next tip
-	// advance (the next block's tick re-runs ListUnspent), which is
-	// the same coverage Roasbeef's review preferred over an inline
-	// multi-tick retry budget. Tests that need lag tolerance can
-	// drive successive tips explicitly.
+	// Mark the tip processed even when the scan found nothing. The
+	// rescans cover a backend that lags the block epoch, and a UTXO that
+	// surfaces after the last one is picked up at the next tip.
 	a.processedTipHeight.Store(epoch.Height)
 
 	return fn.Ok[WalletResp](nil)
@@ -1534,7 +1556,7 @@ func (a *Ark) processUtxo(ctx context.Context, epoch chainsource.BlockEpoch,
 	}
 
 	// Persist first - only mark seen and notify if DB succeeds. On failure
-	// we'll retry on the next block when ListUnspent returns this UTXO
+	// we'll retry on the next scan when ListUnspent returns this UTXO
 	// again.
 	//
 	// The deposit's ledger leg is enqueued inside the same transaction:
@@ -2076,9 +2098,11 @@ func (a *Ark) handleRefreshVTXOs(ctx context.Context,
 
 	// An asset replacement output is fixed at its carrier value and cannot
 	// be marked IsChange to absorb seal-time round fees. Reject asset-only
-	// selections before reserving any inputs so the client never submits an
-	// unfundable intent.
-	if hasAssetRefreshOnly(forfeits) {
+	// selections before reserving any inputs unless the caller explicitly
+	// opted in after verifying free-refresh-window eligibility (in which
+	// case the round FSM promotes one asset replacement to IsChange and
+	// rejects any non-zero realised fee at quote time).
+	if hasAssetRefreshOnly(forfeits) && !req.AllowFreeAssetOnly {
 		return fn.Err[WalletResp](
 			fmt.Errorf("asset VTXO refresh requires at least " +
 				"one plain Bitcoin VTXO to fund round fees"),
@@ -3043,6 +3067,7 @@ func (a *Ark) handleSelectAndLockAssetVTXOs(ctx context.Context,
 			AssetRef:     req.AssetRef,
 			TargetAmount: req.TargetAmount,
 			MaxInputs:    req.MaxInputs,
+			Outpoints:    req.Outpoints,
 		},
 	)
 	if err != nil {
