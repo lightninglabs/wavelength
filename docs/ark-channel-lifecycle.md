@@ -260,6 +260,9 @@ sequenceDiagram
   preview can be minutes old. It waits for a channel that is still opening and
   for a payout that is on its way. It never waits for money that is going on
   chain, because that takes days.
+- While the daemon has no manager yet, `FreeWalletFunds` returns `Unavailable` in
+  automatic mode. A payment that continues as a swap after a cold start in the
+  background then waits for the app.
 - The manager then takes no step for a minute. A swap reserves its coins a few
   seconds after it was accepted, and the next channel must not take them first.
 - If the hub does not answer within a minute, the send fails and nothing was

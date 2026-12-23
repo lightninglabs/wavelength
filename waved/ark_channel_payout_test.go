@@ -11,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lnruntime"
+	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/stretchr/testify/require"
@@ -311,6 +312,37 @@ func TestFreeWalletFundsKeepsChannel(t *testing.T) {
 			require.Empty(t, h.channel.closed)
 		})
 	}
+}
+
+// TestFreeWalletFundsBeforeManager verifies that a send waits while the daemon
+// has no manager yet and the automatic channel may hold the money. Every other
+// wallet spends its VTXOs right away.
+func TestFreeWalletFundsBeforeManager(t *testing.T) {
+	t.Parallel()
+
+	h := newAutoHarness(t)
+	h.server.arkChannelAuto = nil
+	h.server.cfg.Swap.ArkChannelMailbox = struct {
+		mailboxpb.MailboxServiceClient
+	}{}
+	rpc := &RPCServer{server: h.server}
+	free := func(mode arkchannel.Mode) codes.Code {
+		require.NoError(
+			t,
+			h.server.arkChannelStore.SetMode(
+				t.Context(), mode,
+			),
+		)
+
+		return status.Code(rpc.FreeWalletFunds(t.Context(), 50_000))
+	}
+	require.Equal(t, codes.OK, free(arkchannel.ModeManual))
+	require.Equal(t, codes.Unavailable, free(arkchannel.ModeAutomatic))
+	require.Equal(t, codes.Unavailable, free(arkchannel.ModeClosing))
+
+	// This daemon never gets a manager, so there is nothing to wait for.
+	h.server.cfg.Swap.ArkChannelMailbox = nil
+	require.Equal(t, codes.OK, free(arkchannel.ModeAutomatic))
 }
 
 // TestListArkChannelPayouts verifies what a send may count on in each phase.

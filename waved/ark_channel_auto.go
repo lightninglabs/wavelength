@@ -95,8 +95,7 @@ func newArkChannelAutoManager(server *Server) *arkChannelAutoManager {
 // startArkChannelAutoManager runs the manager for as long as the daemon runs.
 // It stays idle until the user turns the automatic channel on.
 func (s *Server) startArkChannelAutoManager(ctx context.Context) {
-	if s.cfg.Swap == nil || s.cfg.Swap.SuppressArkChannelRuntime ||
-		s.cfg.Swap.ArkChannelMailbox == nil {
+	if !s.runsArkChannelAutoManager() {
 		return
 	}
 	manager := newArkChannelAutoManager(s)
@@ -109,6 +108,13 @@ func (s *Server) startArkChannelAutoManager(ctx context.Context) {
 		defer s.arkChannelStartupWg.Done()
 		manager.run(ctx)
 	}()
+}
+
+// runsArkChannelAutoManager reports whether this daemon gets a manager once its
+// wallet and mailbox intake are up.
+func (s *Server) runsArkChannelAutoManager() bool {
+	return s.cfg.Swap != nil && !s.cfg.Swap.SuppressArkChannelRuntime &&
+		s.cfg.Swap.ArkChannelMailbox != nil
 }
 
 // incomingFunds sums the money on its way into a VTXO.
@@ -359,16 +365,36 @@ func (m *arkChannelAutoManager) hold(delay time.Duration) {
 
 // FreeWalletFunds makes sure that the wallet's VTXOs can pay amount before the
 // caller spends them. If the user turned the automatic channel on, that may
-// close the channel, which opens again later on its own.
+// close the channel, which opens again later on its own. It returns Unavailable
+// while the channel cannot close yet.
 func (r *RPCServer) FreeWalletFunds(ctx context.Context,
 	amount btcutil.Amount) error {
 
 	manager := r.server.getArkChannelAutoManager()
 	if manager == nil {
-		return nil
+		return r.server.checkNoAutoChannel(ctx)
 	}
 
 	return channelStatusError(manager.free(ctx, amount))
+}
+
+// checkNoAutoChannel refuses a send while the manager is not running yet and
+// the automatic channel may hold the money. An app that starts in the
+// background gets its manager once it is shown or a channel has to close.
+func (s *Server) checkNoAutoChannel(ctx context.Context) error {
+	if !s.runsArkChannelAutoManager() {
+		return nil
+	}
+	mode, err := s.arkChannelStore.Mode(ctx)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "read automatic "+
+			"channel setting: %v", err)
+	}
+	if mode == arkchannel.ModeManual {
+		return nil
+	}
+
+	return status.Error(codes.Unavailable, "Ark channels are not ready")
 }
 
 // ListArkChannelPayouts returns what closing the wallet's channels now would
