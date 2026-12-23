@@ -656,14 +656,18 @@ func (c *ClientArkChannelController) newClientFundedTerms(id arkchannel.ID,
 }
 
 // PayLightningInvoice asks the hub to dispatch one public invoice only after
-// this endpoint's private same-hash HTLC is held.
+// this endpoint's private same-hash HTLC is held. The payment hash, amount, and
+// fee cap come from the caller's invoice; the hub's reply must agree with them
+// before any HTLC is offered.
 func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 	paymentRequest string, maxFee btcutil.Amount) (LightningPaymentResult,
 	error) {
 
-	if paymentRequest == "" || maxFee < 0 {
-		return LightningPaymentResult{}, fmt.Errorf("valid payment " +
-			"request and maximum fee are required")
+	terms, err := newChannelPaymentTerms(
+		paymentRequest, maxFee, c.cfg.Endpoint.NetParams,
+	)
+	if err != nil {
+		return LightningPaymentResult{}, err
 	}
 	node, err := c.clientNode(ctx)
 	if err != nil {
@@ -674,6 +678,11 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 	)
 	if err != nil {
 		return LightningPaymentResult{}, err
+	}
+	if err := terms.validate(preparation); err != nil {
+		return LightningPaymentResult{}, c.cancelOutgoingPayment(
+			ctx, preparation.PaymentHash, err,
+		)
 	}
 	record, err := c.GetChannel(ctx, preparation.ChannelID)
 	if err != nil {

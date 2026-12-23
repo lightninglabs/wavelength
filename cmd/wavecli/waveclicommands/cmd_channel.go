@@ -263,7 +263,7 @@ func newChannelPayCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().Uint64("max-fee-sat", 1_000,
-		"maximum public Lightning routing fee")
+		"maximum fee added to the invoice amount")
 	cmd.Flags().Bool("yes", false,
 		"approve paying the public invoice")
 

@@ -19,6 +19,37 @@ changes, the payment can fail; it cannot fund a new channel or switch to a
 vHTLC under the same invoice. A wallet without a suitable channel can receive
 through the ordinary vHTLC flow and later promote its wallet funds.
 
+## Sending on a channel
+
+The signed invoice fixes what a channel payment pays. The client reads the
+payment hash and amount from it, and the caller supplies the fee cap. The hub
+picks the channel and quotes the fee. The client compares that reply with the
+invoice before it offers an HTLC:
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant H as Hub
+    participant P as Payee
+
+    C->>C: Decode invoice: hash, amount
+    C->>H: PreparePayment(invoice, max fee)
+    H-->>C: hash, private amount, fee, channel
+    C->>C: hash matches, fee <= max fee,<br/>private amount = amount + fee
+    alt mismatch
+        C->>H: CancelPayment, no HTLC offered
+    else match
+        C->>H: HTLC for private amount under hash
+        H->>P: Pay invoice
+        P-->>H: Preimage
+        H-->>C: Settle with the same preimage
+    end
+```
+
+Channel HTLCs carry whole satoshis, so a sub-satoshi invoice amount rounds up.
+An amountless invoice cannot be paid on a channel, because the hub protocol has
+no field for an amount chosen by the payer.
+
 ## Cooperative settlement
 
 1. The client asks for the hub's payout destination and saves both destinations.
