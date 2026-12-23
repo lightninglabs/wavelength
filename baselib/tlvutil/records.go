@@ -48,7 +48,7 @@ func OutPointRecord(typ tlv.Type, op *wire.OutPoint) tlv.Record {
 // little-endian index.
 func encodeOutPoint(w io.Writer, val interface{}, _ *[8]byte) error {
 	op, ok := val.(*wire.OutPoint)
-	if !ok {
+	if !ok || op == nil {
 		return tlv.NewTypeForEncodingErr(val, "wire.OutPoint")
 	}
 
@@ -69,7 +69,7 @@ func encodeOutPoint(w io.Writer, val interface{}, _ *[8]byte) error {
 // than producing a truncated or zero-padded outpoint.
 func decodeOutPoint(r io.Reader, val interface{}, _ *[8]byte, l uint64) error {
 	op, ok := val.(*wire.OutPoint)
-	if !ok {
+	if !ok || op == nil {
 		return tlv.NewTypeForDecodingErr(
 			val, "wire.OutPoint", l, outPointSize,
 		)
