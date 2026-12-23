@@ -34,6 +34,12 @@ const (
 	// reject requests whose custom inputs differ from the original send.
 	outgoingAssetReplayVersionV4 byte = 4
 
+	// outgoingAssetReplayVersionV5 extends v4 with the recipient asset
+	// output's Bitcoin carrier value in satoshis so callers can arm
+	// recovery from local send/replay metadata without waiting on the
+	// operator indexer.
+	outgoingAssetReplayVersionV5 byte = 5
+
 	// maxOutgoingReplayCustomInputs bounds custom-input replay entries.
 	maxOutgoingReplayCustomInputs = 64
 
@@ -258,13 +264,18 @@ type OutgoingAssetReplay struct {
 	// CustomInputs holds the caller-specified custom asset inputs when the
 	// send overrode wallet selection. Empty for wallet-selected sends.
 	CustomInputs []OutgoingAssetReplayCustomInput
+	// RecipientCarrierSat is the Bitcoin carrier satoshi value locked on
+	// the recipient asset output. When positive, NewOutgoingAssetReplayData
+	// encodes v5.
+	RecipientCarrierSat uint64
 }
 
 // IsOutgoingAssetReplayData reports whether raw is an asset OOR replay proof.
 func IsOutgoingAssetReplayData(raw []byte) bool {
 	return len(raw) > 0 && (raw[0] == outgoingAssetReplayVersion ||
 		raw[0] == outgoingAssetReplayVersionV3 ||
-		raw[0] == outgoingAssetReplayVersionV4)
+		raw[0] == outgoingAssetReplayVersionV4 ||
+		raw[0] == outgoingAssetReplayVersionV5)
 }
 
 // NewOutgoingAssetReplayData validates and serializes an asset OOR replay
@@ -297,19 +308,34 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 		return nil, fmt.Errorf("asset replay custom input count %d "+
 			"exceeds limit %d", len(r.CustomInputs),
 			maxOutgoingReplayCustomInputs)
+
+	case r.RecipientCarrierSat > uint64(btcutil.MaxSatoshi):
+		return nil, fmt.Errorf("invalid asset replay recipient "+
+			"carrier sat %d", r.RecipientCarrierSat)
 	}
 
 	version := outgoingAssetReplayVersion
 	totalLen := outgoingAssetReplayHeaderSize + 4 + len(r.AssetRef) +
 		4 + len(r.RecipientPolicy)
-	if len(r.CustomInputs) > 0 {
+	switch {
+	case r.RecipientCarrierSat > 0:
+		version = outgoingAssetReplayVersionV5
+		totalLen += 1 + 4 +
+			len(r.CustomInputs)*outgoingAssetReplayCustomInputSize +
+			8
+		if r.TaprootAssetRoot != nil {
+			totalLen += chainhash.HashSize
+		}
+
+	case len(r.CustomInputs) > 0:
 		version = outgoingAssetReplayVersionV4
 		totalLen += 1 + 4 +
 			len(r.CustomInputs)*outgoingAssetReplayCustomInputSize
 		if r.TaprootAssetRoot != nil {
 			totalLen += chainhash.HashSize
 		}
-	} else if r.TaprootAssetRoot != nil {
+
+	case r.TaprootAssetRoot != nil:
 		version = outgoingAssetReplayVersionV3
 		totalLen += chainhash.HashSize
 	}
@@ -344,7 +370,7 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 	case outgoingAssetReplayVersionV3:
 		raw = append(raw, r.TaprootAssetRoot[:]...)
 
-	case outgoingAssetReplayVersionV4:
+	case outgoingAssetReplayVersionV4, outgoingAssetReplayVersionV5:
 		if r.TaprootAssetRoot != nil {
 			raw = append(raw, 1)
 			raw = append(raw, r.TaprootAssetRoot[:]...)
@@ -366,12 +392,19 @@ func NewOutgoingAssetReplayData(r OutgoingAssetReplay) ([]byte, error) {
 			raw = append(raw, scratch[:4]...)
 			raw = append(raw, ci.SpendPathHash[:]...)
 		}
+		if version == outgoingAssetReplayVersionV5 {
+			binary.BigEndian.PutUint64(
+				scratch[:], r.RecipientCarrierSat,
+			)
+			raw = append(raw, scratch[:]...)
+		}
 	}
 
 	return raw, nil
 }
 
-// DecodeOutgoingAssetReplayData decodes a v2, v3, or v4 asset OOR replay proof.
+// DecodeOutgoingAssetReplayData decodes a v2, v3, v4, or v5 asset OOR replay
+// proof.
 func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	var out OutgoingAssetReplay
 	if len(raw) < outgoingAssetReplayHeaderSize+8 {
@@ -381,7 +414,8 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 	version := raw[0]
 	if version != outgoingAssetReplayVersion &&
 		version != outgoingAssetReplayVersionV3 &&
-		version != outgoingAssetReplayVersionV4 {
+		version != outgoingAssetReplayVersionV4 &&
+		version != outgoingAssetReplayVersionV5 {
 		return out, fmt.Errorf("unknown asset outgoing replay proof "+
 			"version: %d", version)
 	}
@@ -456,11 +490,27 @@ func DecodeOutgoingAssetReplayData(raw []byte) (OutgoingAssetReplay, error) {
 		out.TaprootAssetRoot = &root
 		offset += chainhash.HashSize
 
-	case outgoingAssetReplayVersionV4:
+	case outgoingAssetReplayVersionV4, outgoingAssetReplayVersionV5:
 		var err error
 		offset, err = decodeOutgoingAssetReplayV4Tail(raw, offset, &out)
 		if err != nil {
 			return OutgoingAssetReplay{}, err
+		}
+		if version == outgoingAssetReplayVersionV5 {
+			if len(raw)-offset < 8 {
+				return OutgoingAssetReplay{}, fmt.Errorf(
+					"asset replay recipient carrier sat " +
+						"is truncated")
+			}
+			carrier := binary.BigEndian.Uint64(raw[offset:])
+			if carrier == 0 ||
+				carrier > uint64(btcutil.MaxSatoshi) {
+				return OutgoingAssetReplay{}, fmt.Errorf(
+					"invalid asset replay recipient "+
+						"carrier sat %d", carrier)
+			}
+			out.RecipientCarrierSat = carrier
+			offset += 8
 		}
 	}
 

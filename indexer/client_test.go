@@ -875,3 +875,88 @@ func TestPolicyScopeSignerScript(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "signer script does not match policy")
 }
+
+// TestBuildGetOORSessionByTxidTaprootScopeRequest verifies that a scoped OOR
+// session lookup uses a standard script-scope proof signed by SignerScript for
+// purposeGetOORSessionByTxid and rejects policy proofs (which the indexer only
+// supports for ListVTXOsByScripts).
+func TestBuildGetOORSessionByTxidTaprootScopeRequest(t *testing.T) {
+	t.Parallel()
+
+	owner, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	template, err := arkscript.StandardVTXOTemplate(
+		owner.PubKey(), operator.PubKey(), 144,
+	)
+	require.NoError(t, err)
+	compiled, err := template.Compile()
+	require.NoError(t, err)
+	policyBytes, err := template.Encode()
+	require.NoError(t, err)
+	uncomposedScript, err := template.PkScript()
+	require.NoError(t, err)
+
+	assetRoot := chainhash.HashH([]byte("session-scope-asset-root"))
+	composed, err := arkscript.ComposeWithSiblingRoot(compiled, assetRoot)
+	require.NoError(t, err)
+	composedScript, err := composed.PkScript()
+	require.NoError(t, err)
+
+	signer := &scriptAwareSigner{
+		expectedScript: uncomposedScript,
+		key:            owner,
+	}
+	client := New(
+		&recordingRPCClient{}, signer, "test-server", "client:test",
+		fn.None[btclog.Logger](),
+	)
+
+	sessionTxid := chainhash.HashH([]byte("spent-vhtlc-session"))
+
+	// Policy proofs are strictly rejected for GetOORSessionByTxid so
+	// callers cannot build proofs the indexer will reject.
+	_, err = client.BuildGetOORSessionByTxidTaprootScopeRequest(
+		t.Context(), TaprootScriptScope{
+			PkScript:         composedScript,
+			SignerScript:     uncomposedScript,
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: &assetRoot,
+		}, sessionTxid[:],
+	)
+	require.ErrorContains(t, err, "policy proof is only supported for")
+
+	// Standard script-scope proof signed by SignerScript succeeds.
+	req, err := client.BuildGetOORSessionByTxidTaprootScopeRequest(
+		t.Context(), TaprootScriptScope{
+			PkScript:     composedScript,
+			SignerScript: uncomposedScript,
+		}, sessionTxid[:],
+	)
+	require.NoError(t, err)
+	require.Equal(t, sessionTxid[:], req.GetSessionTxid())
+	require.Equal(t, composedScript, req.GetScript().GetPkScript())
+
+	proof := req.GetScript().GetTaprootSchnorr()
+	require.NotNil(t, proof)
+
+	var (
+		decodedType    []byte
+		decodedPurpose []byte
+		decodedSigner  []byte
+	)
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(proofTLVTypeType, &decodedType),
+		tlv.MakePrimitiveRecord(proofTLVTypePurpose, &decodedPurpose),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypeSignerPubKey, &decodedSigner,
+		),
+	)
+	require.NoError(t, err)
+	require.NoError(t, stream.DecodeP2P(bytes.NewReader(proof.Message)))
+	require.Equal(t, scriptScopeMessageType, string(decodedType))
+	require.Equal(t, purposeGetOORSessionByTxid, string(decodedPurpose))
+	require.Equal(t, owner.PubKey().SerializeCompressed(), decodedSigner)
+}

@@ -366,7 +366,7 @@ If the Lightning payment fails, the client does not have to go on-chain to get
 its money back. It walks a **refund ladder** whose first rungs all settle
 *off-chain* via OOR: an immediate operator-co-signed cooperative refund (the
 **Refund** leaf, leaf 2) if the server authorises one through
-**`AuthorizeInSwapRefund`** (swap.proto:95); failing that, a CLTV-gated
+**`AuthorizeInSwapRefund`** (swap.proto:101); failing that, a CLTV-gated
 cooperative refund the client can take with the operator *without the swap
 server's cooperation* once the refund locktime elapses (the
 **RefundWithoutReceiver** leaf, leaf 3); and only if cooperation breaks down
@@ -664,6 +664,12 @@ mailbox event** it receives. The swap mailbox carries a `SwapMailboxEvent` whose
   (the client must decrypt the onion); **or**
 - `InArkHtlcEvent` — a same-Ark payment; carries the sender's pubkey directly
   (no onion), and *may already include the funded `vhtlc_outpoint` and amount*.
+  For in-Ark Taproot Asset invoices, the event is always delivered post-funding
+  after the sender calls **`PublishInArkHtlc`** (`swap.proto:83`) with the
+  funded `vhtlc_outpoint`, carrier `vhtlc_amount_sat`, and composed
+  `taproot_asset_root`; `asset_terms_signature` in `QuoteInSwapResponse` and
+  `CreateInSwapResponse` binds `(genesis, payment_hash, asset_ref, asset_amount,
+  receiver_vhtlc_pubkey)` to the receiver's BOLT-11 invoice key.
 
 [`acceptIncomingVHTLCNotification`](../sdk/swaps/out_swap.go) (out_swap.go:962)
 branches on this: `acceptInArkHtlcEvent` for the same-Ark case, the onion path
@@ -788,6 +794,7 @@ Everything the client asks of the swap server lives in `swaprpc.SwapService`:
 |-----|-----------|---------|
 | `RequestChannelId` | Receive | Allocate a virtual SCID from `(clientKey, hash)` and return the route hint the client embeds in its invoice, so `swapd` becomes the final hop. |
 | `CreateInSwap` | Pay | Negotiate a vHTLC for a given invoice; returns the config, fee, deadline, and `settlement_type`. |
+| `PublishInArkHtlc` | Pay | Deliver post-funding composed asset vHTLC metadata (`vhtlc_outpoint`, `vhtlc_amount_sat`, `taproot_asset_root`) to the receiver's mailbox after `SendAssetOOR` funds the output. |
 | `AuthorizeInSwapRefund` | Pay | Co-sign the immediate cooperative **Refund** leaf (leaf 2) of a funded in-swap after the server has safely failed its Lightning payment, letting the client reclaim its funds off-chain at once rather than wait out the CLTV locktime. See §5.4. |
 
 Everything the client asks of the **operator's indexer** (via the daemon) is a

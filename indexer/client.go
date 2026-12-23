@@ -843,6 +843,50 @@ func (c *Client) WaitForVTXOByScriptTaproot(ctx context.Context,
 	return c.rpc.ListVTXOsByScripts(waitCtx, req)
 }
 
+// BuildGetOORSessionByTxidTaprootScopeRequest builds the proof-gated indexer
+// request body for one script-scoped OOR session lookup with an optional
+// explicit SignerScript (used when the wallet's participant signing key is
+// registered under an uncomposed script or daemon identity while PkScript is
+// a composed custom/asset script).
+func (c *Client) BuildGetOORSessionByTxidTaprootScopeRequest(
+	ctx context.Context, scope TaprootScriptScope, sessionTxid []byte) (
+	*arkrpc.GetOORSessionByTxidRequest, error) {
+
+	c.logger(ctx).TraceS(ctx, "Building GetOORSessionByTxid scoped request",
+		btclog.Hex("pk_script", scope.PkScript),
+		btclog.Hex("session_txid", sessionTxid))
+
+	scopes, err := c.buildTaprootScopes(
+		ctx, []TaprootScriptScope{scope}, purposeGetOORSessionByTxid,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &arkrpc.GetOORSessionByTxidRequest{
+		Script:      scopes[0],
+		SessionTxid: append([]byte(nil), sessionTxid...),
+	}, nil
+}
+
+// GetOORSessionByTxidTaprootScope performs a proof-gated OOR session lookup
+// using an explicit TaprootScriptScope (standard script or participant-signed
+// composed script).
+func (c *Client) GetOORSessionByTxidTaprootScope(ctx context.Context,
+	scope TaprootScriptScope, sessionTxid []byte,
+	opts ...mailboxrpc.RPCOptions) (*arkrpc.GetOORSessionByTxidResponse,
+	error) {
+
+	req, err := c.BuildGetOORSessionByTxidTaprootScopeRequest(
+		ctx, scope, sessionTxid,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.rpc.GetOORSessionByTxid(ctx, req, firstOpt(opts))
+}
+
 // BuildGetOORSessionByTxidTaprootRequest builds the proof-gated indexer
 // request body for one script-scoped OOR session lookup.
 func (c *Client) BuildGetOORSessionByTxidTaprootRequest(ctx context.Context,

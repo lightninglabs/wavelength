@@ -3354,14 +3354,29 @@ type GetIndexedVTXOByPkScriptRequest struct {
 	// policy_template is required and pk_script must match the composed P2TR
 	// script; the daemon commits this root in the signed policy scope proof.
 	//
-	// Note: this lookup proves only that the composed script exists on the
-	// indexer; it does NOT verify an asset transfer package or prove asset
-	// funding. Returned VTXO asset_* fields are operator-reported and
-	// unverified — callers must NOT release a preimage before full incoming
-	// asset package verification succeeds.
+	// Note: without verify_asset_ref/verify_asset_amount, this lookup proves
+	// only that the composed script exists on the indexer; it does NOT verify
+	// an asset transfer package or prove asset funding. Returned VTXO asset_*
+	// fields are operator-reported and unverified — callers must set
+	// verify_asset_ref and verify_asset_amount (and check
+	// asset_package_verified) before releasing a preimage.
 	TaprootAssetRoot []byte `protobuf:"bytes,5,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// verify_asset_ref optionally requests full incoming Taproot Asset package
+	// verification for the matched VTXO against this canonical asset reference.
+	// Must be paired with verify_asset_amount > 0, policy_template, and
+	// taproot_asset_root. When set, the daemon pages through rows at pk_script
+	// (filtering to any requested status_filter), requires a confirmed
+	// commitment, verifies the creating OOR package's TaprootAssetTransfer
+	// before returning, and populates taproot_asset_sealed_package and
+	// asset_package_verified. Unconfirmed commitments and transient backend
+	// failures return UNAVAILABLE; cryptographically invalid packages return
+	// DATA_LOSS.
+	VerifyAssetRef string `protobuf:"bytes,6,opt,name=verify_asset_ref,json=verifyAssetRef,proto3" json:"verify_asset_ref,omitempty"`
+	// verify_asset_amount is the positive number of Taproot Asset units to
+	// verify when verify_asset_ref is set.
+	VerifyAssetAmount uint64 `protobuf:"varint,7,opt,name=verify_asset_amount,json=verifyAssetAmount,proto3" json:"verify_asset_amount,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetIndexedVTXOByPkScriptRequest) Reset() {
@@ -3429,6 +3444,20 @@ func (x *GetIndexedVTXOByPkScriptRequest) GetTaprootAssetRoot() []byte {
 	return nil
 }
 
+func (x *GetIndexedVTXOByPkScriptRequest) GetVerifyAssetRef() string {
+	if x != nil {
+		return x.VerifyAssetRef
+	}
+	return ""
+}
+
+func (x *GetIndexedVTXOByPkScriptRequest) GetVerifyAssetAmount() uint64 {
+	if x != nil {
+		return x.VerifyAssetAmount
+	}
+	return 0
+}
+
 type GetIndexedVTXOByPkScriptResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// vtxo is the first matching VTXO, when found.
@@ -3441,8 +3470,19 @@ type GetIndexedVTXOByPkScriptResponse struct {
 	// Empty supported results have consumed the wait; false requires polling
 	// fallback, including when talking to an older daemon or operator.
 	WaitSupported bool `protobuf:"varint,3,opt,name=wait_supported,json=waitSupported,proto3" json:"wait_supported,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// taproot_asset_sealed_package is the cryptographically verified sealed
+	// Taproot Asset Ark package for vtxo. Populated only when verify_asset_ref
+	// and verify_asset_amount were supplied and full incoming asset package
+	// verification succeeded on a confirmed commitment matching the requested
+	// status filter.
+	TaprootAssetSealedPackage []byte `protobuf:"bytes,4,opt,name=taproot_asset_sealed_package,json=taprootAssetSealedPackage,proto3" json:"taproot_asset_sealed_package,omitempty"`
+	// asset_package_verified confirms the daemon executed full incoming
+	// Taproot Asset package verification on a confirmed commitment matching
+	// any requested status filter. Callers that requested verification must
+	// require this before releasing a preimage.
+	AssetPackageVerified bool `protobuf:"varint,5,opt,name=asset_package_verified,json=assetPackageVerified,proto3" json:"asset_package_verified,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetIndexedVTXOByPkScriptResponse) Reset() {
@@ -3492,6 +3532,20 @@ func (x *GetIndexedVTXOByPkScriptResponse) GetPolicyAuthorized() bool {
 func (x *GetIndexedVTXOByPkScriptResponse) GetWaitSupported() bool {
 	if x != nil {
 		return x.WaitSupported
+	}
+	return false
+}
+
+func (x *GetIndexedVTXOByPkScriptResponse) GetTaprootAssetSealedPackage() []byte {
+	if x != nil {
+		return x.TaprootAssetSealedPackage
+	}
+	return nil
+}
+
+func (x *GetIndexedVTXOByPkScriptResponse) GetAssetPackageVerified() bool {
+	if x != nil {
+		return x.AssetPackageVerified
 	}
 	return false
 }
@@ -3701,9 +3755,18 @@ type GetIndexedOORSessionByTxidRequest struct {
 	// pk_script is the spent script used to authorize the indexed lookup.
 	PkScript []byte `protobuf:"bytes,1,opt,name=pk_script,json=pkScript,proto3" json:"pk_script,omitempty"`
 	// session_txid is the deterministic Ark/OOR session txid to fetch.
-	SessionTxid   []byte `protobuf:"bytes,2,opt,name=session_txid,json=sessionTxid,proto3" json:"session_txid,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionTxid []byte `protobuf:"bytes,2,opt,name=session_txid,json=sessionTxid,proto3" json:"session_txid,omitempty"`
+	// policy_template optionally describes an exact custom policy (such as a
+	// vHTLC) so the daemon can validate pk_script locally and select the
+	// wallet's participant signing key for a standard script-scope proof.
+	PolicyTemplate []byte `protobuf:"bytes,3,opt,name=policy_template,json=policyTemplate,proto3" json:"policy_template,omitempty"`
+	// taproot_asset_root optionally supplies the 32-byte non-zero Taproot
+	// Asset commitment sibling root composed beside policy_template. When set,
+	// policy_template is required and pk_script must match the composed P2TR
+	// script.
+	TaprootAssetRoot []byte `protobuf:"bytes,4,opt,name=taproot_asset_root,json=taprootAssetRoot,proto3" json:"taproot_asset_root,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *GetIndexedOORSessionByTxidRequest) Reset() {
@@ -3746,6 +3809,20 @@ func (x *GetIndexedOORSessionByTxidRequest) GetPkScript() []byte {
 func (x *GetIndexedOORSessionByTxidRequest) GetSessionTxid() []byte {
 	if x != nil {
 		return x.SessionTxid
+	}
+	return nil
+}
+
+func (x *GetIndexedOORSessionByTxidRequest) GetPolicyTemplate() []byte {
+	if x != nil {
+		return x.PolicyTemplate
+	}
+	return nil
+}
+
+func (x *GetIndexedOORSessionByTxidRequest) GetTaprootAssetRoot() []byte {
+	if x != nil {
+		return x.TaprootAssetRoot
 	}
 	return nil
 }
@@ -4551,7 +4628,12 @@ type SendAssetOORRequest struct {
 	// enables non-standard asset spend paths such as composed vHTLC claims and
 	// timeout refunds. Outpoint-only selection, preserve_source_owners,
 	// payout_signatures, and external_signatures are not supported.
-	CustomInputs  []*CustomOORInput `protobuf:"bytes,8,rep,name=custom_inputs,json=customInputs,proto3" json:"custom_inputs,omitempty"`
+	CustomInputs []*CustomOORInput `protobuf:"bytes,8,rep,name=custom_inputs,json=customInputs,proto3" json:"custom_inputs,omitempty"`
+	// existing_only replays an existing transfer identified by idempotency_key
+	// and returns NOT_FOUND when none exists, without leasing a carrier float
+	// or admitting a new transfer. Requires idempotency_key and cannot be
+	// combined with dry_run.
+	ExistingOnly  bool `protobuf:"varint,9,opt,name=existing_only,json=existingOnly,proto3" json:"existing_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4653,6 +4735,13 @@ func (x *SendAssetOORRequest) GetCustomInputs() []*CustomOORInput {
 	return nil
 }
 
+func (x *SendAssetOORRequest) GetExistingOnly() bool {
+	if x != nil {
+		return x.ExistingOnly
+	}
+	return false
+}
+
 type isSendAssetOORRequest_Destination interface {
 	isSendAssetOORRequest_Destination()
 }
@@ -4716,12 +4805,17 @@ type SendAssetOORResponse struct {
 	ReclaimedCarrierSat int64 `protobuf:"varint,10,opt,name=reclaimed_carrier_sat,json=reclaimedCarrierSat,proto3" json:"reclaimed_carrier_sat,omitempty"`
 	// spent_outpoints are the asset VTXO outpoints ("txid:vout") selected or
 	// explicitly provided for this transfer, in input order. Populated on
-	// submitted sends, dry_run previews, and v4 custom-input replays so
+	// submitted sends, dry_run previews, and v4/v5 custom-input replays so
 	// callers can confirm custom_inputs were honored rather than silently
 	// replaced by wallet selection on an older daemon.
 	SpentOutpoints []string `protobuf:"bytes,11,rep,name=spent_outpoints,json=spentOutpoints,proto3" json:"spent_outpoints,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// recipient_carrier_sat is the Bitcoin carrier satoshi value locked on the
+	// recipient asset output. Populated on submitted sends and v5 replays so
+	// callers can arm recovery from local send metadata without depending on
+	// an operator indexer row.
+	RecipientCarrierSat uint64 `protobuf:"varint,12,opt,name=recipient_carrier_sat,json=recipientCarrierSat,proto3" json:"recipient_carrier_sat,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SendAssetOORResponse) Reset() {
@@ -4829,6 +4923,13 @@ func (x *SendAssetOORResponse) GetSpentOutpoints() []string {
 		return x.SpentOutpoints
 	}
 	return nil
+}
+
+func (x *SendAssetOORResponse) GetRecipientCarrierSat() uint64 {
+	if x != nil {
+		return x.RecipientCarrierSat
+	}
+	return 0
 }
 
 type PrepareOORRequest struct {
@@ -11494,6 +11595,97 @@ func (x *ArmVHTLCRecoveryResponse) GetStatus() *VHTLCRecoveryStatus {
 	return nil
 }
 
+type CheckInArkAssetSwapReadinessRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// asset_ref is the canonical Taproot Asset reference to validate.
+	AssetRef      string `protobuf:"bytes,1,opt,name=asset_ref,json=assetRef,proto3" json:"asset_ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckInArkAssetSwapReadinessRequest) Reset() {
+	*x = CheckInArkAssetSwapReadinessRequest{}
+	mi := &file_daemon_proto_msgTypes[129]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckInArkAssetSwapReadinessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckInArkAssetSwapReadinessRequest) ProtoMessage() {}
+
+func (x *CheckInArkAssetSwapReadinessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[129]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckInArkAssetSwapReadinessRequest.ProtoReflect.Descriptor instead.
+func (*CheckInArkAssetSwapReadinessRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{129}
+}
+
+func (x *CheckInArkAssetSwapReadinessRequest) GetAssetRef() string {
+	if x != nil {
+		return x.AssetRef
+	}
+	return ""
+}
+
+type CheckInArkAssetSwapReadinessResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// ready is true when the daemon supports in-Ark asset swaps and has a
+	// valid default exit address configured for asset_ref.
+	Ready         bool `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckInArkAssetSwapReadinessResponse) Reset() {
+	*x = CheckInArkAssetSwapReadinessResponse{}
+	mi := &file_daemon_proto_msgTypes[130]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckInArkAssetSwapReadinessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckInArkAssetSwapReadinessResponse) ProtoMessage() {}
+
+func (x *CheckInArkAssetSwapReadinessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[130]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckInArkAssetSwapReadinessResponse.ProtoReflect.Descriptor instead.
+func (*CheckInArkAssetSwapReadinessResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{130}
+}
+
+func (x *CheckInArkAssetSwapReadinessResponse) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
 type EscalateVHTLCRecoveryRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// recovery_id identifies the armed recovery job to start.
@@ -11510,7 +11702,7 @@ type EscalateVHTLCRecoveryRequest struct {
 
 func (x *EscalateVHTLCRecoveryRequest) Reset() {
 	*x = EscalateVHTLCRecoveryRequest{}
-	mi := &file_daemon_proto_msgTypes[129]
+	mi := &file_daemon_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11522,7 +11714,7 @@ func (x *EscalateVHTLCRecoveryRequest) String() string {
 func (*EscalateVHTLCRecoveryRequest) ProtoMessage() {}
 
 func (x *EscalateVHTLCRecoveryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[129]
+	mi := &file_daemon_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11535,7 +11727,7 @@ func (x *EscalateVHTLCRecoveryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EscalateVHTLCRecoveryRequest.ProtoReflect.Descriptor instead.
 func (*EscalateVHTLCRecoveryRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{129}
+	return file_daemon_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *EscalateVHTLCRecoveryRequest) GetRecoveryId() string {
@@ -11569,7 +11761,7 @@ type EscalateVHTLCRecoveryResponse struct {
 
 func (x *EscalateVHTLCRecoveryResponse) Reset() {
 	*x = EscalateVHTLCRecoveryResponse{}
-	mi := &file_daemon_proto_msgTypes[130]
+	mi := &file_daemon_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11581,7 +11773,7 @@ func (x *EscalateVHTLCRecoveryResponse) String() string {
 func (*EscalateVHTLCRecoveryResponse) ProtoMessage() {}
 
 func (x *EscalateVHTLCRecoveryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[130]
+	mi := &file_daemon_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11594,7 +11786,7 @@ func (x *EscalateVHTLCRecoveryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EscalateVHTLCRecoveryResponse.ProtoReflect.Descriptor instead.
 func (*EscalateVHTLCRecoveryResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{130}
+	return file_daemon_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *EscalateVHTLCRecoveryResponse) GetStatus() *VHTLCRecoveryStatus {
@@ -11618,7 +11810,7 @@ type CancelVHTLCRecoveryRequest struct {
 
 func (x *CancelVHTLCRecoveryRequest) Reset() {
 	*x = CancelVHTLCRecoveryRequest{}
-	mi := &file_daemon_proto_msgTypes[131]
+	mi := &file_daemon_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11630,7 +11822,7 @@ func (x *CancelVHTLCRecoveryRequest) String() string {
 func (*CancelVHTLCRecoveryRequest) ProtoMessage() {}
 
 func (x *CancelVHTLCRecoveryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[131]
+	mi := &file_daemon_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11643,7 +11835,7 @@ func (x *CancelVHTLCRecoveryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelVHTLCRecoveryRequest.ProtoReflect.Descriptor instead.
 func (*CancelVHTLCRecoveryRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{131}
+	return file_daemon_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *CancelVHTLCRecoveryRequest) GetRecoveryId() string {
@@ -11677,7 +11869,7 @@ type CancelVHTLCRecoveryResponse struct {
 
 func (x *CancelVHTLCRecoveryResponse) Reset() {
 	*x = CancelVHTLCRecoveryResponse{}
-	mi := &file_daemon_proto_msgTypes[132]
+	mi := &file_daemon_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11689,7 +11881,7 @@ func (x *CancelVHTLCRecoveryResponse) String() string {
 func (*CancelVHTLCRecoveryResponse) ProtoMessage() {}
 
 func (x *CancelVHTLCRecoveryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[132]
+	mi := &file_daemon_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11702,7 +11894,7 @@ func (x *CancelVHTLCRecoveryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelVHTLCRecoveryResponse.ProtoReflect.Descriptor instead.
 func (*CancelVHTLCRecoveryResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{132}
+	return file_daemon_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *CancelVHTLCRecoveryResponse) GetStatus() *VHTLCRecoveryStatus {
@@ -11726,7 +11918,7 @@ type GetVHTLCRecoveryStatusRequest struct {
 
 func (x *GetVHTLCRecoveryStatusRequest) Reset() {
 	*x = GetVHTLCRecoveryStatusRequest{}
-	mi := &file_daemon_proto_msgTypes[133]
+	mi := &file_daemon_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11738,7 +11930,7 @@ func (x *GetVHTLCRecoveryStatusRequest) String() string {
 func (*GetVHTLCRecoveryStatusRequest) ProtoMessage() {}
 
 func (x *GetVHTLCRecoveryStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[133]
+	mi := &file_daemon_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11751,7 +11943,7 @@ func (x *GetVHTLCRecoveryStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVHTLCRecoveryStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetVHTLCRecoveryStatusRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{133}
+	return file_daemon_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *GetVHTLCRecoveryStatusRequest) GetRecoveryId() string {
@@ -11780,7 +11972,7 @@ type GetVHTLCRecoveryStatusResponse struct {
 
 func (x *GetVHTLCRecoveryStatusResponse) Reset() {
 	*x = GetVHTLCRecoveryStatusResponse{}
-	mi := &file_daemon_proto_msgTypes[134]
+	mi := &file_daemon_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11792,7 +11984,7 @@ func (x *GetVHTLCRecoveryStatusResponse) String() string {
 func (*GetVHTLCRecoveryStatusResponse) ProtoMessage() {}
 
 func (x *GetVHTLCRecoveryStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[134]
+	mi := &file_daemon_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11805,7 +11997,7 @@ func (x *GetVHTLCRecoveryStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVHTLCRecoveryStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetVHTLCRecoveryStatusResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{134}
+	return file_daemon_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *GetVHTLCRecoveryStatusResponse) GetFound() bool {
@@ -11832,7 +12024,7 @@ type ListVHTLCRecoveriesRequest struct {
 
 func (x *ListVHTLCRecoveriesRequest) Reset() {
 	*x = ListVHTLCRecoveriesRequest{}
-	mi := &file_daemon_proto_msgTypes[135]
+	mi := &file_daemon_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11844,7 +12036,7 @@ func (x *ListVHTLCRecoveriesRequest) String() string {
 func (*ListVHTLCRecoveriesRequest) ProtoMessage() {}
 
 func (x *ListVHTLCRecoveriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[135]
+	mi := &file_daemon_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11857,7 +12049,7 @@ func (x *ListVHTLCRecoveriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVHTLCRecoveriesRequest.ProtoReflect.Descriptor instead.
 func (*ListVHTLCRecoveriesRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{135}
+	return file_daemon_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *ListVHTLCRecoveriesRequest) GetIncludeTerminal() bool {
@@ -11877,7 +12069,7 @@ type ListVHTLCRecoveriesResponse struct {
 
 func (x *ListVHTLCRecoveriesResponse) Reset() {
 	*x = ListVHTLCRecoveriesResponse{}
-	mi := &file_daemon_proto_msgTypes[136]
+	mi := &file_daemon_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11889,7 +12081,7 @@ func (x *ListVHTLCRecoveriesResponse) String() string {
 func (*ListVHTLCRecoveriesResponse) ProtoMessage() {}
 
 func (x *ListVHTLCRecoveriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[136]
+	mi := &file_daemon_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11902,7 +12094,7 @@ func (x *ListVHTLCRecoveriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVHTLCRecoveriesResponse.ProtoReflect.Descriptor instead.
 func (*ListVHTLCRecoveriesResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{136}
+	return file_daemon_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *ListVHTLCRecoveriesResponse) GetStatuses() []*VHTLCRecoveryStatus {
@@ -11987,7 +12179,7 @@ type VHTLCRecoveryStatus struct {
 
 func (x *VHTLCRecoveryStatus) Reset() {
 	*x = VHTLCRecoveryStatus{}
-	mi := &file_daemon_proto_msgTypes[137]
+	mi := &file_daemon_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11999,7 +12191,7 @@ func (x *VHTLCRecoveryStatus) String() string {
 func (*VHTLCRecoveryStatus) ProtoMessage() {}
 
 func (x *VHTLCRecoveryStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[137]
+	mi := &file_daemon_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12012,7 +12204,7 @@ func (x *VHTLCRecoveryStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VHTLCRecoveryStatus.ProtoReflect.Descriptor instead.
 func (*VHTLCRecoveryStatus) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{137}
+	return file_daemon_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *VHTLCRecoveryStatus) GetRecoveryId() string {
@@ -12225,7 +12417,7 @@ type SignOutSwapHtlcAckRequest struct {
 
 func (x *SignOutSwapHtlcAckRequest) Reset() {
 	*x = SignOutSwapHtlcAckRequest{}
-	mi := &file_daemon_proto_msgTypes[138]
+	mi := &file_daemon_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12237,7 +12429,7 @@ func (x *SignOutSwapHtlcAckRequest) String() string {
 func (*SignOutSwapHtlcAckRequest) ProtoMessage() {}
 
 func (x *SignOutSwapHtlcAckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[138]
+	mi := &file_daemon_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12250,7 +12442,7 @@ func (x *SignOutSwapHtlcAckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignOutSwapHtlcAckRequest.ProtoReflect.Descriptor instead.
 func (*SignOutSwapHtlcAckRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{138}
+	return file_daemon_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *SignOutSwapHtlcAckRequest) GetPaymentHash() []byte {
@@ -12284,7 +12476,7 @@ type SignOutSwapHtlcAckResponse struct {
 
 func (x *SignOutSwapHtlcAckResponse) Reset() {
 	*x = SignOutSwapHtlcAckResponse{}
-	mi := &file_daemon_proto_msgTypes[139]
+	mi := &file_daemon_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12296,7 +12488,7 @@ func (x *SignOutSwapHtlcAckResponse) String() string {
 func (*SignOutSwapHtlcAckResponse) ProtoMessage() {}
 
 func (x *SignOutSwapHtlcAckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[139]
+	mi := &file_daemon_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12309,7 +12501,7 @@ func (x *SignOutSwapHtlcAckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignOutSwapHtlcAckResponse.ProtoReflect.Descriptor instead.
 func (*SignOutSwapHtlcAckResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{139}
+	return file_daemon_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *SignOutSwapHtlcAckResponse) GetSignature() []byte {
@@ -12337,7 +12529,7 @@ type SignCreditAccountAuthorizationRequest struct {
 
 func (x *SignCreditAccountAuthorizationRequest) Reset() {
 	*x = SignCreditAccountAuthorizationRequest{}
-	mi := &file_daemon_proto_msgTypes[140]
+	mi := &file_daemon_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12349,7 +12541,7 @@ func (x *SignCreditAccountAuthorizationRequest) String() string {
 func (*SignCreditAccountAuthorizationRequest) ProtoMessage() {}
 
 func (x *SignCreditAccountAuthorizationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[140]
+	mi := &file_daemon_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12362,7 +12554,7 @@ func (x *SignCreditAccountAuthorizationRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use SignCreditAccountAuthorizationRequest.ProtoReflect.Descriptor instead.
 func (*SignCreditAccountAuthorizationRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{140}
+	return file_daemon_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *SignCreditAccountAuthorizationRequest) GetRequestDigest() []byte {
@@ -12403,7 +12595,7 @@ type SignCreditAccountAuthorizationResponse struct {
 
 func (x *SignCreditAccountAuthorizationResponse) Reset() {
 	*x = SignCreditAccountAuthorizationResponse{}
-	mi := &file_daemon_proto_msgTypes[141]
+	mi := &file_daemon_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12415,7 +12607,7 @@ func (x *SignCreditAccountAuthorizationResponse) String() string {
 func (*SignCreditAccountAuthorizationResponse) ProtoMessage() {}
 
 func (x *SignCreditAccountAuthorizationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[141]
+	mi := &file_daemon_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12428,7 +12620,7 @@ func (x *SignCreditAccountAuthorizationResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use SignCreditAccountAuthorizationResponse.ProtoReflect.Descriptor instead.
 func (*SignCreditAccountAuthorizationResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{141}
+	return file_daemon_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *SignCreditAccountAuthorizationResponse) GetSignature() []byte {
@@ -12452,7 +12644,7 @@ type MacaroonPermission struct {
 
 func (x *MacaroonPermission) Reset() {
 	*x = MacaroonPermission{}
-	mi := &file_daemon_proto_msgTypes[142]
+	mi := &file_daemon_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12464,7 +12656,7 @@ func (x *MacaroonPermission) String() string {
 func (*MacaroonPermission) ProtoMessage() {}
 
 func (x *MacaroonPermission) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[142]
+	mi := &file_daemon_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12477,7 +12669,7 @@ func (x *MacaroonPermission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MacaroonPermission.ProtoReflect.Descriptor instead.
 func (*MacaroonPermission) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{142}
+	return file_daemon_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *MacaroonPermission) GetEntity() string {
@@ -12507,7 +12699,7 @@ type BakeMacaroonRequest struct {
 
 func (x *BakeMacaroonRequest) Reset() {
 	*x = BakeMacaroonRequest{}
-	mi := &file_daemon_proto_msgTypes[143]
+	mi := &file_daemon_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12519,7 +12711,7 @@ func (x *BakeMacaroonRequest) String() string {
 func (*BakeMacaroonRequest) ProtoMessage() {}
 
 func (x *BakeMacaroonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[143]
+	mi := &file_daemon_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12532,7 +12724,7 @@ func (x *BakeMacaroonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BakeMacaroonRequest.ProtoReflect.Descriptor instead.
 func (*BakeMacaroonRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{143}
+	return file_daemon_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *BakeMacaroonRequest) GetPermissions() []*MacaroonPermission {
@@ -12559,7 +12751,7 @@ type BakeMacaroonResponse struct {
 
 func (x *BakeMacaroonResponse) Reset() {
 	*x = BakeMacaroonResponse{}
-	mi := &file_daemon_proto_msgTypes[144]
+	mi := &file_daemon_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12571,7 +12763,7 @@ func (x *BakeMacaroonResponse) String() string {
 func (*BakeMacaroonResponse) ProtoMessage() {}
 
 func (x *BakeMacaroonResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[144]
+	mi := &file_daemon_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12584,7 +12776,7 @@ func (x *BakeMacaroonResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BakeMacaroonResponse.ProtoReflect.Descriptor instead.
 func (*BakeMacaroonResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{144}
+	return file_daemon_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *BakeMacaroonResponse) GetMacaroon() string {
@@ -12603,7 +12795,7 @@ type MacaroonPermissionList struct {
 
 func (x *MacaroonPermissionList) Reset() {
 	*x = MacaroonPermissionList{}
-	mi := &file_daemon_proto_msgTypes[145]
+	mi := &file_daemon_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12615,7 +12807,7 @@ func (x *MacaroonPermissionList) String() string {
 func (*MacaroonPermissionList) ProtoMessage() {}
 
 func (x *MacaroonPermissionList) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[145]
+	mi := &file_daemon_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12628,7 +12820,7 @@ func (x *MacaroonPermissionList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MacaroonPermissionList.ProtoReflect.Descriptor instead.
 func (*MacaroonPermissionList) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{145}
+	return file_daemon_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *MacaroonPermissionList) GetPermissions() []*MacaroonPermission {
@@ -12646,7 +12838,7 @@ type ListPermissionsRequest struct {
 
 func (x *ListPermissionsRequest) Reset() {
 	*x = ListPermissionsRequest{}
-	mi := &file_daemon_proto_msgTypes[146]
+	mi := &file_daemon_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12658,7 +12850,7 @@ func (x *ListPermissionsRequest) String() string {
 func (*ListPermissionsRequest) ProtoMessage() {}
 
 func (x *ListPermissionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[146]
+	mi := &file_daemon_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12671,7 +12863,7 @@ func (x *ListPermissionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPermissionsRequest.ProtoReflect.Descriptor instead.
 func (*ListPermissionsRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{146}
+	return file_daemon_proto_rawDescGZIP(), []int{148}
 }
 
 type ListPermissionsResponse struct {
@@ -12685,7 +12877,7 @@ type ListPermissionsResponse struct {
 
 func (x *ListPermissionsResponse) Reset() {
 	*x = ListPermissionsResponse{}
-	mi := &file_daemon_proto_msgTypes[147]
+	mi := &file_daemon_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12697,7 +12889,7 @@ func (x *ListPermissionsResponse) String() string {
 func (*ListPermissionsResponse) ProtoMessage() {}
 
 func (x *ListPermissionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[147]
+	mi := &file_daemon_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12710,7 +12902,7 @@ func (x *ListPermissionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPermissionsResponse.ProtoReflect.Descriptor instead.
 func (*ListPermissionsResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{147}
+	return file_daemon_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *ListPermissionsResponse) GetMethodPermissions() map[string]*MacaroonPermissionList {
@@ -12730,7 +12922,7 @@ type DeriveSwapPreimageRequest struct {
 
 func (x *DeriveSwapPreimageRequest) Reset() {
 	*x = DeriveSwapPreimageRequest{}
-	mi := &file_daemon_proto_msgTypes[148]
+	mi := &file_daemon_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12742,7 +12934,7 @@ func (x *DeriveSwapPreimageRequest) String() string {
 func (*DeriveSwapPreimageRequest) ProtoMessage() {}
 
 func (x *DeriveSwapPreimageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[148]
+	mi := &file_daemon_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12755,7 +12947,7 @@ func (x *DeriveSwapPreimageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveSwapPreimageRequest.ProtoReflect.Descriptor instead.
 func (*DeriveSwapPreimageRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{148}
+	return file_daemon_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *DeriveSwapPreimageRequest) GetRecoveryParams() []byte {
@@ -12775,7 +12967,7 @@ type DeriveSwapPreimageResponse struct {
 
 func (x *DeriveSwapPreimageResponse) Reset() {
 	*x = DeriveSwapPreimageResponse{}
-	mi := &file_daemon_proto_msgTypes[149]
+	mi := &file_daemon_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12787,7 +12979,7 @@ func (x *DeriveSwapPreimageResponse) String() string {
 func (*DeriveSwapPreimageResponse) ProtoMessage() {}
 
 func (x *DeriveSwapPreimageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[149]
+	mi := &file_daemon_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12800,7 +12992,7 @@ func (x *DeriveSwapPreimageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveSwapPreimageResponse.ProtoReflect.Descriptor instead.
 func (*DeriveSwapPreimageResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{149}
+	return file_daemon_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *DeriveSwapPreimageResponse) GetPreimage() []byte {
@@ -12824,7 +13016,7 @@ type CooperativeOORPackage struct {
 
 func (x *CooperativeOORPackage) Reset() {
 	*x = CooperativeOORPackage{}
-	mi := &file_daemon_proto_msgTypes[150]
+	mi := &file_daemon_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12836,7 +13028,7 @@ func (x *CooperativeOORPackage) String() string {
 func (*CooperativeOORPackage) ProtoMessage() {}
 
 func (x *CooperativeOORPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[150]
+	mi := &file_daemon_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12849,7 +13041,7 @@ func (x *CooperativeOORPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CooperativeOORPackage.ProtoReflect.Descriptor instead.
 func (*CooperativeOORPackage) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{150}
+	return file_daemon_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *CooperativeOORPackage) GetCustomInput() *CustomOORInput {
@@ -13063,17 +13255,21 @@ const file_daemon_proto_rawDesc = "" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x16\n" +
 	"\x06pubkey\x18\x02 \x01(\fR\x06pubkey\">\n" +
 	"\x17ReceiveAuthECDHResponse\x12#\n" +
-	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xfa\x01\n" +
+	"\rshared_secret\x18\x01 \x01(\fR\fsharedSecret\"\xd4\x02\n" +
 	"\x1fGetIndexedVTXOByPkScriptRequest\x12\x1b\n" +
 	"\tpk_script\x18\x01 \x01(\fR\bpkScript\x128\n" +
 	"\rstatus_filter\x18\x02 \x03(\x0e2\x13.waverpc.VTXOStatusR\fstatusFilter\x12'\n" +
 	"\x0fpolicy_template\x18\x03 \x01(\fR\x0epolicyTemplate\x12)\n" +
 	"\x11wait_for_match_ms\x18\x04 \x01(\rR\x0ewaitForMatchMs\x12,\n" +
-	"\x12taproot_asset_root\x18\x05 \x01(\fR\x10taprootAssetRoot\"\x99\x01\n" +
+	"\x12taproot_asset_root\x18\x05 \x01(\fR\x10taprootAssetRoot\x12(\n" +
+	"\x10verify_asset_ref\x18\x06 \x01(\tR\x0everifyAssetRef\x12.\n" +
+	"\x13verify_asset_amount\x18\a \x01(\x04R\x11verifyAssetAmount\"\x90\x02\n" +
 	" GetIndexedVTXOByPkScriptResponse\x12!\n" +
 	"\x04vtxo\x18\x01 \x01(\v2\r.waverpc.VTXOR\x04vtxo\x12+\n" +
 	"\x11policy_authorized\x18\x02 \x01(\bR\x10policyAuthorized\x12%\n" +
-	"\x0ewait_supported\x18\x03 \x01(\bR\rwaitSupported\"\xeb\x01\n" +
+	"\x0ewait_supported\x18\x03 \x01(\bR\rwaitSupported\x12?\n" +
+	"\x1ctaproot_asset_sealed_package\x18\x04 \x01(\fR\x19taprootAssetSealedPackage\x124\n" +
+	"\x16asset_package_verified\x18\x05 \x01(\bR\x14assetPackageVerified\"\xeb\x01\n" +
 	"\x18GetVTXOExpiryInfoRequest\x12\x1c\n" +
 	"\boutpoint\x18\x01 \x01(\tH\x00R\boutpoint\x12\x1d\n" +
 	"\tpk_script\x18\x02 \x01(\fH\x00R\bpkScript\x128\n" +
@@ -13086,10 +13282,12 @@ const file_daemon_proto_rawDesc = "" +
 	"\vexpiry_info\x18\x02 \x01(\v2\x17.waverpc.VTXOExpiryInfoR\n" +
 	"expiryInfo\x12!\n" +
 	"\x04vtxo\x18\x03 \x01(\v2\r.waverpc.VTXOR\x04vtxo\x12+\n" +
-	"\x11policy_authorized\x18\x04 \x01(\bR\x10policyAuthorized\"c\n" +
+	"\x11policy_authorized\x18\x04 \x01(\bR\x10policyAuthorized\"\xba\x01\n" +
 	"!GetIndexedOORSessionByTxidRequest\x12\x1b\n" +
 	"\tpk_script\x18\x01 \x01(\fR\bpkScript\x12!\n" +
-	"\fsession_txid\x18\x02 \x01(\fR\vsessionTxid\"j\n" +
+	"\fsession_txid\x18\x02 \x01(\fR\vsessionTxid\x12'\n" +
+	"\x0fpolicy_template\x18\x03 \x01(\fR\x0epolicyTemplate\x12,\n" +
+	"\x12taproot_asset_root\x18\x04 \x01(\fR\x10taprootAssetRoot\"j\n" +
 	"\"GetIndexedOORSessionByTxidResponse\x12\x19\n" +
 	"\bark_psbt\x18\x01 \x01(\fR\aarkPsbt\x12)\n" +
 	"\x10checkpoint_psbts\x18\x02 \x03(\fR\x0fcheckpointPsbts\"\xc9\x01\n" +
@@ -13147,7 +13345,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12/\n" +
 	"\x13recipient_outpoints\x18\x03 \x03(\tR\x12recipientOutpoints\x12,\n" +
-	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\xe1\x02\n" +
+	"\x12failed_before_ponr\x18\x04 \x01(\bR\x10failedBeforePonr\"\x86\x03\n" +
 	"\x13SendAssetOORRequest\x12\x1b\n" +
 	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x04R\x06amount\x12\x18\n" +
@@ -13156,8 +13354,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12A\n" +
 	"\x1dadmission_deadline_unix_nanos\x18\a \x01(\x03R\x1aadmissionDeadlineUnixNanos\x12<\n" +
-	"\rcustom_inputs\x18\b \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputsB\r\n" +
-	"\vdestination\"\xfa\x03\n" +
+	"\rcustom_inputs\x18\b \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\x12#\n" +
+	"\rexisting_only\x18\t \x01(\bR\fexistingOnlyB\r\n" +
+	"\vdestination\"\xae\x04\n" +
 	"\x14SendAssetOORResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1d\n" +
 	"\n" +
@@ -13171,7 +13370,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13recipient_pk_script\x18\t \x01(\fR\x11recipientPkScript\x122\n" +
 	"\x15reclaimed_carrier_sat\x18\n" +
 	" \x01(\x03R\x13reclaimedCarrierSat\x12'\n" +
-	"\x0fspent_outpoints\x18\v \x03(\tR\x0espentOutpoints\"\x80\x01\n" +
+	"\x0fspent_outpoints\x18\v \x03(\tR\x0espentOutpoints\x122\n" +
+	"\x15recipient_carrier_sat\x18\f \x01(\x04R\x13recipientCarrierSat\"\x80\x01\n" +
 	"\x11PrepareOORRequest\x12-\n" +
 	"\trecipient\x18\x01 \x01(\v2\x0f.waverpc.OutputR\trecipient\x12<\n" +
 	"\rcustom_inputs\x18\x02 \x03(\v2\x17.waverpc.CustomOORInputR\fcustomInputs\"\xad\x01\n" +
@@ -13677,7 +13877,11 @@ const file_daemon_proto_rawDesc = "" +
 	"\vrecovery_id\x18\x01 \x01(\tR\n" +
 	"recoveryId\x12\x18\n" +
 	"\acreated\x18\x02 \x01(\bR\acreated\x124\n" +
-	"\x06status\x18\x03 \x01(\v2\x1c.waverpc.VHTLCRecoveryStatusR\x06status\"~\n" +
+	"\x06status\x18\x03 \x01(\v2\x1c.waverpc.VHTLCRecoveryStatusR\x06status\"B\n" +
+	"#CheckInArkAssetSwapReadinessRequest\x12\x1b\n" +
+	"\tasset_ref\x18\x01 \x01(\tR\bassetRef\"<\n" +
+	"$CheckInArkAssetSwapReadinessResponse\x12\x14\n" +
+	"\x05ready\x18\x01 \x01(\bR\x05ready\"~\n" +
 	"\x1cEscalateVHTLCRecoveryRequest\x12\x1f\n" +
 	"\vrecovery_id\x18\x01 \x01(\tR\n" +
 	"recoveryId\x12\x16\n" +
@@ -13871,7 +14075,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x1eVHTLC_RECOVERY_STATE_COMPLETED\x10\t\x12\"\n" +
 	"\x1eVHTLC_RECOVERY_STATE_CANCELLED\x10\n" +
 	"\x12\x1f\n" +
-	"\x1bVHTLC_RECOVERY_STATE_FAILED\x10\v2\xe4'\n" +
+	"\x1bVHTLC_RECOVERY_STATE_FAILED\x10\v2\xe1(\n" +
 	"\rDaemonService\x12<\n" +
 	"\aGetInfo\x12\x17.waverpc.GetInfoRequest\x1a\x18.waverpc.GetInfoResponse\x12<\n" +
 	"\aGenSeed\x12\x17.waverpc.GenSeedRequest\x1a\x18.waverpc.GenSeedResponse\x12E\n" +
@@ -13929,7 +14133,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x10ListTransactions\x12 .waverpc.ListTransactionsRequest\x1a!.waverpc.ListTransactionsResponse\x129\n" +
 	"\x06Unroll\x12\x16.waverpc.UnrollRequest\x1a\x17.waverpc.UnrollResponse\x12T\n" +
 	"\x0fGetUnrollStatus\x12\x1f.waverpc.GetUnrollStatusRequest\x1a .waverpc.GetUnrollStatusResponse\x12W\n" +
-	"\x10ArmVHTLCRecovery\x12 .waverpc.ArmVHTLCRecoveryRequest\x1a!.waverpc.ArmVHTLCRecoveryResponse\x12f\n" +
+	"\x10ArmVHTLCRecovery\x12 .waverpc.ArmVHTLCRecoveryRequest\x1a!.waverpc.ArmVHTLCRecoveryResponse\x12{\n" +
+	"\x1cCheckInArkAssetSwapReadiness\x12,.waverpc.CheckInArkAssetSwapReadinessRequest\x1a-.waverpc.CheckInArkAssetSwapReadinessResponse\x12f\n" +
 	"\x15EscalateVHTLCRecovery\x12%.waverpc.EscalateVHTLCRecoveryRequest\x1a&.waverpc.EscalateVHTLCRecoveryResponse\x12`\n" +
 	"\x13CancelVHTLCRecovery\x12#.waverpc.CancelVHTLCRecoveryRequest\x1a$.waverpc.CancelVHTLCRecoveryResponse\x12i\n" +
 	"\x16GetVHTLCRecoveryStatus\x12&.waverpc.GetVHTLCRecoveryStatusRequest\x1a'.waverpc.GetVHTLCRecoveryStatusResponse\x12`\n" +
@@ -13953,7 +14158,7 @@ func file_daemon_proto_rawDescGZIP() []byte {
 }
 
 var file_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 154)
+var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 156)
 var file_daemon_proto_goTypes = []any{
 	(WalletState)(0),                                               // 0: waverpc.WalletState
 	(VTXOStatus)(0),                                                // 1: waverpc.VTXOStatus
@@ -14096,33 +14301,35 @@ var file_daemon_proto_goTypes = []any{
 	(*GetUnrollStatusResponse)(nil),                                // 138: waverpc.GetUnrollStatusResponse
 	(*ArmVHTLCRecoveryRequest)(nil),                                // 139: waverpc.ArmVHTLCRecoveryRequest
 	(*ArmVHTLCRecoveryResponse)(nil),                               // 140: waverpc.ArmVHTLCRecoveryResponse
-	(*EscalateVHTLCRecoveryRequest)(nil),                           // 141: waverpc.EscalateVHTLCRecoveryRequest
-	(*EscalateVHTLCRecoveryResponse)(nil),                          // 142: waverpc.EscalateVHTLCRecoveryResponse
-	(*CancelVHTLCRecoveryRequest)(nil),                             // 143: waverpc.CancelVHTLCRecoveryRequest
-	(*CancelVHTLCRecoveryResponse)(nil),                            // 144: waverpc.CancelVHTLCRecoveryResponse
-	(*GetVHTLCRecoveryStatusRequest)(nil),                          // 145: waverpc.GetVHTLCRecoveryStatusRequest
-	(*GetVHTLCRecoveryStatusResponse)(nil),                         // 146: waverpc.GetVHTLCRecoveryStatusResponse
-	(*ListVHTLCRecoveriesRequest)(nil),                             // 147: waverpc.ListVHTLCRecoveriesRequest
-	(*ListVHTLCRecoveriesResponse)(nil),                            // 148: waverpc.ListVHTLCRecoveriesResponse
-	(*VHTLCRecoveryStatus)(nil),                                    // 149: waverpc.VHTLCRecoveryStatus
-	(*SignOutSwapHtlcAckRequest)(nil),                              // 150: waverpc.SignOutSwapHtlcAckRequest
-	(*SignOutSwapHtlcAckResponse)(nil),                             // 151: waverpc.SignOutSwapHtlcAckResponse
-	(*SignCreditAccountAuthorizationRequest)(nil),                  // 152: waverpc.SignCreditAccountAuthorizationRequest
-	(*SignCreditAccountAuthorizationResponse)(nil),                 // 153: waverpc.SignCreditAccountAuthorizationResponse
-	(*MacaroonPermission)(nil),                                     // 154: waverpc.MacaroonPermission
-	(*BakeMacaroonRequest)(nil),                                    // 155: waverpc.BakeMacaroonRequest
-	(*BakeMacaroonResponse)(nil),                                   // 156: waverpc.BakeMacaroonResponse
-	(*MacaroonPermissionList)(nil),                                 // 157: waverpc.MacaroonPermissionList
-	(*ListPermissionsRequest)(nil),                                 // 158: waverpc.ListPermissionsRequest
-	(*ListPermissionsResponse)(nil),                                // 159: waverpc.ListPermissionsResponse
-	(*DeriveSwapPreimageRequest)(nil),                              // 160: waverpc.DeriveSwapPreimageRequest
-	(*DeriveSwapPreimageResponse)(nil),                             // 161: waverpc.DeriveSwapPreimageResponse
-	(*CooperativeOORPackage)(nil),                                  // 162: waverpc.CooperativeOORPackage
-	nil,                                                            // 163: waverpc.LeaveVTXOsRequest.DestinationsEntry
-	nil,                                                            // 164: waverpc.LeaveVTXOsResponse.ErrorsEntry
-	nil,                                                            // 165: waverpc.ListPermissionsResponse.MethodPermissionsEntry
-	(*arkchannelrpc.OORRecoverySource)(nil),                        // 166: arkchannelrpc.OORRecoverySource
-	(*arkchannelrpc.ChannelRecoveryPackage)(nil),                   // 167: arkchannelrpc.ChannelRecoveryPackage
+	(*CheckInArkAssetSwapReadinessRequest)(nil),                    // 141: waverpc.CheckInArkAssetSwapReadinessRequest
+	(*CheckInArkAssetSwapReadinessResponse)(nil),                   // 142: waverpc.CheckInArkAssetSwapReadinessResponse
+	(*EscalateVHTLCRecoveryRequest)(nil),                           // 143: waverpc.EscalateVHTLCRecoveryRequest
+	(*EscalateVHTLCRecoveryResponse)(nil),                          // 144: waverpc.EscalateVHTLCRecoveryResponse
+	(*CancelVHTLCRecoveryRequest)(nil),                             // 145: waverpc.CancelVHTLCRecoveryRequest
+	(*CancelVHTLCRecoveryResponse)(nil),                            // 146: waverpc.CancelVHTLCRecoveryResponse
+	(*GetVHTLCRecoveryStatusRequest)(nil),                          // 147: waverpc.GetVHTLCRecoveryStatusRequest
+	(*GetVHTLCRecoveryStatusResponse)(nil),                         // 148: waverpc.GetVHTLCRecoveryStatusResponse
+	(*ListVHTLCRecoveriesRequest)(nil),                             // 149: waverpc.ListVHTLCRecoveriesRequest
+	(*ListVHTLCRecoveriesResponse)(nil),                            // 150: waverpc.ListVHTLCRecoveriesResponse
+	(*VHTLCRecoveryStatus)(nil),                                    // 151: waverpc.VHTLCRecoveryStatus
+	(*SignOutSwapHtlcAckRequest)(nil),                              // 152: waverpc.SignOutSwapHtlcAckRequest
+	(*SignOutSwapHtlcAckResponse)(nil),                             // 153: waverpc.SignOutSwapHtlcAckResponse
+	(*SignCreditAccountAuthorizationRequest)(nil),                  // 154: waverpc.SignCreditAccountAuthorizationRequest
+	(*SignCreditAccountAuthorizationResponse)(nil),                 // 155: waverpc.SignCreditAccountAuthorizationResponse
+	(*MacaroonPermission)(nil),                                     // 156: waverpc.MacaroonPermission
+	(*BakeMacaroonRequest)(nil),                                    // 157: waverpc.BakeMacaroonRequest
+	(*BakeMacaroonResponse)(nil),                                   // 158: waverpc.BakeMacaroonResponse
+	(*MacaroonPermissionList)(nil),                                 // 159: waverpc.MacaroonPermissionList
+	(*ListPermissionsRequest)(nil),                                 // 160: waverpc.ListPermissionsRequest
+	(*ListPermissionsResponse)(nil),                                // 161: waverpc.ListPermissionsResponse
+	(*DeriveSwapPreimageRequest)(nil),                              // 162: waverpc.DeriveSwapPreimageRequest
+	(*DeriveSwapPreimageResponse)(nil),                             // 163: waverpc.DeriveSwapPreimageResponse
+	(*CooperativeOORPackage)(nil),                                  // 164: waverpc.CooperativeOORPackage
+	nil,                                                            // 165: waverpc.LeaveVTXOsRequest.DestinationsEntry
+	nil,                                                            // 166: waverpc.LeaveVTXOsResponse.ErrorsEntry
+	nil,                                                            // 167: waverpc.ListPermissionsResponse.MethodPermissionsEntry
+	(*arkchannelrpc.OORRecoverySource)(nil),                        // 168: arkchannelrpc.OORRecoverySource
+	(*arkchannelrpc.ChannelRecoveryPackage)(nil),                   // 169: arkchannelrpc.ChannelRecoveryPackage
 }
 var file_daemon_proto_depIdxs = []int32{
 	0,   // 0: waverpc.GetInfoResponse.wallet_state:type_name -> waverpc.WalletState
@@ -14149,10 +14356,10 @@ var file_daemon_proto_depIdxs = []int32{
 	49,  // 21: waverpc.PrepareOORRequest.recipient:type_name -> waverpc.Output
 	53,  // 22: waverpc.PrepareOORRequest.custom_inputs:type_name -> waverpc.CustomOORInput
 	59,  // 23: waverpc.PrepareOORResponse.custom_inputs:type_name -> waverpc.PreparedOORCustomInput
-	166, // 24: waverpc.ExportOORRecoveryPackageRequest.source:type_name -> arkchannelrpc.OORRecoverySource
-	167, // 25: waverpc.ExportOORRecoveryPackageResponse.recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
+	168, // 24: waverpc.ExportOORRecoveryPackageRequest.source:type_name -> arkchannelrpc.OORRecoverySource
+	169, // 25: waverpc.ExportOORRecoveryPackageResponse.recovery:type_name -> arkchannelrpc.ChannelRecoveryPackage
 	53,  // 26: waverpc.SignOORCustomInputRequest.custom_input:type_name -> waverpc.CustomOORInput
-	162, // 27: waverpc.SignOORCustomInputRequest.cooperative_package:type_name -> waverpc.CooperativeOORPackage
+	164, // 27: waverpc.SignOORCustomInputRequest.cooperative_package:type_name -> waverpc.CooperativeOORPackage
 	54,  // 28: waverpc.SignOORCustomInputResponse.signature:type_name -> waverpc.TaprootScriptSignature
 	54,  // 29: waverpc.SignOORCustomInputResponse.payout_signature:type_name -> waverpc.TaprootScriptSignature
 	3,   // 30: waverpc.ForfeitSigningContext.signing_route:type_name -> waverpc.ForfeitSigningRoute
@@ -14167,8 +14374,8 @@ var file_daemon_proto_depIdxs = []int32{
 	80,  // 39: waverpc.SubmitForfeitParticipantSignaturesRequest.signatures:type_name -> waverpc.ForfeitParticipantSignature
 	68,  // 40: waverpc.LeaveVTXOsRequest.outpoints:type_name -> waverpc.OutpointSelection
 	83,  // 41: waverpc.LeaveVTXOsRequest.default_destination:type_name -> waverpc.LeaveDestination
-	163, // 42: waverpc.LeaveVTXOsRequest.destinations:type_name -> waverpc.LeaveVTXOsRequest.DestinationsEntry
-	164, // 43: waverpc.LeaveVTXOsResponse.errors:type_name -> waverpc.LeaveVTXOsResponse.ErrorsEntry
+	165, // 42: waverpc.LeaveVTXOsRequest.destinations:type_name -> waverpc.LeaveVTXOsRequest.DestinationsEntry
+	166, // 43: waverpc.LeaveVTXOsResponse.errors:type_name -> waverpc.LeaveVTXOsResponse.ErrorsEntry
 	83,  // 44: waverpc.SendOnChainRequest.destination:type_name -> waverpc.LeaveDestination
 	91,  // 45: waverpc.ListAssetBoardingAddressesResponse.addresses:type_name -> waverpc.AssetBoardingAddress
 	100, // 46: waverpc.SyncAssetDepositsResponse.deposits:type_name -> waverpc.AssetDeposit
@@ -14198,22 +14405,22 @@ var file_daemon_proto_depIdxs = []int32{
 	137, // 70: waverpc.GetUnrollStatusResponse.fees:type_name -> waverpc.UnrollFees
 	9,   // 71: waverpc.ArmVHTLCRecoveryRequest.direction:type_name -> waverpc.VHTLCRecoveryDirection
 	10,  // 72: waverpc.ArmVHTLCRecoveryRequest.action:type_name -> waverpc.VHTLCRecoveryAction
-	149, // 73: waverpc.ArmVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 74: waverpc.EscalateVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 75: waverpc.CancelVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 76: waverpc.GetVHTLCRecoveryStatusResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
-	149, // 77: waverpc.ListVHTLCRecoveriesResponse.statuses:type_name -> waverpc.VHTLCRecoveryStatus
+	151, // 73: waverpc.ArmVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	151, // 74: waverpc.EscalateVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	151, // 75: waverpc.CancelVHTLCRecoveryResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	151, // 76: waverpc.GetVHTLCRecoveryStatusResponse.status:type_name -> waverpc.VHTLCRecoveryStatus
+	151, // 77: waverpc.ListVHTLCRecoveriesResponse.statuses:type_name -> waverpc.VHTLCRecoveryStatus
 	9,   // 78: waverpc.VHTLCRecoveryStatus.direction:type_name -> waverpc.VHTLCRecoveryDirection
 	10,  // 79: waverpc.VHTLCRecoveryStatus.action:type_name -> waverpc.VHTLCRecoveryAction
 	11,  // 80: waverpc.VHTLCRecoveryStatus.state:type_name -> waverpc.VHTLCRecoveryState
 	8,   // 81: waverpc.VHTLCRecoveryStatus.unroll_status:type_name -> waverpc.UnrollJobStatus
-	154, // 82: waverpc.BakeMacaroonRequest.permissions:type_name -> waverpc.MacaroonPermission
-	154, // 83: waverpc.MacaroonPermissionList.permissions:type_name -> waverpc.MacaroonPermission
-	165, // 84: waverpc.ListPermissionsResponse.method_permissions:type_name -> waverpc.ListPermissionsResponse.MethodPermissionsEntry
+	156, // 82: waverpc.BakeMacaroonRequest.permissions:type_name -> waverpc.MacaroonPermission
+	156, // 83: waverpc.MacaroonPermissionList.permissions:type_name -> waverpc.MacaroonPermission
+	167, // 84: waverpc.ListPermissionsResponse.method_permissions:type_name -> waverpc.ListPermissionsResponse.MethodPermissionsEntry
 	53,  // 85: waverpc.CooperativeOORPackage.custom_input:type_name -> waverpc.CustomOORInput
 	49,  // 86: waverpc.CooperativeOORPackage.recipient:type_name -> waverpc.Output
 	83,  // 87: waverpc.LeaveVTXOsRequest.DestinationsEntry.value:type_name -> waverpc.LeaveDestination
-	157, // 88: waverpc.ListPermissionsResponse.MethodPermissionsEntry.value:type_name -> waverpc.MacaroonPermissionList
+	159, // 88: waverpc.ListPermissionsResponse.MethodPermissionsEntry.value:type_name -> waverpc.MacaroonPermissionList
 	12,  // 89: waverpc.DaemonService.GetInfo:input_type -> waverpc.GetInfoRequest
 	15,  // 90: waverpc.DaemonService.GenSeed:input_type -> waverpc.GenSeedRequest
 	17,  // 91: waverpc.DaemonService.InitWallet:input_type -> waverpc.InitWalletRequest
@@ -14227,7 +14434,7 @@ var file_daemon_proto_depIdxs = []int32{
 	37,  // 99: waverpc.DaemonService.SignReceiveAuthMessageCompact:input_type -> waverpc.SignReceiveAuthMessageCompactRequest
 	39,  // 100: waverpc.DaemonService.SignIdentitySchnorr:input_type -> waverpc.SignIdentitySchnorrRequest
 	41,  // 101: waverpc.DaemonService.ReceiveAuthECDH:input_type -> waverpc.ReceiveAuthECDHRequest
-	160, // 102: waverpc.DaemonService.DeriveSwapPreimage:input_type -> waverpc.DeriveSwapPreimageRequest
+	162, // 102: waverpc.DaemonService.DeriveSwapPreimage:input_type -> waverpc.DeriveSwapPreimageRequest
 	43,  // 103: waverpc.DaemonService.GetIndexedVTXOByPkScript:input_type -> waverpc.GetIndexedVTXOByPkScriptRequest
 	45,  // 104: waverpc.DaemonService.GetVTXOExpiryInfo:input_type -> waverpc.GetVTXOExpiryInfoRequest
 	47,  // 105: waverpc.DaemonService.GetIndexedOORSessionByTxid:input_type -> waverpc.GetIndexedOORSessionByTxidRequest
@@ -14265,75 +14472,77 @@ var file_daemon_proto_depIdxs = []int32{
 	132, // 137: waverpc.DaemonService.Unroll:input_type -> waverpc.UnrollRequest
 	134, // 138: waverpc.DaemonService.GetUnrollStatus:input_type -> waverpc.GetUnrollStatusRequest
 	139, // 139: waverpc.DaemonService.ArmVHTLCRecovery:input_type -> waverpc.ArmVHTLCRecoveryRequest
-	141, // 140: waverpc.DaemonService.EscalateVHTLCRecovery:input_type -> waverpc.EscalateVHTLCRecoveryRequest
-	143, // 141: waverpc.DaemonService.CancelVHTLCRecovery:input_type -> waverpc.CancelVHTLCRecoveryRequest
-	145, // 142: waverpc.DaemonService.GetVHTLCRecoveryStatus:input_type -> waverpc.GetVHTLCRecoveryStatusRequest
-	147, // 143: waverpc.DaemonService.ListVHTLCRecoveries:input_type -> waverpc.ListVHTLCRecoveriesRequest
-	150, // 144: waverpc.DaemonService.SignOutSwapHtlcAck:input_type -> waverpc.SignOutSwapHtlcAckRequest
-	152, // 145: waverpc.DaemonService.SignCreditAccountAuthorization:input_type -> waverpc.SignCreditAccountAuthorizationRequest
-	155, // 146: waverpc.MacaroonService.BakeMacaroon:input_type -> waverpc.BakeMacaroonRequest
-	158, // 147: waverpc.MacaroonService.ListPermissions:input_type -> waverpc.ListPermissionsRequest
-	13,  // 148: waverpc.DaemonService.GetInfo:output_type -> waverpc.GetInfoResponse
-	16,  // 149: waverpc.DaemonService.GenSeed:output_type -> waverpc.GenSeedResponse
-	18,  // 150: waverpc.DaemonService.InitWallet:output_type -> waverpc.InitWalletResponse
-	20,  // 151: waverpc.DaemonService.UnlockWallet:output_type -> waverpc.UnlockWalletResponse
-	22,  // 152: waverpc.DaemonService.GetBalance:output_type -> waverpc.GetBalanceResponse
-	28,  // 153: waverpc.DaemonService.ListVTXOs:output_type -> waverpc.ListVTXOsResponse
-	30,  // 154: waverpc.DaemonService.NewAddress:output_type -> waverpc.NewAddressResponse
-	32,  // 155: waverpc.DaemonService.NewReceiveScript:output_type -> waverpc.NewReceiveScriptResponse
-	34,  // 156: waverpc.DaemonService.ReceiveAuthKey:output_type -> waverpc.ReceiveAuthKeyResponse
-	36,  // 157: waverpc.DaemonService.SignReceiveAuthMessage:output_type -> waverpc.SignReceiveAuthMessageResponse
-	38,  // 158: waverpc.DaemonService.SignReceiveAuthMessageCompact:output_type -> waverpc.SignReceiveAuthMessageCompactResponse
-	40,  // 159: waverpc.DaemonService.SignIdentitySchnorr:output_type -> waverpc.SignIdentitySchnorrResponse
-	42,  // 160: waverpc.DaemonService.ReceiveAuthECDH:output_type -> waverpc.ReceiveAuthECDHResponse
-	161, // 161: waverpc.DaemonService.DeriveSwapPreimage:output_type -> waverpc.DeriveSwapPreimageResponse
-	44,  // 162: waverpc.DaemonService.GetIndexedVTXOByPkScript:output_type -> waverpc.GetIndexedVTXOByPkScriptResponse
-	46,  // 163: waverpc.DaemonService.GetVTXOExpiryInfo:output_type -> waverpc.GetVTXOExpiryInfoResponse
-	48,  // 164: waverpc.DaemonService.GetIndexedOORSessionByTxid:output_type -> waverpc.GetIndexedOORSessionByTxidResponse
-	62,  // 165: waverpc.DaemonService.ExportOORRecoveryPackage:output_type -> waverpc.ExportOORRecoveryPackageResponse
-	51,  // 166: waverpc.DaemonService.SendVTXO:output_type -> waverpc.SendVTXOResponse
-	55,  // 167: waverpc.DaemonService.SendOOR:output_type -> waverpc.SendOORResponse
-	57,  // 168: waverpc.DaemonService.SendAssetOOR:output_type -> waverpc.SendAssetOORResponse
-	60,  // 169: waverpc.DaemonService.PrepareOOR:output_type -> waverpc.PrepareOORResponse
-	64,  // 170: waverpc.DaemonService.SignOORCustomInput:output_type -> waverpc.SignOORCustomInputResponse
-	66,  // 171: waverpc.DaemonService.SignVTXOForfeit:output_type -> waverpc.SignVTXOForfeitResponse
-	70,  // 172: waverpc.DaemonService.RefreshVTXOs:output_type -> waverpc.RefreshVTXOsResponse
-	76,  // 173: waverpc.DaemonService.RefreshCustomVTXOs:output_type -> waverpc.RefreshCustomVTXOsResponse
-	79,  // 174: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:output_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsResponse
-	82,  // 175: waverpc.DaemonService.SubmitForfeitParticipantSignatures:output_type -> waverpc.SubmitForfeitParticipantSignaturesResponse
-	85,  // 176: waverpc.DaemonService.LeaveVTXOs:output_type -> waverpc.LeaveVTXOsResponse
-	87,  // 177: waverpc.DaemonService.SendOnChain:output_type -> waverpc.SendOnChainResponse
-	89,  // 178: waverpc.DaemonService.Board:output_type -> waverpc.BoardResponse
-	91,  // 179: waverpc.DaemonService.NewAssetBoardingAddress:output_type -> waverpc.AssetBoardingAddress
-	93,  // 180: waverpc.DaemonService.ListAssetBoardingAddresses:output_type -> waverpc.ListAssetBoardingAddressesResponse
-	95,  // 181: waverpc.DaemonService.SyncAssetDeposits:output_type -> waverpc.SyncAssetDepositsResponse
-	99,  // 182: waverpc.DaemonService.ListAssetDeposits:output_type -> waverpc.ListAssetDepositsResponse
-	100, // 183: waverpc.DaemonService.BoardAssetDeposit:output_type -> waverpc.AssetDeposit
-	100, // 184: waverpc.DaemonService.ClaimAssetDeposit:output_type -> waverpc.AssetDeposit
-	102, // 185: waverpc.DaemonService.JoinNextRound:output_type -> waverpc.JoinNextRoundResponse
-	105, // 186: waverpc.DaemonService.SweepBoardingUTXOs:output_type -> waverpc.SweepBoardingUTXOsResponse
-	109, // 187: waverpc.DaemonService.ListBoardingSweeps:output_type -> waverpc.ListBoardingSweepsResponse
-	116, // 188: waverpc.DaemonService.ListRounds:output_type -> waverpc.ListRoundsResponse
-	115, // 189: waverpc.DaemonService.GetRound:output_type -> waverpc.GetRoundResponse
-	118, // 190: waverpc.DaemonService.WatchRounds:output_type -> waverpc.WatchRoundsResponse
-	121, // 191: waverpc.DaemonService.ListOORSessions:output_type -> waverpc.ListOORSessionsResponse
-	123, // 192: waverpc.DaemonService.GetOORSession:output_type -> waverpc.GetOORSessionResponse
-	125, // 193: waverpc.DaemonService.EstimateFee:output_type -> waverpc.EstimateFeeResponse
-	128, // 194: waverpc.DaemonService.GetFeeHistory:output_type -> waverpc.GetFeeHistoryResponse
-	131, // 195: waverpc.DaemonService.ListTransactions:output_type -> waverpc.ListTransactionsResponse
-	133, // 196: waverpc.DaemonService.Unroll:output_type -> waverpc.UnrollResponse
-	138, // 197: waverpc.DaemonService.GetUnrollStatus:output_type -> waverpc.GetUnrollStatusResponse
-	140, // 198: waverpc.DaemonService.ArmVHTLCRecovery:output_type -> waverpc.ArmVHTLCRecoveryResponse
-	142, // 199: waverpc.DaemonService.EscalateVHTLCRecovery:output_type -> waverpc.EscalateVHTLCRecoveryResponse
-	144, // 200: waverpc.DaemonService.CancelVHTLCRecovery:output_type -> waverpc.CancelVHTLCRecoveryResponse
-	146, // 201: waverpc.DaemonService.GetVHTLCRecoveryStatus:output_type -> waverpc.GetVHTLCRecoveryStatusResponse
-	148, // 202: waverpc.DaemonService.ListVHTLCRecoveries:output_type -> waverpc.ListVHTLCRecoveriesResponse
-	151, // 203: waverpc.DaemonService.SignOutSwapHtlcAck:output_type -> waverpc.SignOutSwapHtlcAckResponse
-	153, // 204: waverpc.DaemonService.SignCreditAccountAuthorization:output_type -> waverpc.SignCreditAccountAuthorizationResponse
-	156, // 205: waverpc.MacaroonService.BakeMacaroon:output_type -> waverpc.BakeMacaroonResponse
-	159, // 206: waverpc.MacaroonService.ListPermissions:output_type -> waverpc.ListPermissionsResponse
-	148, // [148:207] is the sub-list for method output_type
-	89,  // [89:148] is the sub-list for method input_type
+	141, // 140: waverpc.DaemonService.CheckInArkAssetSwapReadiness:input_type -> waverpc.CheckInArkAssetSwapReadinessRequest
+	143, // 141: waverpc.DaemonService.EscalateVHTLCRecovery:input_type -> waverpc.EscalateVHTLCRecoveryRequest
+	145, // 142: waverpc.DaemonService.CancelVHTLCRecovery:input_type -> waverpc.CancelVHTLCRecoveryRequest
+	147, // 143: waverpc.DaemonService.GetVHTLCRecoveryStatus:input_type -> waverpc.GetVHTLCRecoveryStatusRequest
+	149, // 144: waverpc.DaemonService.ListVHTLCRecoveries:input_type -> waverpc.ListVHTLCRecoveriesRequest
+	152, // 145: waverpc.DaemonService.SignOutSwapHtlcAck:input_type -> waverpc.SignOutSwapHtlcAckRequest
+	154, // 146: waverpc.DaemonService.SignCreditAccountAuthorization:input_type -> waverpc.SignCreditAccountAuthorizationRequest
+	157, // 147: waverpc.MacaroonService.BakeMacaroon:input_type -> waverpc.BakeMacaroonRequest
+	160, // 148: waverpc.MacaroonService.ListPermissions:input_type -> waverpc.ListPermissionsRequest
+	13,  // 149: waverpc.DaemonService.GetInfo:output_type -> waverpc.GetInfoResponse
+	16,  // 150: waverpc.DaemonService.GenSeed:output_type -> waverpc.GenSeedResponse
+	18,  // 151: waverpc.DaemonService.InitWallet:output_type -> waverpc.InitWalletResponse
+	20,  // 152: waverpc.DaemonService.UnlockWallet:output_type -> waverpc.UnlockWalletResponse
+	22,  // 153: waverpc.DaemonService.GetBalance:output_type -> waverpc.GetBalanceResponse
+	28,  // 154: waverpc.DaemonService.ListVTXOs:output_type -> waverpc.ListVTXOsResponse
+	30,  // 155: waverpc.DaemonService.NewAddress:output_type -> waverpc.NewAddressResponse
+	32,  // 156: waverpc.DaemonService.NewReceiveScript:output_type -> waverpc.NewReceiveScriptResponse
+	34,  // 157: waverpc.DaemonService.ReceiveAuthKey:output_type -> waverpc.ReceiveAuthKeyResponse
+	36,  // 158: waverpc.DaemonService.SignReceiveAuthMessage:output_type -> waverpc.SignReceiveAuthMessageResponse
+	38,  // 159: waverpc.DaemonService.SignReceiveAuthMessageCompact:output_type -> waverpc.SignReceiveAuthMessageCompactResponse
+	40,  // 160: waverpc.DaemonService.SignIdentitySchnorr:output_type -> waverpc.SignIdentitySchnorrResponse
+	42,  // 161: waverpc.DaemonService.ReceiveAuthECDH:output_type -> waverpc.ReceiveAuthECDHResponse
+	163, // 162: waverpc.DaemonService.DeriveSwapPreimage:output_type -> waverpc.DeriveSwapPreimageResponse
+	44,  // 163: waverpc.DaemonService.GetIndexedVTXOByPkScript:output_type -> waverpc.GetIndexedVTXOByPkScriptResponse
+	46,  // 164: waverpc.DaemonService.GetVTXOExpiryInfo:output_type -> waverpc.GetVTXOExpiryInfoResponse
+	48,  // 165: waverpc.DaemonService.GetIndexedOORSessionByTxid:output_type -> waverpc.GetIndexedOORSessionByTxidResponse
+	62,  // 166: waverpc.DaemonService.ExportOORRecoveryPackage:output_type -> waverpc.ExportOORRecoveryPackageResponse
+	51,  // 167: waverpc.DaemonService.SendVTXO:output_type -> waverpc.SendVTXOResponse
+	55,  // 168: waverpc.DaemonService.SendOOR:output_type -> waverpc.SendOORResponse
+	57,  // 169: waverpc.DaemonService.SendAssetOOR:output_type -> waverpc.SendAssetOORResponse
+	60,  // 170: waverpc.DaemonService.PrepareOOR:output_type -> waverpc.PrepareOORResponse
+	64,  // 171: waverpc.DaemonService.SignOORCustomInput:output_type -> waverpc.SignOORCustomInputResponse
+	66,  // 172: waverpc.DaemonService.SignVTXOForfeit:output_type -> waverpc.SignVTXOForfeitResponse
+	70,  // 173: waverpc.DaemonService.RefreshVTXOs:output_type -> waverpc.RefreshVTXOsResponse
+	76,  // 174: waverpc.DaemonService.RefreshCustomVTXOs:output_type -> waverpc.RefreshCustomVTXOsResponse
+	79,  // 175: waverpc.DaemonService.ListPendingForfeitParticipantSignatureRequests:output_type -> waverpc.ListPendingForfeitParticipantSignatureRequestsResponse
+	82,  // 176: waverpc.DaemonService.SubmitForfeitParticipantSignatures:output_type -> waverpc.SubmitForfeitParticipantSignaturesResponse
+	85,  // 177: waverpc.DaemonService.LeaveVTXOs:output_type -> waverpc.LeaveVTXOsResponse
+	87,  // 178: waverpc.DaemonService.SendOnChain:output_type -> waverpc.SendOnChainResponse
+	89,  // 179: waverpc.DaemonService.Board:output_type -> waverpc.BoardResponse
+	91,  // 180: waverpc.DaemonService.NewAssetBoardingAddress:output_type -> waverpc.AssetBoardingAddress
+	93,  // 181: waverpc.DaemonService.ListAssetBoardingAddresses:output_type -> waverpc.ListAssetBoardingAddressesResponse
+	95,  // 182: waverpc.DaemonService.SyncAssetDeposits:output_type -> waverpc.SyncAssetDepositsResponse
+	99,  // 183: waverpc.DaemonService.ListAssetDeposits:output_type -> waverpc.ListAssetDepositsResponse
+	100, // 184: waverpc.DaemonService.BoardAssetDeposit:output_type -> waverpc.AssetDeposit
+	100, // 185: waverpc.DaemonService.ClaimAssetDeposit:output_type -> waverpc.AssetDeposit
+	102, // 186: waverpc.DaemonService.JoinNextRound:output_type -> waverpc.JoinNextRoundResponse
+	105, // 187: waverpc.DaemonService.SweepBoardingUTXOs:output_type -> waverpc.SweepBoardingUTXOsResponse
+	109, // 188: waverpc.DaemonService.ListBoardingSweeps:output_type -> waverpc.ListBoardingSweepsResponse
+	116, // 189: waverpc.DaemonService.ListRounds:output_type -> waverpc.ListRoundsResponse
+	115, // 190: waverpc.DaemonService.GetRound:output_type -> waverpc.GetRoundResponse
+	118, // 191: waverpc.DaemonService.WatchRounds:output_type -> waverpc.WatchRoundsResponse
+	121, // 192: waverpc.DaemonService.ListOORSessions:output_type -> waverpc.ListOORSessionsResponse
+	123, // 193: waverpc.DaemonService.GetOORSession:output_type -> waverpc.GetOORSessionResponse
+	125, // 194: waverpc.DaemonService.EstimateFee:output_type -> waverpc.EstimateFeeResponse
+	128, // 195: waverpc.DaemonService.GetFeeHistory:output_type -> waverpc.GetFeeHistoryResponse
+	131, // 196: waverpc.DaemonService.ListTransactions:output_type -> waverpc.ListTransactionsResponse
+	133, // 197: waverpc.DaemonService.Unroll:output_type -> waverpc.UnrollResponse
+	138, // 198: waverpc.DaemonService.GetUnrollStatus:output_type -> waverpc.GetUnrollStatusResponse
+	140, // 199: waverpc.DaemonService.ArmVHTLCRecovery:output_type -> waverpc.ArmVHTLCRecoveryResponse
+	142, // 200: waverpc.DaemonService.CheckInArkAssetSwapReadiness:output_type -> waverpc.CheckInArkAssetSwapReadinessResponse
+	144, // 201: waverpc.DaemonService.EscalateVHTLCRecovery:output_type -> waverpc.EscalateVHTLCRecoveryResponse
+	146, // 202: waverpc.DaemonService.CancelVHTLCRecovery:output_type -> waverpc.CancelVHTLCRecoveryResponse
+	148, // 203: waverpc.DaemonService.GetVHTLCRecoveryStatus:output_type -> waverpc.GetVHTLCRecoveryStatusResponse
+	150, // 204: waverpc.DaemonService.ListVHTLCRecoveries:output_type -> waverpc.ListVHTLCRecoveriesResponse
+	153, // 205: waverpc.DaemonService.SignOutSwapHtlcAck:output_type -> waverpc.SignOutSwapHtlcAckResponse
+	155, // 206: waverpc.DaemonService.SignCreditAccountAuthorization:output_type -> waverpc.SignCreditAccountAuthorizationResponse
+	158, // 207: waverpc.MacaroonService.BakeMacaroon:output_type -> waverpc.BakeMacaroonResponse
+	161, // 208: waverpc.MacaroonService.ListPermissions:output_type -> waverpc.ListPermissionsResponse
+	149, // [149:209] is the sub-list for method output_type
+	89,  // [89:149] is the sub-list for method input_type
 	89,  // [89:89] is the sub-list for extension type_name
 	89,  // [89:89] is the sub-list for extension extendee
 	0,   // [0:89] is the sub-list for field type_name
@@ -14381,7 +14590,7 @@ func file_daemon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_daemon_proto_rawDesc), len(file_daemon_proto_rawDesc)),
 			NumEnums:      12,
-			NumMessages:   154,
+			NumMessages:   156,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

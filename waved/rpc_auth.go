@@ -171,7 +171,7 @@ func newWavedRPCPermissions() map[string][]bakery.Op {
 	)
 	grant(
 		daemon, entityRecovery, "read", "GetVHTLCRecoveryStatus",
-		"ListVHTLCRecoveries",
+		"ListVHTLCRecoveries", "CheckInArkAssetSwapReadiness",
 	)
 	grant(
 		daemon, entityRecovery, "write", "ArmVHTLCRecovery",

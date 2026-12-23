@@ -11,15 +11,17 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/lib/swaprecovery"
 	"github.com/lightninglabs/wavelength/swaprpc"
+	"github.com/lightningnetwork/lnd/lntypes"
 )
 
 const (
 	swapRecoveryAuthTag = swaprecovery.OwnerProofTag
 
-	swapRecoveryAuthList           = "list-recoverable-swaps"
-	swapRecoveryAuthCreateIn       = "create-in-swap"
-	swapRecoveryAuthRequestChannel = "request-channel-id"
-	swapRecoveryAuthRefundPayout   = "authorize-in-swap-refund-payout"
+	swapRecoveryAuthList             = "list-recoverable-swaps"
+	swapRecoveryAuthCreateIn         = "create-in-swap"
+	swapRecoveryAuthRequestChannel   = "request-channel-id"
+	swapRecoveryAuthRefundPayout     = "authorize-in-swap-refund-payout"
+	swapRecoveryAuthPublishInArkHtlc = "publish-in-ark-htlc"
 
 	swapRecoveryNonceLen = 16
 )
@@ -42,6 +44,31 @@ func newSwapListOwnerProof(ctx context.Context, daemon DaemonConn,
 			uint64(pageSize),
 		),
 		pageToken,
+	)
+}
+
+// newPublishInArkHtlcOwnerProof signs the sender's owner proof for
+// PublishInArkHtlc, binding the payment hash, funded vHTLC outpoint, carrier
+// satoshi amount, and composed Taproot Asset root.
+func newPublishInArkHtlcOwnerProof(ctx context.Context, daemon DaemonConn,
+	clientKey *btcec.PublicKey, paymentHash lntypes.Hash,
+	vhtlcOutpoint string, vhtlcAmountSat uint64, taprootAssetRoot [32]byte,
+	timestampUnix int64) (*swaprpc.SwapOwnerProof, error) {
+
+	if vhtlcOutpoint == "" {
+		return nil, fmt.Errorf("vHTLC outpoint is required")
+	}
+	if vhtlcAmountSat == 0 {
+		return nil, fmt.Errorf("vHTLC amount must be positive")
+	}
+	if taprootAssetRoot == ([32]byte{}) {
+		return nil, fmt.Errorf("taproot asset root must be non-zero")
+	}
+
+	return newSwapOwnerProof(
+		ctx, daemon, clientKey, swapRecoveryAuthPublishInArkHtlc,
+		timestampUnix, paymentHash[:], []byte(vhtlcOutpoint),
+		recoveryUint64Field(vhtlcAmountSat), taprootAssetRoot[:],
 	)
 }
 

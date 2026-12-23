@@ -375,6 +375,13 @@ func generatedRegistry() []serviceSpec {
 					Comments: "ArmVHTLCRecovery persists a dormant vHTLC on-chain recovery job. The\njob does not start unroll until EscalateVHTLCRecovery is called.",
 				},
 				{
+					Name:     "CheckInArkAssetSwapReadiness",
+					Aliases:  []string{"check-in-ark-asset-swap-readiness"},
+					Input:    "waverpc.CheckInArkAssetSwapReadinessRequest",
+					Output:   "waverpc.CheckInArkAssetSwapReadinessResponse",
+					Comments: "CheckInArkAssetSwapReadiness verifies that the daemon has Taproot Assets\nenabled, supports in-Ark asset swap primitives (existing_only,\nrecipient_carrier_sat, verified lookups), and has a valid\nassets.defaultexitaddress configured for the target asset reference.",
+				},
+				{
 					Name:     "EscalateVHTLCRecovery",
 					Aliases:  []string{"escalate-v-h-t-l-c-recovery"},
 					Input:    "waverpc.EscalateVHTLCRecoveryRequest",
