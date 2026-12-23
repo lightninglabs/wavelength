@@ -50,6 +50,37 @@ Channel HTLCs carry whole satoshis, so a sub-satoshi invoice amount rounds up.
 An amountless invoice cannot be paid on a channel, because the hub protocol has
 no field for an amount chosen by the payer.
 
+## Channel money in the wallet balance
+
+`GetBalance` reports channel money in its own fields, next to the VTXO balance.
+Swaps and on-chain sends select VTXOs, so the VTXO balance must not include it.
+
+| Field | Meaning |
+| --- | --- |
+| `ark_channel_sat` | What an in-Ark close would return now: the channel VTXO minus the hub's balance and any payment in flight. |
+| `ark_channel_spendable_sat` | The part active channels can send now, after lnd's reserve and commitment fee. |
+| `ark_channel_incomplete` | A channel could not be read, so the two amounts are too low. |
+
+A sat is counted once as it moves through a channel's life:
+
+```mermaid
+flowchart LR
+    A["Requested to BackingReady<br/>inputs count as vtxo_pending_sat"]
+    B["Activating<br/>ark_channel_sat"]
+    C["Active<br/>ark_channel_sat,<br/>part of it spendable"]
+    D["Closing in Ark<br/>ark_channel_sat"]
+    E["Closed<br/>payout counts as vtxo_balance_sat"]
+    F["Going on chain<br/>ark_channel_sat until lnd<br/>resolves the channel"]
+    A -->|funding transfer commits| B --> C --> D -->|transfer finalizes| E
+    C -->|force close| F
+```
+
+The amounts come from lnd's stored commitment, not from a live link. They stay
+correct while the hub is offline.
+
+There is one gap. After a close completes, the payout is in neither amount until
+the wallet has received its new VTXO, usually a moment later.
+
 ## Cooperative settlement
 
 1. The client asks for the hub's payout destination and saves both destinations.

@@ -684,6 +684,23 @@ message GetBalanceResponse {
     // satoshis are excluded from vtxo_balance_sat, vtxo_pending_sat and
     // vtxo_unilateral_exit_sat.
     repeated AssetBalance asset_balances = 11;
+
+    // ark_channel_sat is the wallet's share of its Ark channels: what an
+    // in-Ark close would return right now, including the backing reserve
+    // and commitment fee. It covers channels that are activating, active or
+    // closing. Payments in flight are excluded. Excluded from
+    // vtxo_balance_sat and total_confirmed_sat.
+    int64 ark_channel_sat = 12;
+
+    // ark_channel_spendable_sat is the part of ark_channel_sat that active
+    // channels can send over Lightning now. A single payment must fit in
+    // one channel.
+    int64 ark_channel_spendable_sat = 13;
+
+    // ark_channel_incomplete reports that at least one channel's balance
+    // could not be read, for example while the channel runtime starts. The
+    // two fields above then leave that channel out.
+    bool ark_channel_incomplete = 14;
 }
 
 // AssetBalance is a per-asset holding, not a claim of spend availability.

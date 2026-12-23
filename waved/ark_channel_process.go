@@ -56,6 +56,8 @@ type ArkChannelLifecycleController interface {
 	ChannelBalance(context.Context, arkchannel.ID) (btcutil.Amount,
 		btcutil.Amount, error)
 
+	ClientFunds(arkchannel.Record) (lnruntime.ClientFunds, error)
+
 	PeerMessageHandler() lnruntime.PeerEventHandler
 
 	Stop() error

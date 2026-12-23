@@ -406,6 +406,11 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
 - The `channel` macaroon entity gates both channel surfaces. `channel:read`
   covers prepared-OOR lookup plus channel inspection; `channel:write` covers
   OOR preparation control and every channel mutation.
+- `GetBalance` reports channel money in `ark_channel_sat` and
+  `ark_channel_spendable_sat`, never in `vtxo_balance_sat`. It reads lnd's
+  stored commitment through `ClientFunds` and must not start the endpoint: a
+  balance query cannot wait on the hub. An unreadable channel sets
+  `ark_channel_incomplete` instead of failing the request.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

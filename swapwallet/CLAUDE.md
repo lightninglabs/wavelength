@@ -282,6 +282,10 @@ or terminal activity state clears them.
   mid-leave. Confirmed-but-not-yet-boarded UTXOs must NOT inflate
   `confirmed_sat` (issue #502), and adopted-but-not-yet-live VTXOs
   must stay pending inbound until commitment confirmation (issue #542).
+  `channel_sat` and `channel_spendable_sat` carry the wallet's Ark channel
+  money. They must stay out of `confirmed_sat`: swaps and on-chain sends
+  select VTXOs and cannot spend it. A wallet total is `confirmed_sat +
+  channel_sat`.
   Optional remote credit enrichment has its own short deadline and degrades to
   the local satoshi snapshot with a warning when unavailable; a stalled credit
   connection must never hold an otherwise valid wallet refresh open

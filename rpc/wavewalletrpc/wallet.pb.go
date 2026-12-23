@@ -3484,6 +3484,17 @@ type BalanceResponse struct {
 	// credit_reserved_sat is the server-authoritative in-flight credit
 	// reservation amount.
 	CreditReservedSat uint64 `protobuf:"varint,5,opt,name=credit_reserved_sat,json=creditReservedSat,proto3" json:"credit_reserved_sat,omitempty"`
+	// channel_sat is the wallet's own money inside Ark channels. Wallet
+	// totals should add it to confirmed_sat, which stays limited to VTXOs
+	// because swaps and on-chain sends cannot use channel money.
+	ChannelSat int64 `protobuf:"varint,6,opt,name=channel_sat,json=channelSat,proto3" json:"channel_sat,omitempty"`
+	// channel_spendable_sat is the part of channel_sat that can be sent
+	// over Lightning now. It is zero while a channel opens or closes.
+	ChannelSpendableSat int64 `protobuf:"varint,7,opt,name=channel_spendable_sat,json=channelSpendableSat,proto3" json:"channel_spendable_sat,omitempty"`
+	// channel_incomplete reports that a channel balance could not be read
+	// yet, so channel_sat is too low. Clients should keep showing the last
+	// known total instead of the drop.
+	ChannelIncomplete bool `protobuf:"varint,8,opt,name=channel_incomplete,json=channelIncomplete,proto3" json:"channel_incomplete,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -3551,6 +3562,27 @@ func (x *BalanceResponse) GetCreditReservedSat() uint64 {
 		return x.CreditReservedSat
 	}
 	return 0
+}
+
+func (x *BalanceResponse) GetChannelSat() int64 {
+	if x != nil {
+		return x.ChannelSat
+	}
+	return 0
+}
+
+func (x *BalanceResponse) GetChannelSpendableSat() int64 {
+	if x != nil {
+		return x.ChannelSpendableSat
+	}
+	return 0
+}
+
+func (x *BalanceResponse) GetChannelIncomplete() bool {
+	if x != nil {
+		return x.ChannelIncomplete
+	}
+	return false
 }
 
 // StatusRequest is the empty request for WalletService.Status.
@@ -7807,13 +7839,17 @@ const file_wallet_proto_rawDesc = "" +
 	"\x0fDepositResponse\x12'\n" +
 	"\x0fonchain_address\x18\x01 \x01(\tR\x0eonchainAddress\x120\n" +
 	"\x05entry\x18\x02 \x01(\v2\x1a.wavewalletrpc.WalletEntryR\x05entry\"\x10\n" +
-	"\x0eBalanceRequest\"\xe6\x01\n" +
+	"\x0eBalanceRequest\"\xea\x02\n" +
 	"\x0fBalanceResponse\x12#\n" +
 	"\rconfirmed_sat\x18\x01 \x01(\x03R\fconfirmedSat\x12$\n" +
 	"\x0epending_in_sat\x18\x02 \x01(\x03R\fpendingInSat\x12&\n" +
 	"\x0fpending_out_sat\x18\x03 \x01(\x03R\rpendingOutSat\x120\n" +
 	"\x14credit_available_sat\x18\x04 \x01(\x04R\x12creditAvailableSat\x12.\n" +
-	"\x13credit_reserved_sat\x18\x05 \x01(\x04R\x11creditReservedSat\"\x0f\n" +
+	"\x13credit_reserved_sat\x18\x05 \x01(\x04R\x11creditReservedSat\x12\x1f\n" +
+	"\vchannel_sat\x18\x06 \x01(\x03R\n" +
+	"channelSat\x122\n" +
+	"\x15channel_spendable_sat\x18\a \x01(\x03R\x13channelSpendableSat\x12-\n" +
+	"\x12channel_incomplete\x18\b \x01(\bR\x11channelIncomplete\"\x0f\n" +
 	"\rStatusRequest\"\xbb\x01\n" +
 	"\x0eStatusResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x1a\n" +
