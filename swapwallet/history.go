@@ -1363,6 +1363,11 @@ func (h *history) collectLedgerEntries(ctx context.Context,
 	}
 
 	oorProjection := projectOORLedgerActivity(rows, correlations)
+	if err := hideChannelTransfers(
+		ctx, h.deps, rows, oorProjection,
+	); err != nil {
+		return nil, err
+	}
 	h.correlateKeyedOORSends(ctx, rows, correlations, oorProjection)
 	out := make([]*wavewalletrpc.WalletEntry, 0, len(rows))
 	for _, t := range rows {
@@ -1546,15 +1551,6 @@ type oorLedgerActivityProjection struct {
 	repairableInternalSend map[int64]struct{}
 }
 
-// internalOORLedgerEntries returns ledger entry IDs for OOR legs that are
-// internal to swap execution or represent wallet-local OOR change. Inspection
-// uses this compact view because it only needs to mark hidden rows.
-func internalOORLedgerEntries(rows []*waverpc.TransactionHistoryEntry,
-	correlations swapOORCorrelations) map[int64]struct{} {
-
-	return projectOORLedgerActivity(rows, correlations).hidden
-}
-
 // projectOORLedgerActivity returns the wallet-facing projection for OOR ledger
 // rows. Accounting rows stay gross; this helper only hides internal rows and
 // computes display amounts for activity.
@@ -1652,6 +1648,40 @@ func consumePayFundingAmount(amounts map[int64]int, amount int64) bool {
 	amounts[amount]--
 
 	return true
+}
+
+// hideChannelTransfers hides the transfers that fund and close the wallet's own
+// channels. The money never left the wallet, so showing them would turn an
+// opening into a large payment and a refresh into a second one back.
+func hideChannelTransfers(ctx context.Context, deps *Deps,
+	rows []*waverpc.TransactionHistoryEntry,
+	projection oorLedgerActivityProjection) error {
+
+	if deps.ChannelTransfers == nil {
+		return nil
+	}
+	txids, err := deps.ChannelTransfers(ctx)
+	if err != nil {
+		return fmt.Errorf("list channel transfers: %w", err)
+	}
+	internal := make(map[string]struct{}, len(txids))
+	for _, txid := range txids {
+		internal[txid.String()] = struct{}{}
+	}
+
+	for _, row := range rows {
+		session, ok := oorSendSessionID(row)
+		if !ok {
+			session, ok = oorReceiveSessionID(row)
+		}
+		if !ok || !sessionInSet(internal, session) {
+			continue
+		}
+		projection.hidden[row.GetEntryId()] = struct{}{}
+		projection.repairableInternalSend[row.GetEntryId()] = struct{}{}
+	}
+
+	return nil
 }
 
 // internalSwapOORSend reports whether a session-keyed OOR outflow is the

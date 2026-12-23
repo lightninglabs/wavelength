@@ -239,6 +239,7 @@ func testArkChannelCloseRoundTrip(t *testing.T, rotated bool) {
 		HubDeliveryScript:    hubKey.PubKey().SerializeCompressed(),
 	}
 	if rotated {
+		request.HubOutputFloor = 1_000
 		next, err := btcec.NewPrivateKey()
 		require.NoError(t, err)
 		encode := arkscript.EncodeStandardVTXOTemplate
@@ -313,6 +314,18 @@ func testArkChannelCloseRoundTrip(t *testing.T, rotated bool) {
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	require.Equal(t, terms.ID, records[0].Snapshot.Terms.ID)
+
+	// A request without a transfer adds nothing to the list.
+	_, err = coordinator.Request(
+		t.Context(),
+		testArkChannelTerms(t, arkchannel.KindPromotion, 9),
+	)
+	require.NoError(t, err)
+	transfers, err := store.TransferTxIDs(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []chainhash.Hash{
+		chainhash.Hash(binding.OORSessionID), settlement.TxID,
+	}, transfers)
 }
 
 // TestArkChannelStoreNotFound verifies the shared coordinator sentinel.
@@ -586,4 +599,33 @@ func testArkChannelProposalTx(t *testing.T,
 	require.NoError(t, err)
 
 	return packet.UnsignedTx
+}
+
+// TestArkChannelMode verifies the default, persistence, and that finishing a
+// close never overrides a user who turned channels on again.
+func TestArkChannelMode(t *testing.T) {
+	t.Parallel()
+
+	store := newArkChannelStoreForTest(t)
+	requireMode := func(want arkchannel.Mode) {
+		t.Helper()
+		mode, err := store.Mode(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, want, mode)
+	}
+	requireMode(arkchannel.ModeManual)
+
+	require.NoError(
+		t,
+		store.SetMode(
+			t.Context(), arkchannel.ModeAutomatic,
+		),
+	)
+	require.NoError(t, store.FinishClosing(t.Context()))
+	requireMode(arkchannel.ModeAutomatic)
+
+	require.NoError(t, store.SetMode(t.Context(), arkchannel.ModeClosing))
+	requireMode(arkchannel.ModeClosing)
+	require.NoError(t, store.FinishClosing(t.Context()))
+	requireMode(arkchannel.ModeManual)
 }

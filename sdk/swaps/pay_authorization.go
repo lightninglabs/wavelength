@@ -88,6 +88,81 @@ func (c *SwapClient) authorizePay(ctx context.Context, invoice string,
 		stored.AmountSat != terms.AmountSat ||
 		stored.MaxFeeSat != terms.MaxFeeSat ||
 		stored.MaxCreditSat != terms.MaxCreditSat ||
+		stored.AssetRef != "" ||
+		stored.AssetAmount != 0 ||
+		!bytes.Equal(stored.AccountPubkey, terms.AccountPubkey) {
+		return hash, ErrPayAuthorizationMismatch
+	}
+
+	return hash, nil
+}
+
+// authorizeAssetPay persists the payer's confirmed in-Ark Taproot Asset terms
+// before calling CreateInSwap so a crash between CreateInSwap and row
+// persistence still binds retries to the exact original invoice, asset ref,
+// asset unit amount, and client key.
+func (c *SwapClient) authorizeAssetPay(ctx context.Context, invoice,
+	assetRef string, assetAmount uint64, account *btcec.PublicKey) (
+	lntypes.Hash, error) {
+
+	decoded, err := decodePayInvoice(invoice, c.chainParams)
+	if err != nil {
+		return lntypes.Hash{}, err
+	}
+	if decoded.PaymentHash == nil {
+		return lntypes.Hash{}, fmt.Errorf("invoice payment hash is " +
+			"required")
+	}
+	if decoded.MilliSat != nil {
+		return lntypes.Hash{}, fmt.Errorf("in-Ark asset invoice must " +
+			"be amountless")
+	}
+	hash := lntypes.Hash(*decoded.PaymentHash)
+	if c.store == nil {
+		return hash, nil
+	}
+
+	_, err = c.store.queries.GetPayAuthorization(ctx, hash[:])
+	if errors.Is(err, sql.ErrNoRows) {
+		_, rowErr := c.store.queries.GetPaySwap(ctx, hash[:])
+		if rowErr == nil {
+			return hash, fmt.Errorf("historical pay " +
+				"authorization unknown; resume the existing " +
+				"swap")
+		}
+		if !errors.Is(rowErr, sql.ErrNoRows) {
+			return hash, rowErr
+		}
+	} else if err != nil {
+		return hash, err
+	}
+
+	terms := swapsqlc.AdmitPayAuthorizationParams{
+		PaymentHash:   hash[:],
+		Invoice:       invoice,
+		AccountPubkey: account.SerializeCompressed(),
+		MaxFeeSat:     "0",
+		MaxCreditSat:  "0",
+		AmountSat:     "0",
+		AssetRef:      assetRef,
+		AssetAmount:   int64(assetAmount),
+	}
+	if err := c.store.queries.AdmitPayAuthorization(
+		ctx, terms,
+	); err != nil {
+		return hash, fmt.Errorf("persist asset pay authorization: %w",
+			err)
+	}
+	stored, err := c.store.queries.GetPayAuthorization(ctx, hash[:])
+	if err != nil {
+		return hash, fmt.Errorf("load asset pay authorization: %w", err)
+	}
+	if stored.Invoice != terms.Invoice ||
+		stored.AssetRef != terms.AssetRef ||
+		stored.AssetAmount != terms.AssetAmount ||
+		stored.AmountSat != "0" ||
+		stored.MaxFeeSat != "0" ||
+		stored.MaxCreditSat != "0" ||
 		!bytes.Equal(stored.AccountPubkey, terms.AccountPubkey) {
 		return hash, ErrPayAuthorizationMismatch
 	}
@@ -157,6 +232,8 @@ func (c *SwapClient) ValidatePayAuthorizationWithAmount(ctx context.Context,
 		stored.AmountSat != strconv.FormatUint(amountSat, 10) ||
 		stored.MaxFeeSat != strconv.FormatUint(maxFeeSat, 10) ||
 		stored.MaxCreditSat != strconv.FormatUint(maxCreditSat, 10) ||
+		stored.AssetRef != "" ||
+		stored.AssetAmount != 0 ||
 		!bytes.Equal(stored.AccountPubkey, key) {
 		return ErrPayAuthorizationMismatch
 	}

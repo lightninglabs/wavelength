@@ -155,7 +155,7 @@ waved \
 | `--swap.serveraddress` | network default | Swap server address override for swapruntime builds |
 | `--swap.servertransport` | `grpc` | Swap server transport: `grpc` or `rest` |
 | `--maxpaymentcltv` | `480` in swap-enabled builds | Largest total Lightning payment CLTV reserved by automatic VTXO refresh; `0` disables the payment reserve |
-| `--swap.arkchannelsenabled` | `false` | Permit explicit channel open, pay and receive; ordinary send and receive are unchanged |
+| `--swap.arkchannelsenabled` | `false` | Permit explicit channel open, pay and receive; `send` uses an active channel when it can pay the invoice, and `recv` is unchanged |
 | `--swap.disablearkchannelruntime` | `false` | Disable protection only if the local recovery inventory is readable and empty |
 
 Empty Ark and swap addresses resolve from the selected network and transport.
@@ -359,6 +359,7 @@ wavecli
 │   ├── fees {estimate|history}
 │   └── listtransactions
 ├── channel                  — Ark-backed native Lightning channels (hidden)
+│   ├── auto [on|off]        — changes require approval
 │   ├── create / get
 │   ├── send / receive / pay
 │   └── close / force-close
@@ -393,7 +394,8 @@ argument field names remain snake_case.
 pipelines, `--no-input`, and `CI=true` must pass the command-local `--yes`
 flag. Without it, the CLI describes the blocked action and returns
 `CONFIRMATION_REQUIRED` with exit code 5 before dialing the daemon. Preview and
-`--dry-run` paths never require approval.
+`--dry-run` paths never require approval. `channel` commands that change a
+channel or the `channel auto` setting follow the same rule.
 
 ### `getinfo`
 
@@ -531,6 +533,8 @@ Channel IDs accept either the base64 value printed by protobuf JSON or 32-byte
 hex.
 
 ```bash
+wavecli channel auto          # show the automatic channel
+wavecli channel auto on       # let the wallet open and refresh one
 wavecli channel create 100000
 wavecli channel get <channel-id>
 wavecli channel pay <bolt11> --max-fee-sat 1000

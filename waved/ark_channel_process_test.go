@@ -33,11 +33,32 @@ type arkChannelControllerStub struct {
 	localBalance  btcutil.Amount
 	remoteBalance btcutil.Amount
 	balanceErr    error
+	funds         map[arkchannel.ID]lnruntime.ClientFunds
+	opened        []btcutil.Amount
+	closed        []arkchannel.ID
+
+	// onClose runs after each requested close.
+	onClose func()
 }
 
-// PromoteVTXO is not used by close RPC tests.
-func (s *arkChannelControllerStub) PromoteVTXO(context.Context, btcutil.Amount,
-	string) (arkchannel.Record, error) {
+// ClientFunds returns the configured funds, or an error for a channel that has
+// none configured.
+func (s *arkChannelControllerStub) ClientFunds(record arkchannel.Record) (
+	lnruntime.ClientFunds, error) {
+
+	funds, ok := s.funds[record.Snapshot.Terms.ID]
+	if !ok {
+		return lnruntime.ClientFunds{}, errors.New("not started")
+	}
+
+	return funds, nil
+}
+
+// PromoteVTXO records the requested capacity.
+func (s *arkChannelControllerStub) PromoteVTXO(_ context.Context,
+	amount btcutil.Amount, _ string) (arkchannel.Record, error) {
+
+	s.opened = append(s.opened, amount)
 
 	return s.record, s.err
 }
@@ -56,9 +77,23 @@ func (s *arkChannelControllerStub) ChannelBalance(context.Context,
 	return s.localBalance, s.remoteBalance, s.balanceErr
 }
 
+// QuoteLightningInvoice is not used by close RPC tests.
+func (s *arkChannelControllerStub) QuoteLightningInvoice(context.Context,
+	string) (LightningPaymentQuote, error) {
+
+	return LightningPaymentQuote{}, s.err
+}
+
 // PayLightningInvoice is not used by close RPC tests.
 func (s *arkChannelControllerStub) PayLightningInvoice(context.Context, string,
 	btcutil.Amount) (LightningPaymentResult, error) {
+
+	return LightningPaymentResult{}, s.err
+}
+
+// ResolveLightningPayment is not used by close RPC tests.
+func (s *arkChannelControllerStub) ResolveLightningPayment(context.Context,
+	string) (LightningPaymentResult, error) {
 
 	return LightningPaymentResult{}, s.err
 }
@@ -111,6 +146,10 @@ func (s *arkChannelControllerStub) RefreshChannel(_ context.Context,
 	id arkchannel.ID) (arkchannel.Record, error) {
 
 	s.id = id
+	s.closed = append(s.closed, id)
+	if s.onClose != nil {
+		s.onClose()
+	}
 
 	return s.record, s.err
 }

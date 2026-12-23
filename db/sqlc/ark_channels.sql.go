@@ -97,6 +97,20 @@ func (q *Queries) CompareAndSwapArkChannel(ctx context.Context, arg CompareAndSw
 	return result.RowsAffected()
 }
 
+const FinishArkChannelClosing = `-- name: FinishArkChannelClosing :execrows
+UPDATE ark_channel_mode SET mode = 0
+WHERE id = 1 AND mode = 2
+`
+
+// Closing (2) becomes manual (0) unless the user turned channels on again.
+func (q *Queries) FinishArkChannelClosing(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, FinishArkChannelClosing)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const GetArkChannel = `-- name: GetArkChannel :one
 SELECT channel_id, pending_channel_id, reserved_scid, client_node_key, phase, oor_session_id, source_index, channel_point_txid, channel_point_index, has_coop_close, authorized_backing_txid, funding_signature, snapshot_version, snapshot_blob, pre_ponr_started_at, revision, created_at, updated_at FROM ark_channels
 WHERE channel_id = $1
@@ -225,6 +239,18 @@ func (q *Queries) GetArkChannelBySCID(ctx context.Context, reservedScid []byte) 
 	return i, err
 }
 
+const GetArkChannelMode = `-- name: GetArkChannelMode :one
+SELECT mode FROM ark_channel_mode
+WHERE id = 1
+`
+
+func (q *Queries) GetArkChannelMode(ctx context.Context) (int32, error) {
+	row := q.db.QueryRowContext(ctx, GetArkChannelMode)
+	var mode int32
+	err := row.Scan(&mode)
+	return mode, err
+}
+
 const InsertArkChannel = `-- name: InsertArkChannel :execrows
 
 INSERT INTO ark_channels (
@@ -282,6 +308,54 @@ func (q *Queries) InsertArkChannel(ctx context.Context, arg InsertArkChannelPara
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const ListArkChannelTransfers = `-- name: ListArkChannelTransfers :many
+SELECT channel_id, pending_channel_id, reserved_scid, client_node_key, phase, oor_session_id, source_index, channel_point_txid, channel_point_index, has_coop_close, authorized_backing_txid, funding_signature, snapshot_version, snapshot_blob, pre_ponr_started_at, revision, created_at, updated_at FROM ark_channels
+WHERE oor_session_id IS NOT NULL
+ORDER BY created_at ASC, channel_id ASC
+`
+
+func (q *Queries) ListArkChannelTransfers(ctx context.Context) ([]ArkChannel, error) {
+	rows, err := q.db.QueryContext(ctx, ListArkChannelTransfers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ArkChannel
+	for rows.Next() {
+		var i ArkChannel
+		if err := rows.Scan(
+			&i.ChannelID,
+			&i.PendingChannelID,
+			&i.ReservedScid,
+			&i.ClientNodeKey,
+			&i.Phase,
+			&i.OorSessionID,
+			&i.SourceIndex,
+			&i.ChannelPointTxid,
+			&i.ChannelPointIndex,
+			&i.HasCoopClose,
+			&i.AuthorizedBackingTxid,
+			&i.FundingSignature,
+			&i.SnapshotVersion,
+			&i.SnapshotBlob,
+			&i.PrePonrStartedAt,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ListArkRecoveryPeers = `-- name: ListArkRecoveryPeers :many
@@ -444,4 +518,14 @@ func (q *Queries) RecordArkFundingSignature(ctx context.Context, arg RecordArkFu
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const SetArkChannelMode = `-- name: SetArkChannelMode :exec
+INSERT INTO ark_channel_mode (id, mode) VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET mode = excluded.mode
+`
+
+func (q *Queries) SetArkChannelMode(ctx context.Context, mode int32) error {
+	_, err := q.db.ExecContext(ctx, SetArkChannelMode, mode)
+	return err
 }

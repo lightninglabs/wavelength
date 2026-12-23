@@ -111,8 +111,9 @@ type Config struct {
 	SwapServerAddress string
 
 	// ArkChannelsEnabled permits explicit channel open, pay and receive.
-	// Ordinary operations keep their existing rail, and an empty wallet
-	// does not start a peer on opt-in alone. Keep the same DataDir for
+	// While a channel is active, PrepareSend prefers it for invoices it can
+	// pay. Receives keep their existing rail, and an empty wallet does not
+	// start a peer on opt-in alone. Keep the same DataDir for
 	// recovery; existing channels remain protected without this opt-in.
 	ArkChannelsEnabled bool
 

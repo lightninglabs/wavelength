@@ -50,6 +50,7 @@ import (
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lnrpc/walletrpc"
 	"github.com/lightningnetwork/lnd/lntypes"
+	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -406,10 +407,16 @@ type submittedOORSession struct {
 	floatChangeVal int64
 }
 
-// assetOORTestOperator wraps fakeMailboxServer with real Taproot OOR
-// cosigning, carrier float leasing, receive-script registration, and indexer
-// queries so two real waved instances can execute an end-to-end asset OOR
-// transfer without mocking any daemon subsystem.
+// finalizedOORSession caches the finalized Ark and checkpoint PSBTs and asset
+// transfer container for one completed OOR session in assetOORTestOperator.
+type finalizedOORSession struct {
+	arkPSBT         []byte
+	checkpointPSBTs [][]byte
+	assetTransfer   []byte
+}
+
+// assetOORTestOperator is an in-process fake operator and indexer used by the
+// asset OOR and in-Ark asset swap system tests.
 type assetOORTestOperator struct {
 	t           *testing.T
 	ref         tapsdk.AssetRef
@@ -425,6 +432,8 @@ type assetOORTestOperator struct {
 	leaseCount            int
 	registeredByHex       map[string]string
 	submittedByID         map[chainhash.Hash]*submittedOORSession
+	finalizedSessions     map[chainhash.Hash]*finalizedOORSession
+	spentByTxID           map[wire.OutPoint]chainhash.Hash
 	indexedOutputs        []indexedOOROutput
 	ancestryPkgsBySession map[chainhash.Hash][]*arkrpc.OORSessionPackage
 	sealedArkPkgBySession map[chainhash.Hash][]byte
@@ -482,7 +491,13 @@ func newAssetOORTestOperator(t *testing.T,
 		mailboxAddr:     mailboxAddr,
 		mailbox:         mailbox,
 		registeredByHex: make(map[string]string),
-		submittedByID:   make(map[chainhash.Hash]*submittedOORSession),
+		submittedByID: make(
+			map[chainhash.Hash]*submittedOORSession,
+		),
+		finalizedSessions: make(
+			map[chainhash.Hash]*finalizedOORSession,
+		),
+		spentByTxID: make(map[wire.OutPoint]chainhash.Hash),
 		ancestryPkgsBySession: make(
 			map[chainhash.Hash][]*arkrpc.OORSessionPackage,
 		),
@@ -549,6 +564,10 @@ func (o *assetOORTestOperator) handleEnvelope(ctx context.Context,
 	case env.Rpc.Service == "arkrpc.IndexerService" &&
 		env.Rpc.Method == "ListVTXOsByScripts":
 		return true, o.handleListVTXOsByScripts(env)
+
+	case env.Rpc.Service == "arkrpc.IndexerService" &&
+		env.Rpc.Method == "GetOORSessionByTxid":
+		return true, o.handleGetOORSessionByTxid(env)
 
 	case env.Rpc.Service == oorpb.ServiceName &&
 		env.Rpc.Method == oorpb.MethodSubmitPackage:
@@ -945,9 +964,20 @@ func (o *assetOORTestOperator) handleFinalizePackage(
 		SessionId:       bytes.Clone(sessionID[:]),
 		ArkPsbt:         bytes.Clone(submitted.cosignedArk),
 		CheckpointPsbts: cloneByteSlices(req.FinalCheckpointPsbts),
+		TaprootAssetTransfer: bytes.Clone(
+			submitReq.TaprootAssetTransfer,
+		),
 	}
 	ancestryPkgs = append(ancestryPkgs, thisPkg)
 	o.ancestryPkgsBySession[sessionID] = ancestryPkgs
+	o.finalizedSessions[sessionID] = &finalizedOORSession{
+		arkPSBT:         bytes.Clone(submitted.cosignedArk),
+		checkpointPSBTs: cloneByteSlices(req.FinalCheckpointPsbts),
+		assetTransfer:   bytes.Clone(submitReq.TaprootAssetTransfer),
+	}
+	for _, spentOP := range submitted.spentOutpoints {
+		o.spentByTxID[spentOP] = sessionID
+	}
 
 	if len(submitReq.TaprootAssetTransfer) > 0 {
 		var transfer oortx.TaprootAssetTransfer
@@ -1160,6 +1190,10 @@ func (o *assetOORTestOperator) handleListVTXOsByScripts(
 	o.mu.Lock()
 	f := o.fixture
 	outputs := append([]indexedOOROutput(nil), o.indexedOutputs...)
+	spentBy := make(map[wire.OutPoint]chainhash.Hash, len(o.spentByTxID))
+	for op, txid := range o.spentByTxID {
+		spentBy[op] = txid
+	}
 	o.mu.Unlock()
 	if f == nil {
 		return fmt.Errorf("round fixture not installed")
@@ -1172,15 +1206,40 @@ func (o *assetOORTestOperator) handleListVTXOsByScripts(
 			if !bytes.Equal(out.composedPkScript, wantScript) {
 				continue
 			}
+
+			op := wire.OutPoint{
+				Hash:  out.sessionID,
+				Index: out.outputIndex,
+			}
+			vtxoStatus := arkrpc.VTXOStatus_VTXO_STATUS_LIVE
+			var spentByBytes []byte
+			if spenderTxID, spent := spentBy[op]; spent {
+				vtxoStatus = arkrpc.VTXOStatus_VTXO_STATUS_SPENT
+				spentByBytes = bytes.Clone(spenderTxID[:])
+			}
+			if len(req.StatusFilter) > 0 {
+				allowed := false
+				for _, want := range req.StatusFilter {
+					if want == vtxoStatus {
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					continue
+				}
+			}
+
 			matched = append(matched, &arkrpc.VTXO{
 				Outpoint: &arkrpc.OutPoint{
 					Txid: bytes.Clone(out.sessionID[:]),
 					Vout: out.outputIndex,
 				},
-				ValueSat: out.value,
-				PkScript: bytes.Clone(out.composedPkScript),
-				Status:   arkrpc.VTXOStatus_VTXO_STATUS_LIVE,
-				RoundId:  f.roundID.String(),
+				ValueSat:    out.value,
+				PkScript:    bytes.Clone(out.composedPkScript),
+				Status:      vtxoStatus,
+				SpentByTxid: spentByBytes,
+				RoundId:     f.roundID.String(),
 				CommitmentTxid: bytes.Clone(
 					f.commitTxID[:],
 				),
@@ -1206,6 +1265,120 @@ func (o *assetOORTestOperator) handleListVTXOsByScripts(
 		env, serverconn.IndexerMailboxID,
 		&arkrpc.ListVTXOsByScriptsResponse{
 			Vtxos: matched,
+		},
+	)
+}
+
+// handleGetOORSessionByTxid enforces the indexer proof wire contract for
+// GetOORSessionByTxid: it strictly rejects policy_scope proofs and TLV 12/14
+// policy fields, verifies the script_scope Schnorr proof, and returns the
+// finalized Ark and checkpoint PSBTs for the requested session.
+func (o *assetOORTestOperator) handleGetOORSessionByTxid(
+	env *mailboxpb.Envelope) error {
+
+	var req arkrpc.GetOORSessionByTxidRequest
+	if err := env.Body.UnmarshalTo(&req); err != nil {
+		return fmt.Errorf("decode GetOORSessionByTxid: %w", err)
+	}
+	if len(req.GetSessionTxid()) != chainhash.HashSize {
+		return fmt.Errorf("invalid session txid length %d",
+			len(req.GetSessionTxid()))
+	}
+	proof := req.GetScript().GetTaprootSchnorr()
+	if proof == nil || len(proof.GetMessage()) == 0 ||
+		len(proof.GetSig64()) != schnorr.SignatureSize {
+		return fmt.Errorf("missing GetOORSessionByTxid proof")
+	}
+
+	var (
+		proofType    []byte
+		version      uint32
+		serverID     []byte
+		principal    []byte
+		issuedAt     uint64
+		expiresAt    uint64
+		nonce        []byte
+		purpose      []byte
+		signerPubRaw []byte
+		policyTmpl   []byte
+		assetRootRaw []byte
+	)
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(1, &proofType),
+		tlv.MakePrimitiveRecord(2, &version),
+		tlv.MakePrimitiveRecord(3, &serverID),
+		tlv.MakePrimitiveRecord(4, &principal),
+		tlv.MakePrimitiveRecord(6, &issuedAt),
+		tlv.MakePrimitiveRecord(7, &expiresAt),
+		tlv.MakePrimitiveRecord(8, &nonce),
+		tlv.MakePrimitiveRecord(9, &purpose),
+		tlv.MakePrimitiveRecord(11, &signerPubRaw),
+		tlv.MakePrimitiveRecord(12, &policyTmpl),
+		tlv.MakePrimitiveRecord(14, &assetRootRaw),
+	)
+	if err != nil {
+		return fmt.Errorf("init proof tlv stream: %w", err)
+	}
+	parsed, err := stream.DecodeWithParsedTypes(
+		bytes.NewReader(
+			proof.GetMessage(),
+		),
+	)
+	if err != nil {
+		return fmt.Errorf("decode GetOORSessionByTxid proof tlv: %w",
+			err)
+	}
+	if _, hasPolicy := parsed[12]; hasPolicy {
+		return fmt.Errorf("GetOORSessionByTxid rejects TLV 12 " +
+			"policy_template proofs")
+	}
+	if _, hasAssetRoot := parsed[14]; hasAssetRoot {
+		return fmt.Errorf("GetOORSessionByTxid rejects TLV 14 " +
+			"taproot_asset_root proofs")
+	}
+	if string(proofType) != "script_scope" {
+		return fmt.Errorf("GetOORSessionByTxid requires script_scope "+
+			"proof, got %q", string(proofType))
+	}
+	if string(purpose) != "get_oor_session_by_txid" {
+		return fmt.Errorf("unexpected GetOORSessionByTxid proof "+
+			"purpose %q", string(purpose))
+	}
+	signerPubKey, err := btcec.ParsePubKey(signerPubRaw)
+	if err != nil {
+		return fmt.Errorf("parse GetOORSessionByTxid signer pubkey: %w",
+			err)
+	}
+	sig, err := schnorr.ParseSignature(proof.GetSig64())
+	if err != nil {
+		return fmt.Errorf("parse GetOORSessionByTxid signature: %w",
+			err)
+	}
+	digest := chainhash.TaggedHash(
+		[]byte("wavelength/indexer/v1"), proof.GetMessage(),
+	)
+	if !sig.Verify(digest[:], signerPubKey) {
+		return fmt.Errorf("invalid GetOORSessionByTxid proof signature")
+	}
+
+	var sessionID chainhash.Hash
+	copy(sessionID[:], req.GetSessionTxid())
+
+	o.mu.Lock()
+	sess := o.finalizedSessions[sessionID]
+	o.mu.Unlock()
+	if sess == nil {
+		return fmt.Errorf("OOR session %s not found", sessionID)
+	}
+
+	return o.replyUnary(
+		env, serverconn.IndexerMailboxID,
+		&arkrpc.GetOORSessionByTxidResponse{
+			ArkPsbt: bytes.Clone(sess.arkPSBT),
+			CheckpointPsbts: cloneByteSlices(
+				sess.checkpointPSBTs,
+			),
+			TaprootAssetTransfer: bytes.Clone(sess.assetTransfer),
 		},
 	)
 }
@@ -1395,6 +1568,18 @@ func startEmbeddedAssetDaemonAt(t *testing.T, h *SysTestHarness, dataDir,
 
 	t.Helper()
 
+	return startEmbeddedAssetDaemonWithExitAddrAt(
+		t, h, dataDir, mailboxAddr, "",
+	)
+}
+
+// startEmbeddedAssetDaemonWithExitAddrAt runs waved with the real embedded
+// asset engine and an optional default unilateral-exit V2 destination address.
+func startEmbeddedAssetDaemonWithExitAddrAt(t *testing.T, h *SysTestHarness,
+	dataDir, mailboxAddr, defaultExitAddr string) *embeddedAssetOORDaemon {
+
+	t.Helper()
+
 	cfg := waved.DefaultConfig()
 	cfg.DataDir = dataDir
 	cfg.Network = "regtest"
@@ -1414,9 +1599,15 @@ func startEmbeddedAssetDaemonAt(t *testing.T, h *SysTestHarness, dataDir,
 	cfg.RPC.NoTLS = true
 	cfg.RPC.NoMacaroons = true
 
+	var defaultExitAddrs []string
+	if defaultExitAddr != "" {
+		defaultExitAddrs = []string{defaultExitAddr}
+	}
+
 	courierHost := h.Harness.TapdUniverseHost()
 	cfg.Assets = &waved.AssetsConfig{
-		Enabled: true,
+		Enabled:              true,
+		DefaultExitAddresses: defaultExitAddrs,
 		Courier: waved.AssetCourierConfig{
 			Addr: "authmailbox+universerpc://" + courierHost,
 			Endpoints: []string{

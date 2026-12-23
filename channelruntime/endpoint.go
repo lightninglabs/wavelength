@@ -889,20 +889,39 @@ func (e *Endpoint) RefreshDelivery() (*RefreshDelivery, error) {
 	return d, nil
 }
 
+// outputLimits returns the VTXO amounts the operator accepts now.
+func (d *RefreshDelivery) outputLimits() (btcutil.Amount, btcutil.Amount,
+	error) {
+
+	if d.policySource == nil {
+		return d.minimum, d.maximum, nil
+	}
+	terms := d.policySource()
+	if terms == nil {
+		return 0, 0, fmt.Errorf("refresh operator policy is " +
+			"unavailable")
+	}
+
+	return terms.MinVTXOAmountFloor(), terms.MaxVTXOAmount, nil
+}
+
+// CooperativeCloseOutputFloor returns the smallest VTXO a close may create.
+func (d *RefreshDelivery) CooperativeCloseOutputFloor() (btcutil.Amount,
+	error) {
+
+	minimum, _, err := d.outputLimits()
+
+	return minimum, err
+}
+
 // ValidateCooperativeCloseOutputs rejects known operator-policy failures before
 // either endpoint releases an irreversible authorization.
 func (d *RefreshDelivery) ValidateCooperativeCloseOutputs(
 	proposal arkchannel.CooperativeCloseProposal) error {
 
-	minimum, maximum := d.minimum, d.maximum
-	if d.policySource != nil {
-		terms := d.policySource()
-		if terms == nil {
-			return fmt.Errorf("refresh operator policy is " +
-				"unavailable")
-		}
-		minimum = terms.MinVTXOAmountFloor()
-		maximum = terms.MaxVTXOAmount
+	minimum, maximum, err := d.outputLimits()
+	if err != nil {
+		return err
 	}
 	for _, amount := range []btcutil.Amount{
 		proposal.ClientOutput, proposal.HubOutput,

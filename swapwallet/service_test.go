@@ -366,6 +366,29 @@ func TestServiceBalanceIncludesCredits(t *testing.T) {
 	require.Equal(t, uint32(1), swap.listCreditsLast.GetLimit())
 }
 
+// TestServiceBalanceKeepsChannelMoneySeparate verifies channel money reaches
+// the wallet balance without inflating the amount swaps can spend.
+func TestServiceBalanceKeepsChannelMoneySeparate(t *testing.T) {
+	t.Parallel()
+
+	svc, _, rpc := newServiceFixture(t)
+	rpc.getBalanceResp = &waverpc.GetBalanceResponse{
+		VtxoBalanceSat:         42_000,
+		ArkChannelSat:          41_000,
+		ArkChannelSpendableSat: 39_500,
+		ArkChannelIncomplete:   true,
+	}
+
+	resp, err := svc.Balance(
+		t.Context(), &wavewalletrpc.BalanceRequest{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int64(42_000), resp.GetConfirmedSat())
+	require.Equal(t, int64(41_000), resp.GetChannelSat())
+	require.Equal(t, int64(39_500), resp.GetChannelSpendableSat())
+	require.True(t, resp.GetChannelIncomplete())
+}
+
 // TestServiceBalanceDegradesWhenCreditsAreUnavailable verifies optional remote
 // credit enrichment cannot turn an otherwise valid local balance snapshot into
 // a refresh error. A later refresh may fill in the omitted credit fields.

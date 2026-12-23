@@ -934,7 +934,9 @@ func recoveryCheckpointInputs(pkg *db.OORPackageBundle) []wire.OutPoint {
 }
 
 // RecoveryOperatorKey derives the Ark operator key for the synthesized recovery
-// descriptor from the local root VTXOs.
+// descriptor from the local root VTXOs. It compares x-only keys, because a VTXO
+// from a round and one from a transfer store the same operator key with
+// different parity.
 func RecoveryOperatorKey(roots []*vtxo.Descriptor) (*btcec.PublicKey, error) {
 	var operatorKey *btcec.PublicKey
 	for _, root := range roots {
@@ -945,7 +947,10 @@ func RecoveryOperatorKey(roots []*vtxo.Descriptor) (*btcec.PublicKey, error) {
 			operatorKey = root.OperatorKey
 			continue
 		}
-		if !operatorKey.IsEqual(root.OperatorKey) {
+		if !bytes.Equal(
+			schnorr.SerializePubKey(operatorKey),
+			schnorr.SerializePubKey(root.OperatorKey),
+		) {
 			return nil, fmt.Errorf("recovery roots use multiple " +
 				"operator keys")
 		}

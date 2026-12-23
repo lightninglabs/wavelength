@@ -2,11 +2,13 @@ package waved
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
@@ -37,6 +39,18 @@ const arkChannelStartupRetryInterval = time.Second
 
 const arkChannelRefreshReceiveScriptLabel = "ark channel refresh"
 
+// arkChannelRefreshMinLife is how long the registration of a close payout must
+// still hold for a close to rely on it. The payout itself takes minutes.
+const arkChannelRefreshMinLife = 24 * time.Hour
+
+// arkChannelOpenMinLife is the same for a channel that opens. It may close only
+// weeks later, in a background window that cannot register, so it starts out
+// with nearly the longest registration there is. That covers operators whose
+// batches live up to four weeks. A wallet that opens several channels in a day
+// still registers once.
+const arkChannelOpenMinLife = defaultOORRegistrationTTL -
+	arkChannelRefreshMinLife
+
 // ArkChannelLifecycleController owns channel creation, inspection, refresh,
 // and on-chain close.
 type ArkChannelLifecycleController interface {
@@ -56,6 +70,8 @@ type ArkChannelLifecycleController interface {
 	ChannelBalance(context.Context, arkchannel.ID) (btcutil.Amount,
 		btcutil.Amount, error)
 
+	ClientFunds(arkchannel.Record) (lnruntime.ClientFunds, error)
+
 	PeerMessageHandler() lnruntime.PeerEventHandler
 
 	Stop() error
@@ -63,8 +79,14 @@ type ArkChannelLifecycleController interface {
 
 // ArkChannelPaymentController owns the private/public payment bridge surface.
 type ArkChannelPaymentController interface {
+	QuoteLightningInvoice(context.Context,
+		string) (LightningPaymentQuote, error)
+
 	PayLightningInvoice(context.Context, string,
 		btcutil.Amount) (LightningPaymentResult, error)
+
+	ResolveLightningPayment(context.Context,
+		string) (LightningPaymentResult, error)
 
 	PrepareIncomingPayment(context.Context, lntypes.Preimage,
 		btcutil.Amount) error
@@ -538,6 +560,69 @@ func channelRecoveryRequired(ctx context.Context, cfg *SwapConfig,
 	return true, nil
 }
 
+// startArkChannels arms the channel process and runs the automatic channel for
+// as long as ctx lives. Both need the operator, so mailbox intake comes first.
+// On-chain recovery does not wait for this: startOfflineChannelRecovery already
+// ran at launch, before the daemon dials the operator.
+func (s *Server) startArkChannels(ctx context.Context) {
+	s.armArkChannelStartup(ctx)
+	s.startArkChannelAutoManager(ctx)
+}
+
+// enterForeground starts channels for a host that kept intake paused until now,
+// and looks at the automatic channel at once. A phone may show the app for only
+// a few seconds, so waiting for the next regular pass could miss every session.
+func (s *Server) enterForeground() {
+	s.startHostArkChannels()
+	if manager := s.getArkChannelAutoManager(); manager != nil {
+		manager.requestPass()
+	}
+}
+
+// startHostArkChannels starts channels once for a host that drives mailbox
+// intake itself. Any other daemon started them at launch.
+func (s *Server) startHostArkChannels() {
+	if !s.cfg.HostDrivenIngress {
+		return
+	}
+	s.hostArkChannels.Do(func() {
+		s.startArkChannels(s.runCtx)
+	})
+}
+
+// runChannelWindow gives the automatic channel its share of a background
+// window.
+func (s *Server) runChannelWindow(ctx context.Context) {
+	err := s.closeChannelInWindow(ctx)
+	if err != nil && ctx.Err() == nil {
+		s.log.InfoS(ctx, "Ark channel stays open in this window",
+			"err", err,
+		)
+	}
+}
+
+// closeChannelInWindow closes the automatic channel while the app is in the
+// background, if its forced exit is near. Otherwise the wallet's whole balance
+// would go on chain because the user did not open the app for a while. Reading
+// the plan needs no running channel, so a window that has nothing to close
+// starts nothing.
+func (s *Server) closeChannelInWindow(ctx context.Context) error {
+	if s.cfg.Swap == nil || s.arkChannelStore == nil {
+		return nil
+	}
+	plan, err := newArkChannelAutoManager(s).plan(ctx)
+	if err != nil || !plan.closes() {
+		return err
+	}
+	s.startHostArkChannels()
+	manager := s.getArkChannelAutoManager()
+	if manager == nil {
+		return nil
+	}
+
+	return manager.closeInWindow(ctx)
+}
+
 // armArkChannelStartup creates no workers for a fresh wallet, even if it
 // permits explicit operations. Only recovery or an explicit open consumes
 // the one-shot starter. Its workers belong to the daemon, not an RPC.
@@ -571,33 +656,52 @@ const (
 	channelReceive
 )
 
-// channelActionController checks admission independently of recovery. Only
-// an open may start the process, after the server confirms support.
-func (s *Server) channelActionController(ctx context.Context,
-	action channelAction) (ArkChannelController, error) {
-
+// checkArkChannelConfig reports whether this daemon admits new channel work.
+func (s *Server) checkArkChannelConfig() error {
 	if s.cfg == nil || s.cfg.Swap == nil ||
 		!s.cfg.Swap.ArkChannelsEnabled ||
 		s.cfg.Swap.SuppressArkChannelRuntime {
-		return nil, status.Error(
+		return status.Error(
 			codes.FailedPrecondition,
 			"explicit Ark channel operations are disabled",
 		)
 	}
 
+	return nil
+}
+
+// checkArkChannelAdmission reports whether both this daemon and its swap server
+// admit new channel work. It makes a network round trip.
+func (s *Server) checkArkChannelAdmission(ctx context.Context) error {
+	if err := s.checkArkChannelConfig(); err != nil {
+		return err
+	}
+	check := s.cfg.Swap.CheckArkChannels
+	if check == nil {
+		return status.Error(
+			codes.FailedPrecondition,
+			"Ark channel discovery is not configured",
+		)
+	}
+
+	return check(ctx)
+}
+
+// channelActionController checks admission independently of recovery. Only
+// an open may start the process, after the server confirms support.
+func (s *Server) channelActionController(ctx context.Context,
+	action channelAction) (ArkChannelController, error) {
+
 	// Keep the network round trip outside the controller lock. Receive
 	// preparation and registration share the SDK's earlier check.
-	if action != channelReceive {
-		check := s.cfg.Swap.CheckArkChannels
-		if check == nil {
-			return nil, status.Error(
-				codes.FailedPrecondition,
-				"Ark channel discovery is not configured",
-			)
+	admit := s.checkArkChannelAdmission
+	if action == channelReceive {
+		admit = func(context.Context) error {
+			return s.checkArkChannelConfig()
 		}
-		if err := check(ctx); err != nil {
-			return nil, err
-		}
+	}
+	if err := admit(ctx); err != nil {
+		return nil, err
 	}
 
 	s.arkChannelMu.Lock()
@@ -759,7 +863,7 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 				Materializer:          materializer,
 				Recovery:              recovery,
 				OperatorTermsSource:   s.loadOperatorTerms,
-				RegisterRefreshPolicy: s.registerRefreshPolicy,
+				RegisterRefreshPolicy: s.closePayoutPolicy,
 				IdentityKey:           identityDesc,
 				OORDestination:        identityDesc.PubKey,
 				NetParams:             s.chainParams,
@@ -787,10 +891,18 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 	return controller, nil
 }
 
+// closePayoutPolicy registers the payout of a channel that closes now.
+func (s *Server) closePayoutPolicy(ctx context.Context) (*types.OperatorTerms,
+	error) {
+
+	return s.registerRefreshPolicy(ctx, arkChannelRefreshMinLife)
+}
+
 // registerRefreshPolicy returns exactly the operator policy used
-// for registration, not the policy that originally funded the channel.
-func (s *Server) registerRefreshPolicy(ctx context.Context) (
-	*types.OperatorTerms, error) {
+// for registration, not the policy that originally funded the channel. The
+// registration holds for at least minLife.
+func (s *Server) registerRefreshPolicy(ctx context.Context,
+	minLife time.Duration) (*types.OperatorTerms, error) {
 
 	operatorTerms, err := s.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -799,7 +911,7 @@ func (s *Server) registerRefreshPolicy(ctx context.Context) (
 	}
 
 	if err := s.ensureArkChannelRefreshDelivery(
-		ctx, operatorTerms,
+		ctx, operatorTerms, minLife,
 	); err != nil {
 		return nil, err
 	}
@@ -809,9 +921,12 @@ func (s *Server) registerRefreshPolicy(ctx context.Context) (
 
 // ensureArkChannelRefreshDelivery registers the durable identity-backed VTXO
 // script before a refresh request can advertise it. The ordinary incoming OOR
-// actor then owns materialization and fraud recovery for the replacement.
+// actor then owns materialization and fraud recovery for the replacement. A
+// registration that still holds for minLife is used again, so that a close in a
+// background window needs no answer from the operator that the window would
+// refuse.
 func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
-	operatorTerms *types.OperatorTerms) error {
+	operatorTerms *types.OperatorTerms, minLife time.Duration) error {
 
 	if s.indexer == nil {
 		return fmt.Errorf("Ark channel refresh requires the indexer")
@@ -830,6 +945,12 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 			err)
 	}
 	identityDesc := s.loadClientKeyDesc()
+	registered, err := s.refreshDeliveryRegistered(
+		ctx, store, identityDesc.PubKey, operatorTerms, minLife,
+	)
+	if err != nil || registered {
+		return err
+	}
 	_, err = RegisterOwnedOORReceiveScript(
 		ctx, s.indexer, store, identityDesc, signerFactory,
 		operatorTerms.PubKey, operatorTerms.VTXOExitDelay,
@@ -841,6 +962,34 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	}
 
 	return nil
+}
+
+// refreshDeliveryRegistered reports whether the operator will announce payouts
+// to the wallet's identity key for more than minLife.
+func (s *Server) refreshDeliveryRegistered(ctx context.Context,
+	store ownedReceiveScriptLookup, identity *btcec.PublicKey,
+	terms *types.OperatorTerms, minLife time.Duration) (bool, error) {
+
+	script, err := BuildPubKeyVTXOReceiveScript(
+		identity, terms.PubKey, terms.VTXOExitDelay,
+	)
+	if err != nil {
+		return false, err
+	}
+	registration, err := store.LookupOwnedReceiveScript(ctx, script)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("look up Ark channel refresh "+
+			"destination: %w", err)
+	}
+
+	return registration.RegistrationCompletedAt.IsSome() &&
+		registration.UnregisteredAt.IsNone() &&
+		registration.RegistrationExpiresAt.After(
+			s.clk.Now().Add(minLife),
+		), nil
 }
 
 // setArkChannelProcess publishes the controller and its transport together.
@@ -960,6 +1109,65 @@ func (r *RPCServer) CancelArkChannelIncomingPayment(ctx context.Context,
 	}
 
 	return controller.CancelIncomingPayment(ctx, hash, reason)
+}
+
+// ArkChannelTransfers lists the out-of-round transfers that only moved the
+// wallet's money into or out of a channel.
+func (r *RPCServer) ArkChannelTransfers(ctx context.Context) ([]chainhash.Hash,
+	error) {
+
+	store := r.server.arkChannelStore
+	if store == nil {
+		return nil, nil
+	}
+
+	return store.TransferTxIDs(ctx)
+}
+
+// QuoteArkChannelPayment prices an invoice over a channel. It neither starts
+// the channel runtime nor waits for it, so a wallet can try it on every send.
+func (r *RPCServer) QuoteArkChannelPayment(ctx context.Context,
+	paymentRequest string) (LightningPaymentQuote, error) {
+
+	// Recovery can run a channel in a daemon that admits no new payments.
+	if err := r.server.checkArkChannelConfig(); err != nil {
+		return LightningPaymentQuote{}, err
+	}
+	controller := r.server.getArkChannelController()
+	if controller == nil {
+		return LightningPaymentQuote{}, status.Error(
+			codes.Unavailable, "Ark channel runtime is not ready",
+		)
+	}
+
+	return controller.QuoteLightningInvoice(ctx, paymentRequest)
+}
+
+// PayArkChannelInvoice pays an invoice over a channel. After an error the
+// caller must use ResolveArkChannelPayment to learn whether money moved.
+func (r *RPCServer) PayArkChannelInvoice(ctx context.Context,
+	paymentRequest string, maxFee btcutil.Amount) (LightningPaymentResult,
+	error) {
+
+	controller, err := r.server.channelActionController(ctx, channelPay)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+
+	return controller.PayLightningInvoice(ctx, paymentRequest, maxFee)
+}
+
+// ResolveArkChannelPayment waits for the outcome of an earlier channel payment.
+// This is recovery, so it skips the admission checks for new payments.
+func (r *RPCServer) ResolveArkChannelPayment(ctx context.Context,
+	paymentRequest string) (LightningPaymentResult, error) {
+
+	controller, err := r.waitArkChannelController(ctx)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+
+	return controller.ResolveLightningPayment(ctx, paymentRequest)
 }
 
 // waitArkChannelController bridges optional subserver construction, which

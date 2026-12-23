@@ -143,6 +143,12 @@ func walletCall(_ js.Value, args []js.Value) any {
 	case "promoteVTXO":
 		return promise(jsonVerb(req, mobile.PromoteVTXO))
 
+	case "setAutomaticChannel":
+		return promise(jsonVerb(req, mobile.SetAutomaticChannel))
+
+	case "automaticChannel":
+		return promise(jsonNoArg(mobile.AutomaticChannel))
+
 	case "receiveOnActiveChannel":
 		return promise(jsonVerb(req, mobile.ReceiveOnActiveChannel))
 

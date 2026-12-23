@@ -85,6 +85,7 @@ Every command prints the raw protobuf JSON response.
 | Command | RPC | Description |
 |---------|-----|-------------|
 | `channel create <amount-sat>` | `PromoteVTXO` | Promote wallet value into a channel; the daemon derives the protocol terms from capacity |
+| `channel auto [on\|off]` | `GetAutomaticChannel`, `SetAutomaticChannel` | Show or change whether the wallet keeps a channel open on its own; a change needs `--yes` or a prompt |
 | `channel get <channel-id>` | `GetChannel` | Show one durable channel snapshot and live balances when available |
 | `channel list` | `ListChannels` | List channels that still need recovery, observation, or operator action |
 | `channel receive <amount-sat>` | `StartReceive` | Issue an invoice on an existing active channel; requires `--swap.arkchannelsenabled` |
@@ -218,8 +219,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/cmd/wave
   transport as the other local commands. `parseChannelID` accepts either
   32-byte hex or the base64 representation printed by protobuf JSON;
   amounts must be positive signed 64-bit integers.
-- Every channel mutation (`create`, `send`, `receive`, `pay`, `close`, and
-  `force-close`) requires interactive confirmation or `--yes`. These
+- Every channel mutation (`create`, `send`, `receive`, `pay`, `close`,
+  `force-close`, `auto on`, and `auto off`) requires interactive confirmation or `--yes`. These
   development commands remain outside the `schema` and MCP surfaces.
 - `channel create` sends a mandatory idempotency key. The caller may supply
   `--idempotency-key`; otherwise the CLI generates one, prints it on stderr,

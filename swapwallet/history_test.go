@@ -3,6 +3,8 @@
 package swapwallet
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -2637,4 +2639,63 @@ func TestDecorateExitEntryCompletesHashKeyedLeave(t *testing.T) {
 		t, wavewalletrpc.EntryStatus_ENTRY_STATUS_PENDING,
 		pending.GetStatus(),
 	)
+}
+
+// TestHistoryHidesChannelTransfers verifies that funding and closing the
+// wallet's own channel leave no rows, while a payment next to them stays.
+func TestHistoryHidesChannelTransfers(t *testing.T) {
+	t.Parallel()
+
+	h, _, rpc := newHistoryFixture(t)
+	funding := chainhash.Hash{1}
+	closing := chainhash.Hash{2}
+	payment := chainhash.Hash{3}
+	row := func(id, amount int64, session chainhash.Hash,
+		sent bool) *waverpc.TransactionHistoryEntry {
+
+		entry := &waverpc.TransactionHistoryEntry{
+			EntryId: id, Type: "oor", AmountSat: amount,
+			SessionId:      session[:],
+			Subtype:        ledger.EventVTXOReceived,
+			DebitAccount:   ledger.AccountVTXOBalance,
+			CreditAccount:  ledger.AccountTransfersIn,
+			CreatedAtUnixS: 100 + id,
+		}
+		if sent {
+			entry.Subtype = ledger.EventVTXOSent
+			entry.DebitAccount = ledger.AccountTransfersOut
+			entry.CreditAccount = ledger.AccountVTXOBalance
+		}
+
+		return entry
+	}
+	rpc.listTxResp = &waverpc.ListTransactionsResponse{
+		Transactions: []*waverpc.TransactionHistoryEntry{
+			// Funding spends 100,000 and returns 60,000 change.
+			row(1, 100_000, funding, true),
+			row(2, 60_000, funding, false),
+			row(3, 39_000, closing, false),
+			row(4, 5_000, payment, true),
+		},
+	}
+	h.deps.ChannelTransfers = func(context.Context) ([]chainhash.Hash,
+		error) {
+
+		return []chainhash.Hash{funding, closing}, nil
+	}
+
+	resp, err := h.List(t.Context(), &wavewalletrpc.ListRequest{})
+	require.NoError(t, err)
+	entries := resp.GetActivity().GetEntries()
+	require.Len(t, entries, 1)
+	require.Equal(t, int64(-5_000), entries[0].GetAmountSat())
+
+	// A failed lookup must not show the transfers as payments.
+	h.deps.ChannelTransfers = func(context.Context) ([]chainhash.Hash,
+		error) {
+
+		return nil, errors.New("store closed")
+	}
+	_, err = h.List(t.Context(), &wavewalletrpc.ListRequest{})
+	require.ErrorContains(t, err, "store closed")
 }

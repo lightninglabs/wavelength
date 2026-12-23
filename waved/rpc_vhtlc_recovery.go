@@ -317,6 +317,52 @@ func (r *RPCServer) requireVHTLCRecovery() (*coordinator.Service, error) {
 	return r.server.vhtlcRecovery, nil
 }
 
+// CheckInArkAssetSwapReadiness verifies that Taproot Assets are enabled on
+// this daemon and that assets.defaultexitaddress covers the requested asset
+// reference so in-Ark asset swaps will be able to arm unilateral recovery
+// before any funds move or receive intents are registered.
+func (r *RPCServer) CheckInArkAssetSwapReadiness(ctx context.Context,
+	req *waverpc.CheckInArkAssetSwapReadinessRequest) (
+	*waverpc.CheckInArkAssetSwapReadinessResponse, error) {
+
+	if err := r.requireWalletReady(); err != nil {
+		return nil, err
+	}
+	if req == nil || req.GetAssetRef() == "" {
+		return nil, status.Error(
+			codes.InvalidArgument, "asset_ref is required",
+		)
+	}
+	if r.server.assetClient == nil || r.server.embeddedAssets == nil {
+		return nil, status.Error(
+			codes.FailedPrecondition,
+			"Taproot Assets are not enabled on this daemon",
+		)
+	}
+
+	parsedRef, err := tapsdk.ParseAssetRef(req.GetAssetRef())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid "+
+			"asset_ref: %v", err)
+	}
+	assetRef := parsedRef.String()
+
+	fallback, err := r.server.resolveDefaultAssetExitAddress(ctx, assetRef)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "resolve default "+
+			"asset exit address: %v", err)
+	}
+	if fallback == "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "in-Ark "+
+			"asset swaps for %s require a configured "+
+			"assets.defaultexitaddress", assetRef)
+	}
+
+	return &waverpc.CheckInArkAssetSwapReadinessResponse{
+		Ready: true,
+	}, nil
+}
+
 // requireAssetVHTLCExitDestination checks that an asset VTXO has either a
 // persisted per-VTXO exit destination or a matching assets.defaultexitaddress
 // before arming a racing vHTLC recovery job.

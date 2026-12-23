@@ -329,6 +329,10 @@ type armVHTLCRecoveryParams struct {
 
 	DestinationScript []byte
 	MaxFeeRateSatKW   int32
+
+	TaprootAssetRoot   []byte
+	TaprootAssetRef    string
+	TaprootAssetAmount uint64
 }
 
 // buildArmVHTLCRecoveryRequest clones the durable request fields so retries
@@ -367,6 +371,11 @@ func buildArmVHTLCRecoveryRequest(
 			[]byte(nil), params.DestinationScript...,
 		),
 		MaxFeeRateSatPerKw: params.MaxFeeRateSatKW,
+		TaprootAssetRoot: append(
+			[]byte(nil), params.TaprootAssetRoot...,
+		),
+		TaprootAssetRef:    params.TaprootAssetRef,
+		TaprootAssetAmount: params.TaprootAssetAmount,
 	}
 }
 
@@ -403,6 +412,17 @@ func (s *paySession) ensurePayRefundRecoveryArmed(ctx context.Context) error {
 		return err
 	}
 
+	if s.isAsset() {
+		if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+			return fmt.Errorf("funded asset pay vHTLC requires " +
+				"32-byte non-zero taproot asset root")
+		}
+		if s.assetRef == "" || s.assetAmount == 0 {
+			return fmt.Errorf("funded asset pay vHTLC requires " +
+				"asset ref and positive asset amount")
+		}
+	}
+
 	req := buildArmVHTLCRecoveryRequest(armVHTLCRecoveryParams{
 		RequestID: recoveryRequestID(
 			string(SwapDirectionPay), s.cfg.PaymentHash,
@@ -428,8 +448,11 @@ func (s *paySession) ensurePayRefundRecoveryArmed(ctx context.Context) error {
 		UnilateralRefundWithoutReceiverDelay: int32(
 			s.cfg.VHTLCConfig.UnilateralRefundWithoutReceiverDelay,
 		),
-		DestinationScript: s.refundReceiveScript,
-		MaxFeeRateSatKW:   s.client.recoveryPolicy.MaxFeeRateSatPerKW,
+		DestinationScript:  s.refundReceiveScript,
+		MaxFeeRateSatKW:    s.client.recoveryPolicy.MaxFeeRateSatPerKW,
+		TaprootAssetRoot:   s.taprootAssetRoot,
+		TaprootAssetRef:    s.assetRef,
+		TaprootAssetAmount: s.assetAmount,
 	})
 
 	resp, err := s.client.daemon.ArmVHTLCRecovery(ctx, req)
@@ -525,6 +548,17 @@ func (s *ReceiveSession) ensureReceiveClaimRecoveryArmed(
 		return err
 	}
 
+	if s.isAsset() {
+		if !isNonZeroAssetRoot(s.taprootAssetRoot) {
+			return fmt.Errorf("funded asset receive vHTLC " +
+				"requires 32-byte non-zero taproot asset root")
+		}
+		if s.assetRef == "" || s.assetAmount == 0 {
+			return fmt.Errorf("funded asset receive vHTLC " +
+				"requires asset ref and positive asset amount")
+		}
+	}
+
 	req := buildArmVHTLCRecoveryRequest(armVHTLCRecoveryParams{
 		RequestID: recoveryRequestID(
 			string(SwapDirectionReceive), s.PaymentHash,
@@ -550,8 +584,11 @@ func (s *ReceiveSession) ensureReceiveClaimRecoveryArmed(
 		UnilateralRefundWithoutReceiverDelay: int32(
 			s.vhtlcConfig.UnilateralRefundWithoutReceiverDelay,
 		),
-		DestinationScript: destination,
-		MaxFeeRateSatKW:   s.client.recoveryPolicy.MaxFeeRateSatPerKW,
+		DestinationScript:  destination,
+		MaxFeeRateSatKW:    s.client.recoveryPolicy.MaxFeeRateSatPerKW,
+		TaprootAssetRoot:   s.taprootAssetRoot,
+		TaprootAssetRef:    s.assetRef,
+		TaprootAssetAmount: s.assetAmount,
 	})
 
 	resp, err := s.client.daemon.ArmVHTLCRecovery(ctx, req)

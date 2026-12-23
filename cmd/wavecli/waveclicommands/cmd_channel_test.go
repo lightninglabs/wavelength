@@ -123,6 +123,20 @@ func TestChannelMoneyCommandsRequireConfirmation(t *testing.T) {
 			},
 		},
 		{
+			name: "auto on",
+			cmd:  newChannelAutoCmd(),
+			args: []string{
+				"on",
+			},
+		},
+		{
+			name: "auto off",
+			cmd:  newChannelAutoCmd(),
+			args: []string{
+				"off",
+			},
+		},
+		{
 			name: "force close",
 			cmd:  newChannelForceCloseCmd(),
 			args: []string{

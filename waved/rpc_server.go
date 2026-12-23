@@ -925,7 +925,7 @@ func (r *RPCServer) walletActor() (
 }
 
 // GetBalance returns the current balance of the wallet, broken down
-// by boarding (on-chain) and VTXO (off-chain) balances.
+// by boarding (on-chain), VTXO (off-chain) and Ark channel balances.
 func (r *RPCServer) GetBalance(ctx context.Context,
 	_ *waverpc.GetBalanceRequest) (*waverpc.GetBalanceResponse, error) {
 
@@ -959,11 +959,8 @@ func (r *RPCServer) GetBalance(ctx context.Context,
 	// indistinguishable from "no VTXOs" and would mislead a UI that
 	// trusts the response, which is the same rationale that makes
 	// fetchBoardingBalance error-strict above.
-	if r.server.vtxoStore != nil {
-		err := r.fillVTXOBalances(ctx, resp)
-		if err != nil {
-			return nil, err
-		}
+	if err := r.fillOffchainBalances(ctx, resp); err != nil {
+		return nil, err
 	}
 
 	// Fetch the confirmed balance of the backing on-chain wallet so

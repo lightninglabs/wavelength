@@ -26,10 +26,6 @@ func configureSwapRuntime(cfg *waved.Config) error {
 			return fmt.Errorf("ark_channels_enabled requires " +
 				"lwwallet")
 		}
-		if cfg.HostDrivenIngress {
-			return fmt.Errorf("ark_channels_enabled is " +
-				"incompatible with host_driven_ingress")
-		}
 		if runtime.GOOS == "js" {
 			if cfg.Server == nil ||
 				cfg.Server.Transport != waved.RPCTransportREST ||

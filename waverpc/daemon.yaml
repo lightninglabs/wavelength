@@ -167,6 +167,9 @@ http:
     - selector: waverpc.DaemonService.ArmVHTLCRecovery
       post: /v1/daemon/arm-vhtlc-recovery
       body: "*"
+    - selector: waverpc.DaemonService.CheckInArkAssetSwapReadiness
+      post: /v1/daemon/check-in-ark-asset-swap-readiness
+      body: "*"
     - selector: waverpc.DaemonService.EscalateVHTLCRecovery
       post: /v1/daemon/escalate-vhtlc-recovery
       body: "*"

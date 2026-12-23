@@ -28,7 +28,10 @@ type PromoteVTXOResult struct {
 
 // PayOnActiveChannelRequest pays a BOLT-11 invoice from channel liquidity.
 type PayOnActiveChannelRequest struct {
-	Invoice   string
+	Invoice string
+
+	// MaxFeeSat caps the fee added to the invoice amount. Zero accepts
+	// only a payment with no fee.
 	MaxFeeSat uint64
 }
 
@@ -81,8 +84,8 @@ func (c *Client) PromoteVTXO(ctx context.Context, req PromoteVTXORequest) (
 	}, nil
 }
 
-// PayOnActiveChannel spends channel liquidity without changing the rail used
-// by PrepareSend and SendPrepared. It never falls back to a wallet swap.
+// PayOnActiveChannel spends channel liquidity only. Unlike PrepareSend and
+// SendPrepared, it never falls back to a wallet swap.
 func (c *Client) PayOnActiveChannel(ctx context.Context,
 	req PayOnActiveChannelRequest) (*PayOnActiveChannelResult, error) {
 

@@ -214,6 +214,18 @@ func (c *SwapServiceClient) QuoteInSwap(ctx context.Context,
 	return out, err
 }
 
+// PublishInArkHtlc delivers post-funding composed asset vHTLC metadata to the
+// receiver mailbox through the swap server.
+func (c *SwapServiceClient) PublishInArkHtlc(ctx context.Context,
+	in *swaprpc.PublishInArkHtlcRequest, _ ...grpc.CallOption) (
+	*swaprpc.PublishInArkHtlcResponse, error) {
+
+	out := new(swaprpc.PublishInArkHtlcResponse)
+	err := c.client.Post(ctx, "/v1/swap/publish-in-ark-htlc", in, out)
+
+	return out, err
+}
+
 // CreateCredit creates a server-owned credit funding operation.
 func (c *SwapServiceClient) CreateCredit(ctx context.Context,
 	in *swaprpc.CreateCreditRequest, _ ...grpc.CallOption) (
@@ -978,6 +990,20 @@ func (c *DaemonServiceClient) ArmVHTLCRecovery(ctx context.Context,
 
 	out := new(waverpc.ArmVHTLCRecoveryResponse)
 	err := c.client.Post(ctx, "/v1/daemon/arm-vhtlc-recovery", in, out)
+
+	return out, err
+}
+
+// CheckInArkAssetSwapReadiness checks whether the daemon supports in-Ark asset
+// swaps and has a configured default exit address for the target asset ref.
+func (c *DaemonServiceClient) CheckInArkAssetSwapReadiness(ctx context.Context,
+	in *waverpc.CheckInArkAssetSwapReadinessRequest, _ ...grpc.CallOption) (
+	*waverpc.CheckInArkAssetSwapReadinessResponse, error) {
+
+	out := new(waverpc.CheckInArkAssetSwapReadinessResponse)
+	err := c.client.Post(
+		ctx, "/v1/daemon/check-in-ark-asset-swap-readiness", in, out,
+	)
 
 	return out, err
 }

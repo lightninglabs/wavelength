@@ -286,6 +286,128 @@ func TestCooperativeCloseRejectsUnsafeSettlement(t *testing.T) {
 	require.ErrorContains(t, err, "no backing reserve")
 }
 
+// TestCooperativeCloseTopsUpHubOutput proves the backing reserve lifts a small
+// hub balance to the floor, and that no other close changes.
+func TestCooperativeCloseTopsUpHubOutput(t *testing.T) {
+	t.Parallel()
+
+	const reserve = btcutil.Amount(1_000)
+	terms, source, request, _, _, _ := testCooperativeCloseFixture(
+		t, KindPromotion, reserve,
+	)
+	for _, tc := range []struct {
+		name       string
+		floor      btcutil.Amount
+		hubBalance btcutil.Amount
+		hubOutput  btcutil.Amount
+	}{
+		{
+			"no floor",
+			0,
+			500,
+			500,
+		},
+		{
+			"below floor",
+			1_000,
+			500,
+			1_000,
+		},
+		{
+			"one satoshi",
+			1_000,
+			1,
+			1_000,
+		},
+		{
+			"at floor",
+			1_000,
+			1_000,
+			1_000,
+		},
+		{
+			"above floor",
+			1_000,
+			1_001,
+			1_001,
+		},
+		{
+			"unused channel",
+			1_000,
+			0,
+			0,
+		},
+		{
+			"whole reserve",
+			1_500,
+			500,
+			1_500,
+		},
+		{
+			"reserve too small",
+			1_501,
+			500,
+			500,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := request.Clone()
+			request.HubOutputFloor = tc.floor
+			clientBalance := terms.Capacity - tc.hubBalance
+			template, err := NewCooperativeCloseTemplate(
+				terms, source, request, clientBalance,
+				tc.hubBalance, 4,
+			)
+			require.NoError(t, err)
+
+			proposal := template.Proposal()
+			require.Equal(t, tc.hubOutput, proposal.HubOutput)
+			require.Equal(
+				t, source.Amount-tc.hubOutput,
+				proposal.ClientOutput,
+			)
+			require.GreaterOrEqual(
+				t, proposal.ClientOutput, clientBalance,
+			)
+			require.Equal(t, tc.hubBalance, proposal.HubBalance)
+			require.NoError(
+				t, proposal.Validate(terms, source, request),
+			)
+		})
+	}
+}
+
+// TestCooperativeCloseRequestEncodesFloor proves a stored floor survives a
+// restart and that requests without one keep their old encoding.
+func TestCooperativeCloseRequestEncodesFloor(t *testing.T) {
+	t.Parallel()
+
+	request := CooperativeCloseRequest{
+		Initiator:            PartyClient,
+		ClientDeliveryScript: testCooperativeOwnerKey(1),
+		HubDeliveryScript:    testCooperativeOwnerKey(2),
+	}
+	plain, err := encodeCoopCloseRequest(request)
+	require.NoError(t, err)
+	legacy := []byte{0, 1, byte(PartyClient), 2, 33}
+	legacy = append(legacy, request.ClientDeliveryScript...)
+	legacy = append(legacy, 4, 33)
+	legacy = append(legacy, request.HubDeliveryScript...)
+	require.Equal(t, legacy, plain)
+
+	request.HubOutputFloor = 1_000
+	raw, err := encodeCoopCloseRequest(request)
+	require.NoError(t, err)
+	decoded, err := decodeCoopCloseRequest(raw)
+	require.NoError(t, err)
+	require.Equal(t, request, decoded)
+
+	for _, floor := range []btcutil.Amount{-1, btcutil.MaxSatoshi + 1} {
+		request.HubOutputFloor = floor
+		require.ErrorContains(t, request.Validate(), "out of range")
+	}
+}
+
 // TestCooperativeCloseRejectsWrongPolicyKey verifies role checking happens
 // before a signature request reaches the wallet signer.
 func TestCooperativeCloseRejectsWrongPolicyKey(t *testing.T) {

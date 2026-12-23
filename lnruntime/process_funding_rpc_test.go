@@ -106,6 +106,44 @@ func TestRegisterIncomingPaymentRequiresActiveChannel(t *testing.T) {
 	require.Equal(t, bridge.channelID[:], response.GetChannelId())
 }
 
+// TestQuotePayment verifies that a quote reaches the hub as the authenticated
+// client and that quotes are never journaled.
+func TestQuotePayment(t *testing.T) {
+	t.Parallel()
+
+	client := [33]byte{2}
+	bridge := &recordingPaymentBridgeCoordinator{quoteFee: 7}
+	server := &PeerRPCServer{cfg: PeerRPCServerConfig{
+		RemoteNode: client,
+		Bridge:     bridge,
+	}}
+	resp, err := server.QuotePayment(
+		t.Context(), &arkchannelrpc.QuotePaymentRequest{
+			PaymentRequest: "invoice",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), resp.GetFeeSat())
+	require.Equal(t, client, bridge.quoteClient)
+	require.Equal(t, "invoice", bridge.quoteInvoice)
+
+	_, err = server.QuotePayment(t.Context(), nil)
+	require.ErrorContains(t, err, "payment request is required")
+
+	server.cfg.Bridge = nil
+	_, err = server.QuotePayment(t.Context(), nil)
+	require.ErrorContains(t, err, "bridge is unavailable")
+
+	// A journaled quote would be replayed later as a stale price.
+	require.True(t, IsPeerControlRoute(peerControlService, "QuotePayment"))
+	require.True(
+		t, PeerControlOwnsReplay(peerControlService, "QuotePayment"),
+	)
+	require.False(
+		t, PeerControlOwnsReplay(peerControlService, "PreparePayment"),
+	)
+}
+
 // TestCancelIncomingPaymentRPCBindsClient proves pre-publication cleanup is
 // applied to the bridge row owned by the authenticated mailbox endpoint.
 func TestCancelIncomingPaymentRPCBindsClient(t *testing.T) {
@@ -141,6 +179,19 @@ type recordingPaymentBridgeCoordinator struct {
 	cancelIncomingClient [33]byte
 	cancelIncomingHash   lntypes.Hash
 	cancelIncomingReason string
+	quoteFee             btcutil.Amount
+	quoteClient          [33]byte
+	quoteInvoice         string
+}
+
+func (b *recordingPaymentBridgeCoordinator) QuoteOutgoingPayment(
+	_ context.Context, client [33]byte, invoice string) (btcutil.Amount,
+	error) {
+
+	b.quoteClient = client
+	b.quoteInvoice = invoice
+
+	return b.quoteFee, nil
 }
 
 func (b *recordingPaymentBridgeCoordinator) RegisterIncomingPayment(

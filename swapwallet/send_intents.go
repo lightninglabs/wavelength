@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/wavelength/rpc/wavewalletrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -37,6 +38,7 @@ type preparedSendKind uint8
 const (
 	preparedSendInvoice preparedSendKind = iota + 1
 	preparedSendOnchain
+	preparedSendChannel
 )
 
 type preparedSendIntent struct {
@@ -45,16 +47,22 @@ type preparedSendIntent struct {
 	expiresAt time.Time
 
 	invoice           string
+	paymentHash       string
 	onchainAddress    string
 	amountSat         uint64
 	callerAmountSat   uint64
 	note              string
 	maxFeeSat         uint64
+	quotedFeeSat      uint64
 	maxCreditSat      uint64
 	maxCreditTopupSat uint64
 	creditEarmarkSat  uint64
 	creditPreview     *wavewalletrpc.CreditPreview
 	sweepAll          bool
+
+	// fundingSat is what the wallet's VTXOs have to cover when the send
+	// starts. Zero means that the send spends none of them.
+	fundingSat btcutil.Amount
 
 	selectedOutpoints []string
 	actualAmountSat   int64

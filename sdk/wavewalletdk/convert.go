@@ -158,6 +158,9 @@ func sendRailFromProto(rail wavewalletrpc.SendRail) SendRail {
 	case wavewalletrpc.SendRail_SEND_RAIL_MIXED:
 		return SendRailMixed
 
+	case wavewalletrpc.SendRail_SEND_RAIL_CHANNEL:
+		return SendRailChannel
+
 	default:
 		return SendRailUnspecified
 	}
@@ -674,11 +677,14 @@ func balanceFromProto(balance *wavewalletrpc.BalanceResponse) Balance {
 	}
 
 	return Balance{
-		ConfirmedSat:       balance.GetConfirmedSat(),
-		PendingInSat:       balance.GetPendingInSat(),
-		PendingOutSat:      balance.GetPendingOutSat(),
-		CreditAvailableSat: balance.GetCreditAvailableSat(),
-		CreditReservedSat:  balance.GetCreditReservedSat(),
+		ConfirmedSat:        balance.GetConfirmedSat(),
+		PendingInSat:        balance.GetPendingInSat(),
+		PendingOutSat:       balance.GetPendingOutSat(),
+		CreditAvailableSat:  balance.GetCreditAvailableSat(),
+		CreditReservedSat:   balance.GetCreditReservedSat(),
+		ChannelSat:          balance.GetChannelSat(),
+		ChannelSpendableSat: balance.GetChannelSpendableSat(),
+		ChannelIncomplete:   balance.GetChannelIncomplete(),
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/baselib/actor"
 	"github.com/lightninglabs/wavelength/credit"
@@ -242,6 +243,15 @@ type Deps struct {
 	// explain. Nil disables keyed correlation and keeps the legacy
 	// behavior.
 	OORDispatch OORDispatchLookup
+
+	// ChannelPayments pays Lightning invoices from the wallet's own Ark
+	// channel. Nil sends every invoice as a swap.
+	ChannelPayments ChannelPayments
+
+	// ChannelTransfers lists the out-of-round transfers that moved the
+	// wallet's money into or out of a channel. They stay out of the
+	// activity feed. Nil means the daemon has no channels.
+	ChannelTransfers func(context.Context) ([]chainhash.Hash, error)
 }
 
 // OORDispatchLookup resolves the idempotency key an outgoing OOR session

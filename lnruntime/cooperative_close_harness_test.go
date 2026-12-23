@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
@@ -42,11 +43,21 @@ type inArkCloseHarness struct {
 	// published counts force-close handoffs the client FSM requested.
 	published atomic.Int32
 
+	hub    *fundingFlowNode
+	client *fundingFlowNode
+
+	// outputFloor is the smallest VTXO the client knows the operator takes.
+	outputFloor atomic.Int64
+
 	// rejectOutputs, when set, is the hub's payout policy.
 	rejectOutputs atomic.Pointer[outputPolicy]
 
 	// rejectHubDelivery makes the hub's wallet disown its payout script.
 	rejectHubDelivery atomic.Bool
+
+	// hubSettled, when set, runs before the hub records a close.
+	hubSettled func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 }
 
 // outputPolicy validates a cooperative close payout.
@@ -124,6 +135,8 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 		id:          record.Snapshot.Terms.ID,
 		hubStore:    newStore(),
 		clientStore: newStore(),
+		hub:         hub,
+		client:      client,
 	}
 	_, err := h.hubStore.Create(t.Context(), flow.hubSink.record.Snapshot)
 	require.NoError(t, err)
@@ -183,6 +196,15 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 			DefendOOR: func(context.Context, wire.OutPoint) error {
 				return nil
 			},
+			Settled: func(ctx context.Context, id arkchannel.ID,
+				settlement arkchannel.CooperativeClose) error {
+
+				if h.hubSettled == nil {
+					return nil
+				}
+
+				return h.hubSettled(ctx, id, settlement)
+			},
 		},
 	)
 	require.NoError(t, err)
@@ -230,6 +252,11 @@ func newInArkCloseHarness(t *testing.T, pendingID lndfunding.PendingChanID,
 				request.ClientDeliveryScript,
 			),
 			Settle: settle,
+			OutputFloor: func() (btcutil.Amount, error) {
+				return btcutil.Amount(
+					h.outputFloor.Load(),
+				), nil
+			},
 		},
 	)
 	require.NoError(t, err)

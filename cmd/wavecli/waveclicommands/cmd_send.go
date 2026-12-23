@@ -573,7 +573,8 @@ func sendRailLabel(rail wavewalletrpc.SendRail) string {
 	case wavewalletrpc.SendRail_SEND_RAIL_IN_ARK:
 		return "in-Ark"
 
-	case wavewalletrpc.SendRail_SEND_RAIL_LIGHTNING:
+	case wavewalletrpc.SendRail_SEND_RAIL_LIGHTNING,
+		wavewalletrpc.SendRail_SEND_RAIL_CHANNEL:
 		return "Lightning"
 
 	case wavewalletrpc.SendRail_SEND_RAIL_ONCHAIN:

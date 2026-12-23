@@ -11,11 +11,12 @@ INSERT INTO receive_swaps (
     claim_session_id, claim_recovery_id, intervention_reason,
     requested_amount_sat, available_credit_sat, attached_credit_sat,
     dust_limit_sat, reserved_scid, channel_receive_enabled, channel_id,
-    created_at_unix, updated_at_unix, request_id, memo
+    created_at_unix, updated_at_unix, request_id, memo, asset_ref,
+    asset_amount, taproot_asset_root, claim_attempt
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-    $29, $30, $31, $32, $33, $34, $35, $36, $37
+    $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41
 )
 ON CONFLICT (payment_hash) DO NOTHING;
 
@@ -57,11 +58,15 @@ INSERT INTO receive_swaps (
 	created_at_unix,
 	updated_at_unix,
 	request_id,
-	memo
+	memo,
+	asset_ref,
+	asset_amount,
+	taproot_asset_root,
+	claim_attempt
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
 	$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-	$29, $30, $31, $32, $33, $34, $35, $36, $37
+	$29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41
 )
 ON CONFLICT (payment_hash) DO UPDATE SET
     amount_sat = EXCLUDED.amount_sat,
@@ -97,6 +102,10 @@ ON CONFLICT (payment_hash) DO UPDATE SET
 	reserved_scid = EXCLUDED.reserved_scid,
 	channel_receive_enabled = EXCLUDED.channel_receive_enabled,
 	channel_id = EXCLUDED.channel_id,
+	asset_ref = EXCLUDED.asset_ref,
+	asset_amount = EXCLUDED.asset_amount,
+	taproot_asset_root = EXCLUDED.taproot_asset_root,
+	claim_attempt = EXCLUDED.claim_attempt,
 	updated_at_unix = EXCLUDED.updated_at_unix;
 
 -- name: GetReceiveSwap :one
@@ -156,10 +165,12 @@ INSERT INTO pay_swaps (
     vhtlc_pkscript, vhtlc_policy_template, vhtlc_outpoint, vhtlc_amount,
     funding_session_id, refund_receive_pubkey, refund_receive_pkscript,
     refund_session_id, refund_recovery_id, preimage, intervention_reason,
-    created_at_unix, updated_at_unix, credit_quote
+    created_at_unix, updated_at_unix, credit_quote, asset_ref, asset_amount,
+    taproot_asset_root, htlc_published, refund_attempt
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+    $30, $31, $32, $33, $34
 )
 ON CONFLICT (payment_hash) DO NOTHING;
 
@@ -193,10 +204,16 @@ INSERT INTO pay_swaps (
     intervention_reason,
     created_at_unix,
     updated_at_unix,
-    credit_quote
+    credit_quote,
+    asset_ref,
+    asset_amount,
+    taproot_asset_root,
+    htlc_published,
+    refund_attempt
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-    $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29
+    $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+    $31, $32, $33, $34
 )
 ON CONFLICT (payment_hash) DO UPDATE SET
     invoice = EXCLUDED.invoice,
@@ -226,6 +243,11 @@ ON CONFLICT (payment_hash) DO UPDATE SET
     preimage = EXCLUDED.preimage,
     intervention_reason = EXCLUDED.intervention_reason,
     credit_quote = EXCLUDED.credit_quote,
+    asset_ref = EXCLUDED.asset_ref,
+    asset_amount = EXCLUDED.asset_amount,
+    taproot_asset_root = EXCLUDED.taproot_asset_root,
+    htlc_published = EXCLUDED.htlc_published,
+    refund_attempt = EXCLUDED.refund_attempt,
     updated_at_unix = EXCLUDED.updated_at_unix;
 
 -- name: GetPaySwap :one
@@ -247,8 +269,8 @@ ORDER BY created_at_unix ASC;
 -- name: AdmitPayAuthorization :exec
 INSERT INTO pay_authorizations (
     payment_hash, invoice, account_pubkey, max_fee_sat, max_credit_sat,
-    amount_sat
-) VALUES ($1, $2, $3, $4, $5, $6)
+    amount_sat, asset_ref, asset_amount
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (payment_hash) DO NOTHING;
 
 -- name: GetPayAuthorization :one

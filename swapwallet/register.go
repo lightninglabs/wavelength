@@ -92,6 +92,8 @@ func Register(ctx context.Context, grpcServer *grpc.Server,
 		deps.OORDispatch = dispatch
 	}
 	if rpcServer != nil {
+		deps.ChannelPayments = rpcServer
+		deps.ChannelTransfers = rpcServer.ArkChannelTransfers
 		deps.Log = rpcServer.SubLogger(waved.WalletRPCSubsystem)
 	}
 

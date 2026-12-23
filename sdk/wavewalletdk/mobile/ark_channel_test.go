@@ -50,6 +50,15 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 	channelID := sha256.Sum256([]byte("channel"))
 	preimage := sha256.Sum256([]byte("preimage"))
 	hash := sha256.Sum256(preimage[:])
+	automatic := arkchannelrpc.AutomaticChannelStatus{
+		Available: true, Enabled: true, RequiredBalanceSat: 21_000,
+		State: arkchannelrpc.
+			AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_SETTING_UP,
+	}
+	wantAutomatic := map[string]any{
+		"Available": true, "Enabled": true, "State": "setting_up",
+		"RequiredBalanceSat": 21000.0,
+	}
 	cfg.DaemonConfig.UnaryServerInterceptors = []grpc.UnaryServerInterceptor{
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
 			next grpc.UnaryHandler) (any, error) {
@@ -93,6 +102,16 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 					pay = &arkchannelrpc.PayLightningInvoiceResponse{}
 				}
 				resp = pay
+
+			case *arkchannelrpc.SetAutomaticChannelRequest:
+				resp = &arkchannelrpc.SetAutomaticChannelResponse{
+					Status: &automatic,
+				}
+
+			case *arkchannelrpc.GetAutomaticChannelRequest:
+				resp = &arkchannelrpc.GetAutomaticChannelResponse{
+					Status: &automatic,
+				}
 
 			case *wavewalletrpc.RecvRequest:
 				resp = &wavewalletrpc.RecvResponse{
@@ -155,6 +174,18 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 					preimage[:],
 				),
 				"PrivateAmountSat": 101.0, "FeeSat": 1.0}},
+		{SetAutomaticChannel, arkchannelrpc.ArkChannelService_SetAutomaticChannel_FullMethodName,
+			`{"Enabled":true}`,
+			&arkchannelrpc.SetAutomaticChannelRequest{
+				Enabled: true,
+			},
+			wantAutomatic},
+		{func([]byte) ([]byte, error) {
+			return AutomaticChannel()
+		},
+			arkchannelrpc.ArkChannelService_GetAutomaticChannel_FullMethodName,
+			"", &arkchannelrpc.GetAutomaticChannelRequest{},
+			wantAutomatic},
 		{ReceiveOnActiveChannel, wavewalletrpc.WalletService_RecvOnActiveChannel_FullMethodName,
 			`{"AmountSat":500,"Memo":"inbound","TimeoutSeconds":4}`,
 			&wavewalletrpc.RecvRequest{
@@ -207,6 +238,13 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 			}
 		})
 	}
+	t.Run("setting without a value", func(t *testing.T) {
+		for _, body := range []string{"", "{}", "null"} {
+			_, err := SetAutomaticChannel([]byte(body))
+			require.ErrorContains(t, err, "Enabled is required")
+		}
+		require.Empty(t, observed)
+	})
 	t.Run("malformed replies", func(t *testing.T) {
 		reject.Store(false)
 		out, err := PromoteVTXO(

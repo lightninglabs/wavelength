@@ -171,7 +171,7 @@ func newWavedRPCPermissions() map[string][]bakery.Op {
 	)
 	grant(
 		daemon, entityRecovery, "read", "GetVHTLCRecoveryStatus",
-		"ListVHTLCRecoveries",
+		"ListVHTLCRecoveries", "CheckInArkAssetSwapReadiness",
 	)
 	grant(
 		daemon, entityRecovery, "write", "ArmVHTLCRecovery",
@@ -181,11 +181,12 @@ func newWavedRPCPermissions() map[string][]bakery.Op {
 	arkChannel := arkchannelrpc.ArkChannelService_ServiceDesc.ServiceName
 	grant(
 		arkChannel, entityChannel, "read", "GetChannel", "ListChannels",
+		"GetAutomaticChannel",
 	)
 	grant(
 		arkChannel, entityChannel, "write", "PromoteVTXO",
 		"PayLightningInvoice", "MaterializeAndForceClose",
-		"RefreshChannel",
+		"RefreshChannel", "SetAutomaticChannel",
 	)
 
 	swap := swapclientrpc.SwapClientService_ServiceDesc.ServiceName
