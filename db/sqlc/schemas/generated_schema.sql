@@ -78,6 +78,12 @@ CREATE TABLE activity_statuses (
     name TEXT UNIQUE NOT NULL
 );
 
+CREATE TABLE ark_channel_mode (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    -- 0 is manual, 1 is automatic and 2 is closing.
+    mode INTEGER NOT NULL CHECK (mode BETWEEN 0 AND 2)
+);
+
 CREATE TABLE ark_channels (
     channel_id BLOB PRIMARY KEY NOT NULL,
     pending_channel_id BLOB NOT NULL UNIQUE,

@@ -67,6 +67,7 @@ func TestWavedRPCPermissionsMapsMutatingMethods(t *testing.T) {
 		fullArkChannelMethod("PayLightningInvoice"),
 		fullArkChannelMethod("MaterializeAndForceClose"),
 		fullArkChannelMethod("RefreshChannel"),
+		fullArkChannelMethod("SetAutomaticChannel"),
 		fullDaemonMethod("SubmitForfeitParticipantSignatures"),
 	} {
 		ops, ok := wavedRPCPermissions[fullMethod]

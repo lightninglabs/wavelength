@@ -25,6 +25,8 @@ const (
 	ArkChannelService_RefreshChannel_FullMethodName           = "/arkchannelrpc.ArkChannelService/RefreshChannel"
 	ArkChannelService_GetChannel_FullMethodName               = "/arkchannelrpc.ArkChannelService/GetChannel"
 	ArkChannelService_ListChannels_FullMethodName             = "/arkchannelrpc.ArkChannelService/ListChannels"
+	ArkChannelService_SetAutomaticChannel_FullMethodName      = "/arkchannelrpc.ArkChannelService/SetAutomaticChannel"
+	ArkChannelService_GetAutomaticChannel_FullMethodName      = "/arkchannelrpc.ArkChannelService/GetAutomaticChannel"
 )
 
 // ArkChannelServiceClient is the client API for ArkChannelService service.
@@ -51,6 +53,13 @@ type ArkChannelServiceClient interface {
 	// ListChannels returns every channel that still needs recovery,
 	// observation, or operator action.
 	ListChannels(ctx context.Context, in *ListChannelsRequest, opts ...grpc.CallOption) (*ListChannelsResponse, error)
+	// SetAutomaticChannel turns the automatic channel on or off. When on, the
+	// daemon opens a channel from part of the wallet's balance and refreshes it
+	// before its VTXO expires. Turning it off closes the wallet's channels
+	// inside Ark. The choice is stored and the work runs in the background.
+	SetAutomaticChannel(ctx context.Context, in *SetAutomaticChannelRequest, opts ...grpc.CallOption) (*SetAutomaticChannelResponse, error)
+	// GetAutomaticChannel reports the setting and what the daemon is doing.
+	GetAutomaticChannel(ctx context.Context, in *GetAutomaticChannelRequest, opts ...grpc.CallOption) (*GetAutomaticChannelResponse, error)
 }
 
 type arkChannelServiceClient struct {
@@ -121,6 +130,26 @@ func (c *arkChannelServiceClient) ListChannels(ctx context.Context, in *ListChan
 	return out, nil
 }
 
+func (c *arkChannelServiceClient) SetAutomaticChannel(ctx context.Context, in *SetAutomaticChannelRequest, opts ...grpc.CallOption) (*SetAutomaticChannelResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetAutomaticChannelResponse)
+	err := c.cc.Invoke(ctx, ArkChannelService_SetAutomaticChannel_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *arkChannelServiceClient) GetAutomaticChannel(ctx context.Context, in *GetAutomaticChannelRequest, opts ...grpc.CallOption) (*GetAutomaticChannelResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAutomaticChannelResponse)
+	err := c.cc.Invoke(ctx, ArkChannelService_GetAutomaticChannel_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ArkChannelServiceServer is the server API for ArkChannelService service.
 // All implementations must embed UnimplementedArkChannelServiceServer
 // for forward compatibility.
@@ -145,6 +174,13 @@ type ArkChannelServiceServer interface {
 	// ListChannels returns every channel that still needs recovery,
 	// observation, or operator action.
 	ListChannels(context.Context, *ListChannelsRequest) (*ListChannelsResponse, error)
+	// SetAutomaticChannel turns the automatic channel on or off. When on, the
+	// daemon opens a channel from part of the wallet's balance and refreshes it
+	// before its VTXO expires. Turning it off closes the wallet's channels
+	// inside Ark. The choice is stored and the work runs in the background.
+	SetAutomaticChannel(context.Context, *SetAutomaticChannelRequest) (*SetAutomaticChannelResponse, error)
+	// GetAutomaticChannel reports the setting and what the daemon is doing.
+	GetAutomaticChannel(context.Context, *GetAutomaticChannelRequest) (*GetAutomaticChannelResponse, error)
 	mustEmbedUnimplementedArkChannelServiceServer()
 }
 
@@ -172,6 +208,12 @@ func (UnimplementedArkChannelServiceServer) GetChannel(context.Context, *GetChan
 }
 func (UnimplementedArkChannelServiceServer) ListChannels(context.Context, *ListChannelsRequest) (*ListChannelsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListChannels not implemented")
+}
+func (UnimplementedArkChannelServiceServer) SetAutomaticChannel(context.Context, *SetAutomaticChannelRequest) (*SetAutomaticChannelResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetAutomaticChannel not implemented")
+}
+func (UnimplementedArkChannelServiceServer) GetAutomaticChannel(context.Context, *GetAutomaticChannelRequest) (*GetAutomaticChannelResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetAutomaticChannel not implemented")
 }
 func (UnimplementedArkChannelServiceServer) mustEmbedUnimplementedArkChannelServiceServer() {}
 func (UnimplementedArkChannelServiceServer) testEmbeddedByValue()                           {}
@@ -302,6 +344,42 @@ func _ArkChannelService_ListChannels_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ArkChannelService_SetAutomaticChannel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetAutomaticChannelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ArkChannelServiceServer).SetAutomaticChannel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ArkChannelService_SetAutomaticChannel_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ArkChannelServiceServer).SetAutomaticChannel(ctx, req.(*SetAutomaticChannelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ArkChannelService_GetAutomaticChannel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAutomaticChannelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ArkChannelServiceServer).GetAutomaticChannel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ArkChannelService_GetAutomaticChannel_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ArkChannelServiceServer).GetAutomaticChannel(ctx, req.(*GetAutomaticChannelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ArkChannelService_ServiceDesc is the grpc.ServiceDesc for ArkChannelService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -332,6 +410,14 @@ var ArkChannelService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListChannels",
 			Handler:    _ArkChannelService_ListChannels_Handler,
+		},
+		{
+			MethodName: "SetAutomaticChannel",
+			Handler:    _ArkChannelService_SetAutomaticChannel_Handler,
+		},
+		{
+			MethodName: "GetAutomaticChannel",
+			Handler:    _ArkChannelService_GetAutomaticChannel_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -21,6 +21,94 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// AutomaticChannelState says what the daemon is doing for a wallet that turned
+// the automatic channel on.
+type AutomaticChannelState int32
+
+const (
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_UNSPECIFIED AutomaticChannelState = 0
+	// The setting is off. Channels opened explicitly are left alone.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_OFF AutomaticChannelState = 1
+	// The wallet holds less than required_balance_sat.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_NEEDS_BALANCE AutomaticChannelState = 2
+	// The wallet has enough once its incoming funds confirm.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_WAITING_FOR_FUNDS AutomaticChannelState = 3
+	// The VTXOs that would fund a channel expire too soon. Opening waits for
+	// their next refresh.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_WAITING_FOR_REFRESH AutomaticChannelState = 4
+	// A channel is opening or about to open.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_SETTING_UP AutomaticChannelState = 5
+	// The channel can send.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_READY AutomaticChannelState = 6
+	// The channel is closing inside Ark so that its VTXO can be refreshed.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_REFRESHING AutomaticChannelState = 7
+	// A channel is being published on chain. Its money returns after the exit
+	// delays.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_MOVING_ON_CHAIN AutomaticChannelState = 8
+	// The setting was turned off and the last channel is still closing.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_TURNING_OFF AutomaticChannelState = 9
+	// The last attempt to open or close failed. The daemon tries again on its
+	// own, and last_error says what went wrong.
+	AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_RETRYING AutomaticChannelState = 10
+)
+
+// Enum value maps for AutomaticChannelState.
+var (
+	AutomaticChannelState_name = map[int32]string{
+		0:  "AUTOMATIC_CHANNEL_STATE_UNSPECIFIED",
+		1:  "AUTOMATIC_CHANNEL_STATE_OFF",
+		2:  "AUTOMATIC_CHANNEL_STATE_NEEDS_BALANCE",
+		3:  "AUTOMATIC_CHANNEL_STATE_WAITING_FOR_FUNDS",
+		4:  "AUTOMATIC_CHANNEL_STATE_WAITING_FOR_REFRESH",
+		5:  "AUTOMATIC_CHANNEL_STATE_SETTING_UP",
+		6:  "AUTOMATIC_CHANNEL_STATE_READY",
+		7:  "AUTOMATIC_CHANNEL_STATE_REFRESHING",
+		8:  "AUTOMATIC_CHANNEL_STATE_MOVING_ON_CHAIN",
+		9:  "AUTOMATIC_CHANNEL_STATE_TURNING_OFF",
+		10: "AUTOMATIC_CHANNEL_STATE_RETRYING",
+	}
+	AutomaticChannelState_value = map[string]int32{
+		"AUTOMATIC_CHANNEL_STATE_UNSPECIFIED":         0,
+		"AUTOMATIC_CHANNEL_STATE_OFF":                 1,
+		"AUTOMATIC_CHANNEL_STATE_NEEDS_BALANCE":       2,
+		"AUTOMATIC_CHANNEL_STATE_WAITING_FOR_FUNDS":   3,
+		"AUTOMATIC_CHANNEL_STATE_WAITING_FOR_REFRESH": 4,
+		"AUTOMATIC_CHANNEL_STATE_SETTING_UP":          5,
+		"AUTOMATIC_CHANNEL_STATE_READY":               6,
+		"AUTOMATIC_CHANNEL_STATE_REFRESHING":          7,
+		"AUTOMATIC_CHANNEL_STATE_MOVING_ON_CHAIN":     8,
+		"AUTOMATIC_CHANNEL_STATE_TURNING_OFF":         9,
+		"AUTOMATIC_CHANNEL_STATE_RETRYING":            10,
+	}
+)
+
+func (x AutomaticChannelState) Enum() *AutomaticChannelState {
+	p := new(AutomaticChannelState)
+	*p = x
+	return p
+}
+
+func (x AutomaticChannelState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AutomaticChannelState) Descriptor() protoreflect.EnumDescriptor {
+	return file_ark_channel_proto_enumTypes[0].Descriptor()
+}
+
+func (AutomaticChannelState) Type() protoreflect.EnumType {
+	return &file_ark_channel_proto_enumTypes[0]
+}
+
+func (x AutomaticChannelState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AutomaticChannelState.Descriptor instead.
+func (AutomaticChannelState) EnumDescriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{0}
+}
+
 type PromoteVTXORequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	AmountSat      int64                  `protobuf:"varint,1,opt,name=amount_sat,json=amountSat,proto3" json:"amount_sat,omitempty"`
@@ -606,6 +694,263 @@ func (x *ListChannelsResponse) GetChannels() []*ArkChannel {
 	return nil
 }
 
+type SetAutomaticChannelRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetAutomaticChannelRequest) Reset() {
+	*x = SetAutomaticChannelRequest{}
+	mi := &file_ark_channel_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetAutomaticChannelRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetAutomaticChannelRequest) ProtoMessage() {}
+
+func (x *SetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetAutomaticChannelRequest.ProtoReflect.Descriptor instead.
+func (*SetAutomaticChannelRequest) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SetAutomaticChannelRequest) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+type SetAutomaticChannelResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Status        *AutomaticChannelStatus `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetAutomaticChannelResponse) Reset() {
+	*x = SetAutomaticChannelResponse{}
+	mi := &file_ark_channel_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetAutomaticChannelResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetAutomaticChannelResponse) ProtoMessage() {}
+
+func (x *SetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetAutomaticChannelResponse.ProtoReflect.Descriptor instead.
+func (*SetAutomaticChannelResponse) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SetAutomaticChannelResponse) GetStatus() *AutomaticChannelStatus {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
+type GetAutomaticChannelRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAutomaticChannelRequest) Reset() {
+	*x = GetAutomaticChannelRequest{}
+	mi := &file_ark_channel_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAutomaticChannelRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAutomaticChannelRequest) ProtoMessage() {}
+
+func (x *GetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAutomaticChannelRequest.ProtoReflect.Descriptor instead.
+func (*GetAutomaticChannelRequest) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{14}
+}
+
+type GetAutomaticChannelResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Status        *AutomaticChannelStatus `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAutomaticChannelResponse) Reset() {
+	*x = GetAutomaticChannelResponse{}
+	mi := &file_ark_channel_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAutomaticChannelResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAutomaticChannelResponse) ProtoMessage() {}
+
+func (x *GetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAutomaticChannelResponse.ProtoReflect.Descriptor instead.
+func (*GetAutomaticChannelResponse) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetAutomaticChannelResponse) GetStatus() *AutomaticChannelStatus {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
+type AutomaticChannelStatus struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// available reports whether this daemon and its swap server support
+	// channels. Offer the setting only when it is true.
+	Available bool                  `protobuf:"varint,1,opt,name=available,proto3" json:"available,omitempty"`
+	Enabled   bool                  `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	State     AutomaticChannelState `protobuf:"varint,3,opt,name=state,proto3,enum=arkchannelrpc.AutomaticChannelState" json:"state,omitempty"`
+	// required_balance_sat is the smallest balance that opens a channel.
+	RequiredBalanceSat int64 `protobuf:"varint,4,opt,name=required_balance_sat,json=requiredBalanceSat,proto3" json:"required_balance_sat,omitempty"`
+	// blocks_until_on_chain counts down to the height at which an open channel
+	// is published on chain. It is zero when no channel is open.
+	BlocksUntilOnChain uint32 `protobuf:"varint,5,opt,name=blocks_until_on_chain,json=blocksUntilOnChain,proto3" json:"blocks_until_on_chain,omitempty"`
+	LastError          string `protobuf:"bytes,6,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *AutomaticChannelStatus) Reset() {
+	*x = AutomaticChannelStatus{}
+	mi := &file_ark_channel_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AutomaticChannelStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AutomaticChannelStatus) ProtoMessage() {}
+
+func (x *AutomaticChannelStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AutomaticChannelStatus.ProtoReflect.Descriptor instead.
+func (*AutomaticChannelStatus) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *AutomaticChannelStatus) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *AutomaticChannelStatus) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *AutomaticChannelStatus) GetState() AutomaticChannelState {
+	if x != nil {
+		return x.State
+	}
+	return AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_UNSPECIFIED
+}
+
+func (x *AutomaticChannelStatus) GetRequiredBalanceSat() int64 {
+	if x != nil {
+		return x.RequiredBalanceSat
+	}
+	return 0
+}
+
+func (x *AutomaticChannelStatus) GetBlocksUntilOnChain() uint32 {
+	if x != nil {
+		return x.BlocksUntilOnChain
+	}
+	return 0
+}
+
+func (x *AutomaticChannelStatus) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
 type ArkChannel struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	ChannelId        []byte                 `protobuf:"bytes,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
@@ -628,7 +973,7 @@ type ArkChannel struct {
 
 func (x *ArkChannel) Reset() {
 	*x = ArkChannel{}
-	mi := &file_ark_channel_proto_msgTypes[12]
+	mi := &file_ark_channel_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -640,7 +985,7 @@ func (x *ArkChannel) String() string {
 func (*ArkChannel) ProtoMessage() {}
 
 func (x *ArkChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[12]
+	mi := &file_ark_channel_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -653,7 +998,7 @@ func (x *ArkChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArkChannel.ProtoReflect.Descriptor instead.
 func (*ArkChannel) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{12}
+	return file_ark_channel_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ArkChannel) GetChannelId() []byte {
@@ -767,7 +1112,7 @@ type OORRecoverySource struct {
 
 func (x *OORRecoverySource) Reset() {
 	*x = OORRecoverySource{}
-	mi := &file_ark_channel_proto_msgTypes[13]
+	mi := &file_ark_channel_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -779,7 +1124,7 @@ func (x *OORRecoverySource) String() string {
 func (*OORRecoverySource) ProtoMessage() {}
 
 func (x *OORRecoverySource) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[13]
+	mi := &file_ark_channel_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -792,7 +1137,7 @@ func (x *OORRecoverySource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OORRecoverySource.ProtoReflect.Descriptor instead.
 func (*OORRecoverySource) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{13}
+	return file_ark_channel_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *OORRecoverySource) GetTxid() []byte {
@@ -833,7 +1178,7 @@ type ChannelRecoveryPackage struct {
 
 func (x *ChannelRecoveryPackage) Reset() {
 	*x = ChannelRecoveryPackage{}
-	mi := &file_ark_channel_proto_msgTypes[14]
+	mi := &file_ark_channel_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -845,7 +1190,7 @@ func (x *ChannelRecoveryPackage) String() string {
 func (*ChannelRecoveryPackage) ProtoMessage() {}
 
 func (x *ChannelRecoveryPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[14]
+	mi := &file_ark_channel_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -858,7 +1203,7 @@ func (x *ChannelRecoveryPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryPackage.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryPackage) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{14}
+	return file_ark_channel_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ChannelRecoveryPackage) GetSourceDescriptor() *ChannelRecoveryDescriptor {
@@ -890,7 +1235,7 @@ type ChannelRecoveryDescriptor struct {
 
 func (x *ChannelRecoveryDescriptor) Reset() {
 	*x = ChannelRecoveryDescriptor{}
-	mi := &file_ark_channel_proto_msgTypes[15]
+	mi := &file_ark_channel_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -902,7 +1247,7 @@ func (x *ChannelRecoveryDescriptor) String() string {
 func (*ChannelRecoveryDescriptor) ProtoMessage() {}
 
 func (x *ChannelRecoveryDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[15]
+	mi := &file_ark_channel_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -915,7 +1260,7 @@ func (x *ChannelRecoveryDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryDescriptor.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryDescriptor) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{15}
+	return file_ark_channel_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ChannelRecoveryDescriptor) GetAncestry() []*ChannelRecoveryAncestry {
@@ -980,7 +1325,7 @@ type ChannelRecoveryAncestry struct {
 
 func (x *ChannelRecoveryAncestry) Reset() {
 	*x = ChannelRecoveryAncestry{}
-	mi := &file_ark_channel_proto_msgTypes[16]
+	mi := &file_ark_channel_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -992,7 +1337,7 @@ func (x *ChannelRecoveryAncestry) String() string {
 func (*ChannelRecoveryAncestry) ProtoMessage() {}
 
 func (x *ChannelRecoveryAncestry) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[16]
+	mi := &file_ark_channel_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1005,7 +1350,7 @@ func (x *ChannelRecoveryAncestry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryAncestry.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryAncestry) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{16}
+	return file_ark_channel_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ChannelRecoveryAncestry) GetTreePath() []byte {
@@ -1055,7 +1400,7 @@ type ChannelRecoveryOORPackage struct {
 
 func (x *ChannelRecoveryOORPackage) Reset() {
 	*x = ChannelRecoveryOORPackage{}
-	mi := &file_ark_channel_proto_msgTypes[17]
+	mi := &file_ark_channel_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1067,7 +1412,7 @@ func (x *ChannelRecoveryOORPackage) String() string {
 func (*ChannelRecoveryOORPackage) ProtoMessage() {}
 
 func (x *ChannelRecoveryOORPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[17]
+	mi := &file_ark_channel_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1080,7 +1425,7 @@ func (x *ChannelRecoveryOORPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryOORPackage.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryOORPackage) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{17}
+	return file_ark_channel_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ChannelRecoveryOORPackage) GetSessionId() []byte {
@@ -1151,7 +1496,22 @@ const file_ark_channel_proto_rawDesc = "" +
 	"\achannel\x18\x01 \x01(\v2\x19.arkchannelrpc.ArkChannelR\achannel\"\x15\n" +
 	"\x13ListChannelsRequest\"M\n" +
 	"\x14ListChannelsResponse\x125\n" +
-	"\bchannels\x18\x01 \x03(\v2\x19.arkchannelrpc.ArkChannelR\bchannels\"\xf5\x03\n" +
+	"\bchannels\x18\x01 \x03(\v2\x19.arkchannelrpc.ArkChannelR\bchannels\"6\n" +
+	"\x1aSetAutomaticChannelRequest\x12\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\"\\\n" +
+	"\x1bSetAutomaticChannelResponse\x12=\n" +
+	"\x06status\x18\x01 \x01(\v2%.arkchannelrpc.AutomaticChannelStatusR\x06status\"\x1c\n" +
+	"\x1aGetAutomaticChannelRequest\"\\\n" +
+	"\x1bGetAutomaticChannelResponse\x12=\n" +
+	"\x06status\x18\x01 \x01(\v2%.arkchannelrpc.AutomaticChannelStatusR\x06status\"\x90\x02\n" +
+	"\x16AutomaticChannelStatus\x12\x1c\n" +
+	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x18\n" +
+	"\aenabled\x18\x02 \x01(\bR\aenabled\x12:\n" +
+	"\x05state\x18\x03 \x01(\x0e2$.arkchannelrpc.AutomaticChannelStateR\x05state\x120\n" +
+	"\x14required_balance_sat\x18\x04 \x01(\x03R\x12requiredBalanceSat\x121\n" +
+	"\x15blocks_until_on_chain\x18\x05 \x01(\rR\x12blocksUntilOnChain\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\x06 \x01(\tR\tlastError\"\xf5\x03\n" +
 	"\n" +
 	"ArkChannel\x12\x1d\n" +
 	"\n" +
@@ -1200,7 +1560,20 @@ const file_ark_channel_proto_rawDesc = "" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12\x1c\n" +
 	"\tdirection\x18\x02 \x01(\x05R\tdirection\x12\x19\n" +
 	"\bark_psbt\x18\x03 \x01(\fR\aarkPsbt\x12)\n" +
-	"\x10checkpoint_psbts\x18\x04 \x03(\fR\x0fcheckpointPsbts2\xdf\x04\n" +
+	"\x10checkpoint_psbts\x18\x04 \x03(\fR\x0fcheckpointPsbts*\xdb\x03\n" +
+	"\x15AutomaticChannelState\x12'\n" +
+	"#AUTOMATIC_CHANNEL_STATE_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bAUTOMATIC_CHANNEL_STATE_OFF\x10\x01\x12)\n" +
+	"%AUTOMATIC_CHANNEL_STATE_NEEDS_BALANCE\x10\x02\x12-\n" +
+	")AUTOMATIC_CHANNEL_STATE_WAITING_FOR_FUNDS\x10\x03\x12/\n" +
+	"+AUTOMATIC_CHANNEL_STATE_WAITING_FOR_REFRESH\x10\x04\x12&\n" +
+	"\"AUTOMATIC_CHANNEL_STATE_SETTING_UP\x10\x05\x12!\n" +
+	"\x1dAUTOMATIC_CHANNEL_STATE_READY\x10\x06\x12&\n" +
+	"\"AUTOMATIC_CHANNEL_STATE_REFRESHING\x10\a\x12+\n" +
+	"'AUTOMATIC_CHANNEL_STATE_MOVING_ON_CHAIN\x10\b\x12'\n" +
+	"#AUTOMATIC_CHANNEL_STATE_TURNING_OFF\x10\t\x12$\n" +
+	" AUTOMATIC_CHANNEL_STATE_RETRYING\x10\n" +
+	"2\xbb\x06\n" +
 	"\x11ArkChannelService\x12T\n" +
 	"\vPromoteVTXO\x12!.arkchannelrpc.PromoteVTXORequest\x1a\".arkchannelrpc.PromoteVTXOResponse\x12l\n" +
 	"\x13PayLightningInvoice\x12).arkchannelrpc.PayLightningInvoiceRequest\x1a*.arkchannelrpc.PayLightningInvoiceResponse\x12{\n" +
@@ -1208,7 +1581,9 @@ const file_ark_channel_proto_rawDesc = "" +
 	"\x0eRefreshChannel\x12$.arkchannelrpc.RefreshChannelRequest\x1a%.arkchannelrpc.RefreshChannelResponse\x12Q\n" +
 	"\n" +
 	"GetChannel\x12 .arkchannelrpc.GetChannelRequest\x1a!.arkchannelrpc.GetChannelResponse\x12W\n" +
-	"\fListChannels\x12\".arkchannelrpc.ListChannelsRequest\x1a#.arkchannelrpc.ListChannelsResponseB7Z5github.com/lightninglabs/wavelength/rpc/arkchannelrpcb\x06proto3"
+	"\fListChannels\x12\".arkchannelrpc.ListChannelsRequest\x1a#.arkchannelrpc.ListChannelsResponse\x12l\n" +
+	"\x13SetAutomaticChannel\x12).arkchannelrpc.SetAutomaticChannelRequest\x1a*.arkchannelrpc.SetAutomaticChannelResponse\x12l\n" +
+	"\x13GetAutomaticChannel\x12).arkchannelrpc.GetAutomaticChannelRequest\x1a*.arkchannelrpc.GetAutomaticChannelResponseB7Z5github.com/lightninglabs/wavelength/rpc/arkchannelrpcb\x06proto3"
 
 var (
 	file_ark_channel_proto_rawDescOnce sync.Once
@@ -1222,53 +1597,67 @@ func file_ark_channel_proto_rawDescGZIP() []byte {
 	return file_ark_channel_proto_rawDescData
 }
 
-var file_ark_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_ark_channel_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_ark_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_ark_channel_proto_goTypes = []any{
-	(*PromoteVTXORequest)(nil),               // 0: arkchannelrpc.PromoteVTXORequest
-	(*PromoteVTXOResponse)(nil),              // 1: arkchannelrpc.PromoteVTXOResponse
-	(*PayLightningInvoiceRequest)(nil),       // 2: arkchannelrpc.PayLightningInvoiceRequest
-	(*PayLightningInvoiceResponse)(nil),      // 3: arkchannelrpc.PayLightningInvoiceResponse
-	(*MaterializeAndForceCloseRequest)(nil),  // 4: arkchannelrpc.MaterializeAndForceCloseRequest
-	(*MaterializeAndForceCloseResponse)(nil), // 5: arkchannelrpc.MaterializeAndForceCloseResponse
-	(*RefreshChannelRequest)(nil),            // 6: arkchannelrpc.RefreshChannelRequest
-	(*RefreshChannelResponse)(nil),           // 7: arkchannelrpc.RefreshChannelResponse
-	(*GetChannelRequest)(nil),                // 8: arkchannelrpc.GetChannelRequest
-	(*GetChannelResponse)(nil),               // 9: arkchannelrpc.GetChannelResponse
-	(*ListChannelsRequest)(nil),              // 10: arkchannelrpc.ListChannelsRequest
-	(*ListChannelsResponse)(nil),             // 11: arkchannelrpc.ListChannelsResponse
-	(*ArkChannel)(nil),                       // 12: arkchannelrpc.ArkChannel
-	(*OORRecoverySource)(nil),                // 13: arkchannelrpc.OORRecoverySource
-	(*ChannelRecoveryPackage)(nil),           // 14: arkchannelrpc.ChannelRecoveryPackage
-	(*ChannelRecoveryDescriptor)(nil),        // 15: arkchannelrpc.ChannelRecoveryDescriptor
-	(*ChannelRecoveryAncestry)(nil),          // 16: arkchannelrpc.ChannelRecoveryAncestry
-	(*ChannelRecoveryOORPackage)(nil),        // 17: arkchannelrpc.ChannelRecoveryOORPackage
+	(AutomaticChannelState)(0),               // 0: arkchannelrpc.AutomaticChannelState
+	(*PromoteVTXORequest)(nil),               // 1: arkchannelrpc.PromoteVTXORequest
+	(*PromoteVTXOResponse)(nil),              // 2: arkchannelrpc.PromoteVTXOResponse
+	(*PayLightningInvoiceRequest)(nil),       // 3: arkchannelrpc.PayLightningInvoiceRequest
+	(*PayLightningInvoiceResponse)(nil),      // 4: arkchannelrpc.PayLightningInvoiceResponse
+	(*MaterializeAndForceCloseRequest)(nil),  // 5: arkchannelrpc.MaterializeAndForceCloseRequest
+	(*MaterializeAndForceCloseResponse)(nil), // 6: arkchannelrpc.MaterializeAndForceCloseResponse
+	(*RefreshChannelRequest)(nil),            // 7: arkchannelrpc.RefreshChannelRequest
+	(*RefreshChannelResponse)(nil),           // 8: arkchannelrpc.RefreshChannelResponse
+	(*GetChannelRequest)(nil),                // 9: arkchannelrpc.GetChannelRequest
+	(*GetChannelResponse)(nil),               // 10: arkchannelrpc.GetChannelResponse
+	(*ListChannelsRequest)(nil),              // 11: arkchannelrpc.ListChannelsRequest
+	(*ListChannelsResponse)(nil),             // 12: arkchannelrpc.ListChannelsResponse
+	(*SetAutomaticChannelRequest)(nil),       // 13: arkchannelrpc.SetAutomaticChannelRequest
+	(*SetAutomaticChannelResponse)(nil),      // 14: arkchannelrpc.SetAutomaticChannelResponse
+	(*GetAutomaticChannelRequest)(nil),       // 15: arkchannelrpc.GetAutomaticChannelRequest
+	(*GetAutomaticChannelResponse)(nil),      // 16: arkchannelrpc.GetAutomaticChannelResponse
+	(*AutomaticChannelStatus)(nil),           // 17: arkchannelrpc.AutomaticChannelStatus
+	(*ArkChannel)(nil),                       // 18: arkchannelrpc.ArkChannel
+	(*OORRecoverySource)(nil),                // 19: arkchannelrpc.OORRecoverySource
+	(*ChannelRecoveryPackage)(nil),           // 20: arkchannelrpc.ChannelRecoveryPackage
+	(*ChannelRecoveryDescriptor)(nil),        // 21: arkchannelrpc.ChannelRecoveryDescriptor
+	(*ChannelRecoveryAncestry)(nil),          // 22: arkchannelrpc.ChannelRecoveryAncestry
+	(*ChannelRecoveryOORPackage)(nil),        // 23: arkchannelrpc.ChannelRecoveryOORPackage
 }
 var file_ark_channel_proto_depIdxs = []int32{
-	12, // 0: arkchannelrpc.PromoteVTXOResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	12, // 1: arkchannelrpc.MaterializeAndForceCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	12, // 2: arkchannelrpc.RefreshChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	12, // 3: arkchannelrpc.GetChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	12, // 4: arkchannelrpc.ListChannelsResponse.channels:type_name -> arkchannelrpc.ArkChannel
-	15, // 5: arkchannelrpc.ChannelRecoveryPackage.source_descriptor:type_name -> arkchannelrpc.ChannelRecoveryDescriptor
-	17, // 6: arkchannelrpc.ChannelRecoveryPackage.oor_packages:type_name -> arkchannelrpc.ChannelRecoveryOORPackage
-	16, // 7: arkchannelrpc.ChannelRecoveryDescriptor.ancestry:type_name -> arkchannelrpc.ChannelRecoveryAncestry
-	0,  // 8: arkchannelrpc.ArkChannelService.PromoteVTXO:input_type -> arkchannelrpc.PromoteVTXORequest
-	2,  // 9: arkchannelrpc.ArkChannelService.PayLightningInvoice:input_type -> arkchannelrpc.PayLightningInvoiceRequest
-	4,  // 10: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:input_type -> arkchannelrpc.MaterializeAndForceCloseRequest
-	6,  // 11: arkchannelrpc.ArkChannelService.RefreshChannel:input_type -> arkchannelrpc.RefreshChannelRequest
-	8,  // 12: arkchannelrpc.ArkChannelService.GetChannel:input_type -> arkchannelrpc.GetChannelRequest
-	10, // 13: arkchannelrpc.ArkChannelService.ListChannels:input_type -> arkchannelrpc.ListChannelsRequest
-	1,  // 14: arkchannelrpc.ArkChannelService.PromoteVTXO:output_type -> arkchannelrpc.PromoteVTXOResponse
-	3,  // 15: arkchannelrpc.ArkChannelService.PayLightningInvoice:output_type -> arkchannelrpc.PayLightningInvoiceResponse
-	5,  // 16: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:output_type -> arkchannelrpc.MaterializeAndForceCloseResponse
-	7,  // 17: arkchannelrpc.ArkChannelService.RefreshChannel:output_type -> arkchannelrpc.RefreshChannelResponse
-	9,  // 18: arkchannelrpc.ArkChannelService.GetChannel:output_type -> arkchannelrpc.GetChannelResponse
-	11, // 19: arkchannelrpc.ArkChannelService.ListChannels:output_type -> arkchannelrpc.ListChannelsResponse
-	14, // [14:20] is the sub-list for method output_type
-	8,  // [8:14] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	18, // 0: arkchannelrpc.PromoteVTXOResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	18, // 1: arkchannelrpc.MaterializeAndForceCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	18, // 2: arkchannelrpc.RefreshChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	18, // 3: arkchannelrpc.GetChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	18, // 4: arkchannelrpc.ListChannelsResponse.channels:type_name -> arkchannelrpc.ArkChannel
+	17, // 5: arkchannelrpc.SetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
+	17, // 6: arkchannelrpc.GetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
+	0,  // 7: arkchannelrpc.AutomaticChannelStatus.state:type_name -> arkchannelrpc.AutomaticChannelState
+	21, // 8: arkchannelrpc.ChannelRecoveryPackage.source_descriptor:type_name -> arkchannelrpc.ChannelRecoveryDescriptor
+	23, // 9: arkchannelrpc.ChannelRecoveryPackage.oor_packages:type_name -> arkchannelrpc.ChannelRecoveryOORPackage
+	22, // 10: arkchannelrpc.ChannelRecoveryDescriptor.ancestry:type_name -> arkchannelrpc.ChannelRecoveryAncestry
+	1,  // 11: arkchannelrpc.ArkChannelService.PromoteVTXO:input_type -> arkchannelrpc.PromoteVTXORequest
+	3,  // 12: arkchannelrpc.ArkChannelService.PayLightningInvoice:input_type -> arkchannelrpc.PayLightningInvoiceRequest
+	5,  // 13: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:input_type -> arkchannelrpc.MaterializeAndForceCloseRequest
+	7,  // 14: arkchannelrpc.ArkChannelService.RefreshChannel:input_type -> arkchannelrpc.RefreshChannelRequest
+	9,  // 15: arkchannelrpc.ArkChannelService.GetChannel:input_type -> arkchannelrpc.GetChannelRequest
+	11, // 16: arkchannelrpc.ArkChannelService.ListChannels:input_type -> arkchannelrpc.ListChannelsRequest
+	13, // 17: arkchannelrpc.ArkChannelService.SetAutomaticChannel:input_type -> arkchannelrpc.SetAutomaticChannelRequest
+	15, // 18: arkchannelrpc.ArkChannelService.GetAutomaticChannel:input_type -> arkchannelrpc.GetAutomaticChannelRequest
+	2,  // 19: arkchannelrpc.ArkChannelService.PromoteVTXO:output_type -> arkchannelrpc.PromoteVTXOResponse
+	4,  // 20: arkchannelrpc.ArkChannelService.PayLightningInvoice:output_type -> arkchannelrpc.PayLightningInvoiceResponse
+	6,  // 21: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:output_type -> arkchannelrpc.MaterializeAndForceCloseResponse
+	8,  // 22: arkchannelrpc.ArkChannelService.RefreshChannel:output_type -> arkchannelrpc.RefreshChannelResponse
+	10, // 23: arkchannelrpc.ArkChannelService.GetChannel:output_type -> arkchannelrpc.GetChannelResponse
+	12, // 24: arkchannelrpc.ArkChannelService.ListChannels:output_type -> arkchannelrpc.ListChannelsResponse
+	14, // 25: arkchannelrpc.ArkChannelService.SetAutomaticChannel:output_type -> arkchannelrpc.SetAutomaticChannelResponse
+	16, // 26: arkchannelrpc.ArkChannelService.GetAutomaticChannel:output_type -> arkchannelrpc.GetAutomaticChannelResponse
+	19, // [19:27] is the sub-list for method output_type
+	11, // [11:19] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_ark_channel_proto_init() }
@@ -1281,13 +1670,14 @@ func file_ark_channel_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ark_channel_proto_rawDesc), len(file_ark_channel_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   18,
+			NumEnums:      1,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_ark_channel_proto_goTypes,
 		DependencyIndexes: file_ark_channel_proto_depIdxs,
+		EnumInfos:         file_ark_channel_proto_enumTypes,
 		MessageInfos:      file_ark_channel_proto_msgTypes,
 	}.Build()
 	File_ark_channel_proto = out.File

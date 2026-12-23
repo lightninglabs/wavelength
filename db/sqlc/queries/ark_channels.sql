@@ -78,3 +78,21 @@ UPDATE ark_channels SET
     updated_at = $11
 WHERE channel_id = $1 AND revision = $2
     AND client_node_key = sqlc.arg(owner_key);
+
+-- name: GetArkChannelMode :one
+SELECT mode FROM ark_channel_mode
+WHERE id = 1;
+
+-- name: SetArkChannelMode :exec
+INSERT INTO ark_channel_mode (id, mode) VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET mode = excluded.mode;
+
+-- name: FinishArkChannelClosing :execrows
+-- Closing (2) becomes manual (0) unless the user turned channels on again.
+UPDATE ark_channel_mode SET mode = 0
+WHERE id = 1 AND mode = 2;
+
+-- name: ListArkChannelTransfers :many
+SELECT * FROM ark_channels
+WHERE oor_session_id IS NOT NULL
+ORDER BY created_at ASC, channel_id ASC;

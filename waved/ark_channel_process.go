@@ -593,28 +593,38 @@ func (s *Server) checkArkChannelConfig() error {
 	return nil
 }
 
+// checkArkChannelAdmission reports whether both this daemon and its swap server
+// admit new channel work. It makes a network round trip.
+func (s *Server) checkArkChannelAdmission(ctx context.Context) error {
+	if err := s.checkArkChannelConfig(); err != nil {
+		return err
+	}
+	check := s.cfg.Swap.CheckArkChannels
+	if check == nil {
+		return status.Error(
+			codes.FailedPrecondition,
+			"Ark channel discovery is not configured",
+		)
+	}
+
+	return check(ctx)
+}
+
 // channelActionController checks admission independently of recovery. Only
 // an open may start the process, after the server confirms support.
 func (s *Server) channelActionController(ctx context.Context,
 	action channelAction) (ArkChannelController, error) {
 
-	if err := s.checkArkChannelConfig(); err != nil {
-		return nil, err
-	}
-
 	// Keep the network round trip outside the controller lock. Receive
 	// preparation and registration share the SDK's earlier check.
-	if action != channelReceive {
-		check := s.cfg.Swap.CheckArkChannels
-		if check == nil {
-			return nil, status.Error(
-				codes.FailedPrecondition,
-				"Ark channel discovery is not configured",
-			)
+	admit := s.checkArkChannelAdmission
+	if action == channelReceive {
+		admit = func(context.Context) error {
+			return s.checkArkChannelConfig()
 		}
-		if err := check(ctx); err != nil {
-			return nil, err
-		}
+	}
+	if err := admit(ctx); err != nil {
+		return nil, err
 	}
 
 	s.arkChannelMu.Lock()
@@ -977,6 +987,19 @@ func (r *RPCServer) CancelArkChannelIncomingPayment(ctx context.Context,
 	}
 
 	return controller.CancelIncomingPayment(ctx, hash, reason)
+}
+
+// ArkChannelTransfers lists the out-of-round transfers that only moved the
+// wallet's money into or out of a channel.
+func (r *RPCServer) ArkChannelTransfers(ctx context.Context) ([]chainhash.Hash,
+	error) {
+
+	store := r.server.arkChannelStore
+	if store == nil {
+		return nil, nil
+	}
+
+	return store.TransferTxIDs(ctx)
 }
 
 // QuoteArkChannelPayment prices an invoice over a channel. It neither starts

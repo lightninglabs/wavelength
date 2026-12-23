@@ -157,6 +157,60 @@ This close unrolls nothing. The wallets retain their replacement VTXOs and
 ancestry watches. On a force close, Ark instead materializes the pre-agreed
 funding outpoint. lnd's chain arbitrator and sweeper resolve the channel.
 
+## The automatic channel
+
+A user can turn one setting on and let the daemon keep a channel open.
+`SetAutomaticChannel` stores the choice and `GetAutomaticChannel` reports the
+current state. The setting is off by default, and while it is off the daemon
+never opens or closes anything on its own.
+
+Only the setting is stored, in `ark_channel_mode`. Every 15 seconds the manager
+reads the wallet's channels and VTXOs, and `planAutoChannel` picks at most one
+step. A restart needs no recovery of its own, because the next pass reaches the
+same decision.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Off
+    Off --> NeedsBalance: turned on
+    NeedsBalance --> WaitingForFunds: deposit seen
+    WaitingForFunds --> SettingUp: deposit confirmed
+    NeedsBalance --> SettingUp: enough fresh VTXOs
+    WaitingForRefresh --> SettingUp: VTXOs refreshed
+    SettingUp --> Ready: channel active
+    Ready --> Refreshing: near the forced exit, or used up
+    Refreshing --> WaitingForRefresh: old VTXO is back in the wallet
+    Refreshing --> SettingUp: other VTXOs are fresh
+    Ready --> TurningOff: turned off
+    TurningOff --> Off: last channel closed
+```
+
+| Rule | Value | Why |
+|---|---|---|
+| Share of the balance | at most half | Swaps keep working while the channel is refreshed. |
+| Smallest channel | 20,000 sat | Reserves take a fixed share, so a smaller channel can send little. |
+| Smallest balance | 42,000 sat | Twice the smallest channel and its 1,000 sat backing fee. |
+| Largest channel | operator VTXO maximum less the backing fee | One VTXO funds the channel. |
+| Close | 144 blocks before the forced exit | A phone runs in the background only now and then. |
+| Life left when opening | 144 blocks before that close | A channel should not close right after it opens. |
+| Replace a used-up channel | less than a tenth is spendable | Only when the wallet can fund the next one. |
+| Retry after a failure | 10 minutes | A hub that refuses is not asked at every pass. |
+
+The setting covers all of the wallet's channels. Once it is on, the manager also
+refreshes channels that were opened by hand, and turning it off closes them.
+
+The exit height of a new channel follows from the operator's VTXO exit delay, so
+the wallet never opens a channel that it would have to close right away.
+The setting is unavailable if the operator's minimum VTXO is above the backing
+fee, because that fee has to cover a small hub payout at a close.
+
+Closing early has a cost. The money returns as an ordinary VTXO, and the wallet
+refreshes it when the operator's free window opens. Until then there may be no
+channel, and sends go through swaps.
+
+The transfers that fund and close a channel move the wallet's own money. The
+activity feed hides them.
+
 ## Two boundaries to keep
 
 **Transport.** Ark commands still need authenticated, durable delivery. A

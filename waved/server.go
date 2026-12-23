@@ -464,6 +464,7 @@ type Server struct {
 	arkChannelReady          chan struct{}
 	arkChannelDone           <-chan struct{}
 	arkChannelRecoveryNeeded bool
+	arkChannelAuto           *arkChannelAutoManager
 	vhtlcRecovery            *coordinator.Service
 	vhtlcRecoveryTarget      *vhtlcRecoveryTargetMaterializer
 	vhtlcPreimages           *unrollpolicy.PreimageResolverRegistry
@@ -2028,6 +2029,7 @@ func (s *Server) startWalletReadyServices(ctx context.Context,
 // Ordinary daemons preserve authenticated policy/replay before subserver hooks.
 func (s *Server) finishWalletStartup(ctx context.Context) error {
 	s.armArkChannelStartup(ctx)
+	s.startArkChannelAutoManager(ctx)
 	if !s.cfg.HostDrivenIngress {
 		if err := s.finishWalletOnlineStartup(ctx); err != nil {
 			return err
