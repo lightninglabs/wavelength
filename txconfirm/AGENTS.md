@@ -145,11 +145,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/txconfir
   `RetryUntilAccepted`; mismatches
   return `ErrEnsureParamsMismatch` rather than silently reusing the
   existing watch.
-- **Setup errors stay retryable.** Block-subscription and confirmation-watch
-  errors unwind the incomplete tracker and return an Ask error before any
-  broadcast. Cleanup uses a detached, one-second context because the failed
-  request may already be cancelled. If confirmation registration is
-  ambiguous, cleanup unregisters the deterministic watch; an existing shared
+- **Setup errors stay retryable.** Setup includes the block subscription,
+  confirmation watch and first transition from `New` to `Broadcasting`.
+  If any step fails before submission, unwind the incomplete tracker and
+  return an Ask error. A queued confirmation must never reach a tracker in
+  `New`. Cleanup uses a detached, one-second context to unregister an
+  attempted watch even if the request was cancelled. An existing shared
   block subscription stays active.
 - **An Ask error never promises a notification.** State-read and broadcast
   errors return through the Ask after removing that request's subscriber.

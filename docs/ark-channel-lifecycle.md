@@ -56,8 +56,8 @@ then could it replace the per-frame mailbox and ingress receipts. It would
 not replace durable Ark commands, lnd's circuit database, or chain watches
 while a device sleeps.
 
-**Forwarding.** SwapDK's public lnd is reached through RPC; its private Ark
-links share a different in-process lnd switch. The payment bridge therefore
+**Forwarding.** The swap server's public lnd is reached through RPC; its
+private Ark links share a different in-process lnd switch. The payment bridge therefore
 still owns the relationship between two HTLCs, including their hash, nested
 deadlines, and settlement after restart. To remove the bridge, the operator
 would need to host its public and Ark links in the same switch and circuit

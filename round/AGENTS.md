@@ -101,8 +101,36 @@ state transitions and validation rules live under [Invariants](#invariants).
   introspection and command messages.
 - `RefreshVTXORequest` — per-VTXO refresh. Under the seal-time fee
   handshake (#270) `OperatorFee` is **advisory only**: the FSM does NOT
-  subtract it from `Amount`. The actor's `designateChangeMarker` stamps
-  exactly one `IsChange=true` across the assembled intent.
+  subtract it from `Amount`. For Taproot Asset VTXOs, `RefreshVTXORequest`
+  additionally carries canonical `AssetRef`, positive `AssetAmount`, and the
+  composed BIP-322 `AuthSpend` (persisted via optional TLV tags 21/23/25 plus
+  flags bit 2 `durableRefreshFlagAsset` in `durable_refresh.go` so older
+  daemons fail closed on downgrade); `buildVTXORequestFromRefresh`
+  stamps `FixedAmount=true` plus asset fields and `handleRefreshVTXOCohortRequest`
+  populates `ForfeitRequest.{AuthSpend,AssetRef,AssetAmount}` with `IsCustom=false`.
+  Asset-only refresh isolation is derived directly from persisted
+  `PendingRoundAssembly` contents (`assemblyAssetRefreshRef`) so durable
+  checkpoints preserve it without extra round metadata. At most one open
+  `PendingRoundAssembly` is maintained per wallet: waiting automatic
+  cohorts are preempted through the turn's outbox (excluding outpoints
+  claimed by the incoming intent) when a user intent arrives or if an
+  automatic timer fires while another join is active, unboarded deposit-only
+  assemblies are replaceable so dust deposits cannot block asset refreshes,
+  same-asset manual asset-only refreshes coalesce, conflicting manual
+  assemblies fail closed with `ErrRoundAssemblyConflict` (or
+  `ErrAssetDepositInFlight` for an open asset deposit; refused board triggers
+  drop cleanly and release their outpoints so the durable actor never loops),
+  and `findPendingRoundForEvent` routes join triggers to
+  `PendingRoundAssembly` and round-ID-less operator rejections to
+  `IntentSentState`.
+  The actor's `designateChangeMarker` stamps
+  exactly one `IsChange=true` across the assembled intent; when a composed
+  intent consists strictly of fixed-amount asset refresh outputs with no
+  boarding, leave, or plain Bitcoin output, `designateAssetRefreshChangeMarker`
+  promotes the largest asset replacement to `IsChange=true, FixedAmount=false`
+  and `evaluateQuote` rejects any non-zero realised fee or carrier-amount
+  change so a free-window asset-only refresh can never pay fees out of a
+  carrier output.
 - `ConfirmationEvent`, `TimeoutMsg` — chain confirmation / timeout
   delivery to the actor.
 - `boardingIntentsReply` — the wallet's answer to a board trigger's
@@ -286,10 +314,22 @@ state transitions and validation rules live under [Invariants](#invariants).
 - **A leave's own-wallet flag is local-only.** `types.LeaveRequest.DestinationOwnWallet` rides from the wallet through `roundLedgerOutflows` into `RoundLedgerOutflow.ProceedsOwnWallet` and on to `ledger.VTXOSentMsg`. It is never serialized onto the join-round wire; the operator has no business knowing whose wallet a leave pays. A nil leave request keeps the conservative false.
 - **A flagged leave must be nameable on-chain.** `roundLedgerOutflows` resolves `ProceedsVout` by matching the leave's script and its quoted, fee-adjusted amount (`Intents.LeaveAmount`, the value the commitment transaction actually carries) against the commitment transaction, and drops the flag entirely when there is no commitment tx, no match, or more than one. `emitVTXOsReceived` stages a `leave_proceeds` `UTXOCreatedMsg` at that outpoint so a later boarding deposit funded by those coins can reverse their credit. A proceeds credit with no outpoint could never be reversed, so failing closed is the safe direction.
 - **Every VTXO tree edge is script-bound before signing.** Commitment
-  validation recomputes each retained parent output from the child cosigners
-  and the applicable Bitcoin or asset signing tweak before creating MuSig2
-  sessions. A tree with valid outpoint links, values, root, and leaf still
-  fails if any interior output cannot be spent by its declared child.
+  validation (`Tree.ValidateScripts`) recomputes the batch output and each
+  retained parent output from the spending node's cosigners and the
+  applicable Bitcoin or asset signing tweak before creating MuSig2 sessions.
+  An asset tweak is always derived as `TapBranch(sweepRoot, inputAssetRoot)`,
+  never taken from the operator, so no output can hide a script path beside
+  the sweep leaf. A tree with valid outpoint links, values, root, and leaf
+  still fails if any output cannot be spent by its declared spender.
+- **A Bitcoin VTXO request refuses an asset tree.** An asset tweak hashes
+  an operator-sent asset root, and only the asset VTXO proof binds that root
+  to a real Taproot Asset commitment. A Bitcoin request runs no asset proof,
+  so `validateRequestedVTXO` refuses any tree with an `AssetContext` for it.
+  Otherwise an operator could hide an OP_TRUE leaf inside an asset root on a
+  Bitcoin client's path, and the client would sign the tree. The check runs
+  in `CommitmentTxReceivedState`, before any nonce or signature; a mixed round
+  still matches each request to a tree of its own kind.
+  `setClientVTXOAssetState` repeats it at confirmation as a second guard.
 - **Accepted attempts have a durable deadline.** Admission persists an absolute
   expiry in `round_admission_deadlines` before cancelling registration's timer.
   `AdmissionTimeout` defaults to 30 minutes. Quote expiry only bounds the
@@ -548,12 +588,16 @@ round whose state cannot be read fails the check with neither error. If the
 package or the join fails, the round is dropped so a retry is not refused.
 
 `ReserveAssetDepositClaimRequest` reserves a deposit for a claim. The actor
-refuses it with `ErrBoardingInFlight` while a tracked round spends the
-deposit, and afterwards refuses to board the deposit with
-`ErrDepositClaimed`. Both checks run in the actor's turn, so a claim and a
-round never both spend one deposit. Reservations live in memory; the caller
-records the claim durably before publishing it and refuses to board a
-recorded claim.
+refuses it with `ErrBoardingInFlight` while a tracked round that has not yet
+signed spends the deposit, and afterwards refuses to board the deposit with
+`ErrDepositClaimed`. Both checks run in the actor's turn, so no new round
+takes a claimed deposit. A round in `InputSigSentState` does not block the
+reservation: its operator holds the input signature and may never broadcast
+or answer, and the caller claims only once the deposit's exit leaf opens.
+That claim and the round's commitment spend the same outpoint, so at most
+one confirms; the caller retires the claim if the round confirms.
+Reservations live in memory; the caller records the claim durably before
+publishing it and refuses to board a recorded claim.
 
 ## Bounded survivor replacements
 

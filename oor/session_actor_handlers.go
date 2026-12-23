@@ -239,7 +239,9 @@ func (b *sessionBehavior) completeSpend(ctx context.Context,
 		known = make([]wire.OutPoint, 0, len(outpoints))
 		for _, op := range outpoints {
 			_, err := b.cfg.VTXOStore.GetVTXO(ctx, op)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) ||
+				errors.Is(err, vtxo.ErrVTXONotFound) {
+
 				continue
 			}
 			if err != nil {
@@ -295,7 +297,9 @@ func (b *sessionBehavior) releaseSpend(ctx context.Context,
 		known = make([]wire.OutPoint, 0, len(outpoints))
 		for _, op := range outpoints {
 			_, err := b.cfg.VTXOStore.GetVTXO(ctx, op)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) ||
+				errors.Is(err, vtxo.ErrVTXONotFound) {
+
 				continue
 			}
 			if err != nil {
@@ -305,6 +309,33 @@ func (b *sessionBehavior) releaseSpend(ctx context.Context,
 
 			known = append(known, op)
 		}
+	}
+
+	// The manager's in-memory epoch marks do not survive a restart, but
+	// the durable reservation row does: a coin another owner already
+	// checkpointed must not be released by this session's replayed abort.
+	if b.cfg.ReservationStore != nil {
+		self := chainHashOf(b.sessionID)
+		owned := make([]wire.OutPoint, 0, len(known))
+		for _, op := range known {
+			ownerKind, owner, found, err := b.cfg.ReservationStore.
+				ReservationOwner(
+					ctx, op,
+				)
+			if err != nil {
+				return fmt.Errorf("load reservation owner "+
+					"%s: %w", op, err)
+			}
+			if found && (ownerKind !=
+				ReservationOwnerKindOOROutgoing ||
+				owner != self) {
+
+				continue
+			}
+
+			owned = append(owned, op)
+		}
+		known = owned
 	}
 
 	if len(known) == 0 {
@@ -329,11 +360,11 @@ func (b *sessionBehavior) persistOutgoingPackage(ctx context.Context,
 
 	sessionHash := chainHashOf(b.sessionID)
 
-	err := b.cfg.PackageStore.UpsertPackage(
-		ctx, PackageDirectionOutgoing, sessionHash, state.ArkPSBT,
-		state.FinalCheckpointPSBTs,
-	)
-	if err != nil {
+	if err := upsertPackageWithOptionalAssets(
+		ctx, b.cfg.PackageStore, PackageDirectionOutgoing, sessionHash,
+		state.ArkPSBT, state.FinalCheckpointPSBTs,
+		state.TaprootAssetTransfer,
+	); err != nil {
 		return err
 	}
 

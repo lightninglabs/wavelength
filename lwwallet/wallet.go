@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/btcsuite/btcwallet/wallet"
@@ -332,12 +333,55 @@ func (w *Wallet) FinalizePsbtDirect(packet *psbt.Packet) error {
 	)
 }
 
+// syncWaiter is the part of the managed wallet that WaitForLiveSync drives.
+type syncWaiter interface {
+	WaitForBlock(ctx context.Context, height int32,
+		hash chainhash.Hash) error
+
+	WaitForSync(ctx context.Context) error
+}
+
+// waitForLiveTip waits for the wallet to commit the block at height and then
+// to report itself live-ready. Committing the block is weaker than the check
+// lnd applies to inbound funding, which also needs the syncer to verify the
+// tip and mark live delivery ready. Returning on the commit alone lets that
+// check reject an open the caller meant to wait for.
+func waitForLiveTip(ctx context.Context, w syncWaiter, height int32,
+	hash chainhash.Hash) error {
+
+	if err := w.WaitForBlock(ctx, height, hash); err != nil {
+		return err
+	}
+
+	return w.WaitForSync(ctx)
+}
+
 // WaitForSync waits for the managed wallet to commit the poller's tip.
 // The address manager can expose a new height before its transaction
 // commits, leaving the balance or spend history one block behind.
 func (w *Wallet) WaitForSync(ctx context.Context) error {
 	height, hash, _ := w.tipPoller.BestBlock()
 	err := w.BtcWallet.WaitForBlock(ctx, height, hash)
+
+	return w.waitResult(err)
+}
+
+// WaitForLiveSync waits for the managed wallet to commit the poller's tip and
+// report itself live-ready, which is what lnd requires before it accepts
+// inbound funding. Unlike WaitForSync it needs the wallet to catch up with the
+// tip as it stands, not only with the tip when the call began, so a caller on
+// a chain that produces blocks faster than the wallet syncs can wait until its
+// context ends. Use it only where that wait is bounded.
+func (w *Wallet) WaitForLiveSync(ctx context.Context) error {
+	height, hash, _ := w.tipPoller.BestBlock()
+	err := waitForLiveTip(ctx, w.BtcWallet, height, hash)
+
+	return w.waitResult(err)
+}
+
+// waitResult reports a wait that ended because the wallet is shutting down as
+// a cancellation rather than as whatever error the stopping wallet returned.
+func (w *Wallet) waitResult(err error) error {
 	if err != nil && w.chainSvc.requestContext().Err() != nil {
 		return context.Canceled
 	}

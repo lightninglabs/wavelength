@@ -13,6 +13,8 @@ module.
 - `internal/expiryfixture` — Signed round-direct and OOR-merge VTXO ancestry
   fixtures for tests that cross the incoming-VTXO acceptance boundary.
 - `internal/indexerlimits` — Shared client-side bounds for indexer pagination cursors.
+- `internal/leanvectors` — Loads the Lean asset model's conformance vectors
+  and checks a package's replay against its exact known-divergence list.
 - `internal/sqlbase` — `walletdb`-compatible SQL backend, used by `lwwallet`
   on every platform: SQLite over `go-wasmsqlite` in the browser, over
   `modernc.org/sqlite` natively.

@@ -49,6 +49,8 @@ type assetDepositClaimStore interface {
 		db.AssetDepositClaimStatus) ([]*db.AssetDepositClaim, error)
 
 	MarkAssetDepositClaimed(context.Context, string) error
+
+	DeleteAssetDepositClaim(context.Context, string) error
 }
 
 // assetClaimer claims a composed output to an external Taproot Assets V2
@@ -73,6 +75,14 @@ type claimNotifications = actor.TellOnlyRef[txconfirm.Notification]
 
 // claimBroadcaster confirms a zero-fee claim with a CPFP child.
 type claimBroadcaster func(context.Context, *wire.MsgTx, uint32) error
+
+// claimUntracker stops txconfirm tracking a claim transaction.
+type claimUntracker func(context.Context, chainhash.Hash) error
+
+// claimTransferDropper removes the asset engine's pending transfer for a claim
+// transaction. Removing a transfer that is not recorded succeeds, and one that
+// has advanced past pending fails with db.ErrAssetTransferAdvanced.
+type claimTransferDropper func(context.Context, chainhash.Hash) error
 
 // blockHashReader returns the hash of the best chain's block at a height.
 type blockHashReader func(context.Context, uint32) (chainhash.Hash, error)
@@ -142,12 +152,21 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID,
 		return deposit, nil
 	}
 
-	roundID, err := d.store.AssetDepositRound(ctx, requestID)
+	// A round the client signed but has not seen confirm does not hold
+	// the deposit back. The operator holds the input signature and may
+	// never broadcast or answer, so waiting on it could lock the deposit
+	// past its exit. A claim, which checkClaimable allows only once the
+	// exit leaf opens, spends the same outpoint as the round's commitment,
+	// so at most one of them confirms. A confirmed round has spent the
+	// deposit.
+	roundID, roundStatus, err := d.store.AssetDepositRoundStatus(
+		ctx, requestID,
+	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "load asset deposit "+
 			"round: %v", err)
 	}
-	if roundID != "" {
+	if roundID != "" && roundStatus != db.RoundStatusInputSigSent {
 		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
 			"deposit %s is held by round %s", requestID, roundID)
 	}
@@ -159,11 +178,28 @@ func (d *assetDepositService) Claim(ctx context.Context, requestID,
 		return nil, err
 	}
 
+	// A claim journal without a claim row means an earlier attempt
+	// prepared the claim and stopped before recording it, for example
+	// because a round held the deposit. The journal binds that attempt's
+	// destination, so a retry is held to it as a recorded claim is;
+	// otherwise a new destination reaches Prepare and fails there as an
+	// internal journal conflict.
+	pinned := claim != nil
+	if !pinned {
+		pinned, err = d.claimer.HasJournal(
+			ctx, assetClaimJournalPrefix+requestID,
+		)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "check "+
+				"asset deposit claim journal: %v", err)
+		}
+	}
+
 	// Pin the destination address only after eligibility checks pass and
 	// right before recording/resuming the claim, so an early or refused
 	// attempt never locks the deposit to an unintended address.
 	if err := d.pinDepositClaimDestination(
-		ctx, requestID, destinationAddress, claim != nil,
+		ctx, requestID, destinationAddress, pinned,
 	); err != nil {
 		return nil, err
 	}
@@ -521,6 +557,23 @@ func (d *assetDepositService) confirmClaims(ctx context.Context) {
 			continue
 		}
 
+		superseded, err := d.claimSuperseded(
+			ctx, claim, info.BlockHeight,
+		)
+		if err != nil {
+			d.log.DebugS(ctx, "Unable to read asset deposit round",
+				slog.String("request_id", claim.RequestID),
+				btclog.Fmt("error", "%v", err),
+			)
+
+			continue
+		}
+		if superseded {
+			d.retireClaim(ctx, claim)
+
+			continue
+		}
+
 		d.claimsMu.Lock()
 		_, tracked := d.trackedClaims[claim.ClaimTxid]
 		d.claimsMu.Unlock()
@@ -536,6 +589,97 @@ func (d *assetDepositService) confirmClaims(ctx context.Context) {
 			)
 		}
 	}
+}
+
+// claimSuperseded reports whether a round that held the deposit when the
+// claim was made has since confirmed, and that confirmation is buried
+// claimFinalityDepth deep. Claim lets a matured deposit go ahead past a round
+// the client signed, so the round's commitment and the claim spend the same
+// outpoint; once the commitment is final, the claim can never confirm. A
+// shallower confirmation can still be reorganized out, after which the claim
+// mines instead and needs its transfer record.
+func (d *assetDepositService) claimSuperseded(ctx context.Context,
+	claim *db.AssetDepositClaim, tip uint32) (bool, error) {
+
+	roundID, roundStatus, err := d.store.AssetDepositRoundStatus(
+		ctx, claim.RequestID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if roundID == "" || roundStatus == db.RoundStatusInputSigSent {
+		return false, nil
+	}
+
+	height, err := d.store.AssetDepositRoundHeight(ctx, claim.RequestID)
+	if err != nil {
+		return false, err
+	}
+
+	return height > 0 && tip >= height &&
+		tip-height+1 >= claimFinalityDepth, nil
+}
+
+// retireClaim stops tracking a claim whose deposit a round spent and removes
+// its row, so neither txconfirm nor a restart retries a transaction that can
+// never confirm. The asset engine's pending transfer for the claim goes too,
+// since the engine cannot cancel it and would otherwise follow it forever; a
+// transfer that already advanced past pending leaves the claim alone. The row
+// goes last: a failure leaves it for the next poll to retire.
+func (d *assetDepositService) retireClaim(ctx context.Context,
+	claim *db.AssetDepositClaim) {
+
+	if d.dropClaimTransfer != nil {
+		err := d.dropClaimTransfer(ctx, claim.ClaimTxid)
+
+		// The claim's transaction confirmed after all, so the claim is
+		// not superseded and the watcher settles it as confirmed.
+		if errors.Is(err, db.ErrAssetTransferAdvanced) {
+			d.log.DebugS(ctx, "Asset deposit claim transfer "+
+				"advanced; leaving the claim",
+				slog.String("request_id", claim.RequestID),
+			)
+
+			return
+		}
+		if err != nil {
+			d.recordError(ctx, claim.RequestID, err)
+
+			return
+		}
+	}
+
+	d.claimsMu.Lock()
+	_, tracked := d.trackedClaims[claim.ClaimTxid]
+	d.claimsMu.Unlock()
+	if tracked && d.untrackClaim != nil {
+		err := d.untrackClaim(ctx, claim.ClaimTxid)
+		if err != nil {
+			d.log.DebugS(ctx, "Unable to stop tracking asset "+
+				"deposit claim",
+				slog.String("request_id", claim.RequestID),
+				btclog.Fmt("error", "%v", err),
+			)
+
+			return
+		}
+	}
+
+	err := d.claims.DeleteAssetDepositClaim(ctx, claim.RequestID)
+	if err != nil {
+		d.recordError(ctx, claim.RequestID, err)
+
+		return
+	}
+
+	d.claimsMu.Lock()
+	delete(d.trackedClaims, claim.ClaimTxid)
+	d.claimsMu.Unlock()
+
+	d.log.InfoS(ctx, "Asset deposit claim superseded by its round",
+		slog.String("request_id", claim.RequestID),
+		slog.String("claim_txid", claim.ClaimTxid.String()),
+	)
 }
 
 // retrackClaim rebuilds a recorded claim from its journal and hands it to
@@ -727,6 +871,26 @@ func (s *Server) broadcastAssetClaim(ctx context.Context, tx *wire.MsgTx,
 	}
 
 	return nil
+}
+
+// untrackAssetClaim removes the deposit service's interest in a claim from
+// txconfirm, which stops tracking the claim when no other subscriber wants
+// it.
+func (s *Server) untrackAssetClaim(ctx context.Context,
+	txid chainhash.Hash) error {
+
+	if s.actorSystem == nil || s.assetClaimSubscriber == nil {
+		return fmt.Errorf("actor system unavailable")
+	}
+
+	_, err := txconfirm.LookupRef(s.actorSystem).Ask(
+		ctx, &txconfirm.CancelInterestReq{
+			Txid:         txid,
+			SubscriberID: s.assetClaimSubscriber.ID(),
+		},
+	).Await(ctx).Unpack()
+
+	return err
 }
 
 // reserveAssetDepositClaim reserves a deposit for a claim with the round

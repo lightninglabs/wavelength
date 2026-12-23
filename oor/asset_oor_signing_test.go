@@ -319,7 +319,8 @@ func TestOperatorFundedInputValidate(t *testing.T) {
 // recordingBindingStore captures package bindings written by
 // persistOutgoingPackage so tests can assert exact outpoints and input indices.
 type recordingBindingStore struct {
-	bindings []recordedBinding
+	bindings   []recordedBinding
+	plainCalls int
 }
 
 type recordedBinding struct {
@@ -332,7 +333,150 @@ func (s *recordingBindingStore) UpsertPackage(_ context.Context,
 	_ PackageDirection, _ chainhash.Hash, _ *psbt.Packet,
 	_ []*psbt.Packet) error {
 
+	s.plainCalls++
+
 	return nil
+}
+
+type recordingAssetPackageStore struct {
+	recordingBindingStore
+	lastDirection   PackageDirection
+	lastSessionID   chainhash.Hash
+	lastRawTransfer []byte
+	withAssetCalls  int
+	plainCalls      int
+}
+
+func (s *recordingAssetPackageStore) UpsertPackage(_ context.Context,
+	direction PackageDirection, sessionID chainhash.Hash, _ *psbt.Packet,
+	_ []*psbt.Packet) error {
+
+	s.plainCalls++
+	s.lastDirection = direction
+	s.lastSessionID = sessionID
+	s.lastRawTransfer = nil
+
+	return nil
+}
+
+func (s *recordingAssetPackageStore) UpsertPackageWithAssetTransfer(
+	_ context.Context, direction PackageDirection, sessionID chainhash.Hash,
+	_ *psbt.Packet, _ []*psbt.Packet, rawTransfer []byte) error {
+
+	s.withAssetCalls++
+	s.lastDirection = direction
+	s.lastSessionID = sessionID
+	s.lastRawTransfer = append([]byte(nil), rawTransfer...)
+
+	return nil
+}
+
+// TestPersistPackagesWithAssetTransfer verifies that outgoing asset OOR
+// persistence serializes TaprootAssetTransfer and invokes
+// AssetPackagePersistence when supported, while nil transfers, incoming
+// persistence, and plain stores without the extension use UpsertPackage.
+func TestPersistPackagesWithAssetTransfer(t *testing.T) {
+	t.Parallel()
+
+	arkTx := wire.NewMsgTx(3)
+	arkTx.AddTxIn(
+		wire.NewTxIn(
+			&wire.OutPoint{
+				Hash: chainhash.Hash{1},
+			},
+			nil,
+			nil,
+		),
+	)
+	arkTx.AddTxOut(wire.NewTxOut(330, []byte{0x51, 0x20}))
+	arkPkt, err := psbt.NewFromUnsignedTx(arkTx)
+	require.NoError(t, err)
+
+	cpTx := wire.NewMsgTx(3)
+	cpTx.AddTxIn(
+		wire.NewTxIn(
+			&wire.OutPoint{
+				Hash: chainhash.Hash{2},
+			},
+			nil,
+			nil,
+		),
+	)
+	cpTx.AddTxOut(wire.NewTxOut(330, []byte{0x51, 0x20}))
+	cpPkt, err := psbt.NewFromUnsignedTx(cpTx)
+	require.NoError(t, err)
+
+	xfer := &oortx.TaprootAssetTransfer{
+		Version: oortx.TaprootAssetTransferVersion,
+		CheckpointPackages: [][]byte{
+			[]byte("cp-sealed-0"),
+		},
+		ArkPackage: []byte("ark-sealed"),
+	}
+	wantRaw, err := xfer.MarshalBinary()
+	require.NoError(t, err)
+
+	sessionID := SessionID(arkTx.TxHash())
+	store := &recordingAssetPackageStore{}
+
+	// Outgoing asset package persistence.
+	behavior := &sessionBehavior{
+		sessionID: sessionID,
+		cfg: SessionActorConfig{
+			PackageStore: store,
+		},
+	}
+	err = behavior.persistOutgoingPackage(
+		t.Context(), &AwaitingFinalizeAccepted{
+			ArkPSBT:              arkPkt,
+			FinalCheckpointPSBTs: []*psbt.Packet{cpPkt},
+			TaprootAssetTransfer: xfer,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.withAssetCalls)
+	require.Equal(t, 0, store.plainCalls)
+	require.Equal(t, PackageDirectionOutgoing, store.lastDirection)
+	require.Equal(t, chainhash.Hash(sessionID), store.lastSessionID)
+	require.Equal(t, wantRaw, store.lastRawTransfer)
+
+	// Nil transfer uses the plain UpsertPackage path.
+	err = behavior.persistOutgoingPackage(
+		t.Context(), &AwaitingFinalizeAccepted{
+			ArkPSBT:              arkPkt,
+			FinalCheckpointPSBTs: []*psbt.Packet{cpPkt},
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.withAssetCalls)
+	require.Equal(t, 1, store.plainCalls)
+
+	// Incoming persistence does not store unverified containers on
+	// oor_package_assets.
+	handler := &LocalPersistenceOutboxHandler{
+		PackageStore: store,
+	}
+	err = handler.persistIncomingPackages(
+		t.Context(), &MaterializeIncomingVTXOsRequest{
+			SessionID:            sessionID,
+			ArkPSBT:              arkPkt,
+			FinalCheckpointPSBTs: []*psbt.Packet{cpPkt},
+			TaprootAssetTransfer: xfer,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.withAssetCalls)
+	require.Equal(t, 2, store.plainCalls)
+
+	// A store without AssetPackagePersistence falls back cleanly to plain
+	// UpsertPackage.
+	plainStore := &recordingBindingStore{}
+	err = upsertPackageWithOptionalAssets(
+		t.Context(), plainStore, PackageDirectionOutgoing,
+		chainhash.Hash(sessionID), arkPkt, []*psbt.Packet{cpPkt}, xfer,
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, plainStore.plainCalls)
 }
 
 func (s *recordingBindingStore) UpsertBinding(_ context.Context,
@@ -820,9 +964,11 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	awaitFinalize, ok = restoredFinalizeState.(*AwaitingFinalizeAccepted)
 	require.True(t, ok)
 
-	// Verify session-actor ledger accounting and package bindings exclude
-	// the operator float and preserve the wallet input's original index.
-	pkgStore := &recordingBindingStore{}
+	// Verify session-actor ledger accounting, outgoing asset transfer
+	// persistence (from the restored snapshot), and package bindings
+	// exclude the operator float and preserve the wallet input's original
+	// index.
+	pkgStore := &recordingAssetPackageStore{}
 	behavior := &sessionBehavior{
 		cfg: SessionActorConfig{
 			PackageStore: pkgStore,
@@ -836,6 +982,13 @@ func runComposedAssetAndFloatEndToEnd(t *testing.T, floatFirst bool) {
 	require.NoError(
 		t, behavior.persistOutgoingPackage(ctx, awaitFinalize),
 	)
+	require.Equal(t, 1, pkgStore.withAssetCalls)
+	require.Zero(t, pkgStore.plainCalls)
+	require.Equal(t, PackageDirectionOutgoing, pkgStore.lastDirection)
+	wantTransferRaw, err := awaitFinalize.TaprootAssetTransfer.
+		MarshalBinary()
+	require.NoError(t, err)
+	require.Equal(t, wantTransferRaw, pkgStore.lastRawTransfer)
 	require.Equal(t, []recordedBinding{{
 		outpoint:   assetInput.VTXO.Outpoint,
 		inputIndex: uint32(assetIdx),

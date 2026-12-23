@@ -152,62 +152,19 @@ For unboarded boarding funds, top-level `wavecli balance` reports the amount
 under `pending_in_sat`. Once funds are boarded into VTXOs, they contribute to
 `confirmed_sat`.
 
-## Local arktest Smoke
+## Local End-to-End Restore Testing
 
-The root `lumos` repository contains the `arktest` manual harness. Use it when
-this client repo is checked out as the root repo's `client/` submodule.
+A full local restore check needs a regtest topology that keeps one Ark
+operator and indexer alive while the source daemon is stopped and a fresh
+daemon restores the same mnemonic into new data directories. That topology
+is provided by the operator project's test tooling, not by this
+repository. The check should assert both a too-small and a sufficient
+recovery window.
 
-Build the manual harness and CLI binaries from the root repo:
-
-```sh
-make arktest
-```
-
-Start an embedded-wallet topology where `wavecli create` initializes the
-wallet:
-
-```sh
-./arktest --datadir /tmp/arktest-restore start \
-  --client-wallet=lwwallet \
-  --manual-wallet \
-  --client alice
-```
-
-In another terminal, load the generated aliases and create the source wallet:
-
-```sh
-eval "$(./arktest --datadir /tmp/arktest-restore aliases)"
-export WAVED_WALLET_PASSWORD=itest-wallet-password
-
-alice-cli create --print-mnemonic-json > alice-create.json
-jq -r '.mnemonic[]' alice-create.json > alice.mnemonic
-
-addr="$(alice-cli recv --onchain | jq -r '.onchain_address')"
-./arktest --datadir /tmp/arktest-restore faucet "$addr" 100000
-alice-cli balance
-```
-
-Do not restore `alice.mnemonic` into another live client in this same `arktest`
-process. `arktest start` runs client daemons in-process and has no shell command
-to stop only one client while keeping the chain, operator, and indexer alive.
-`arktest stop` stops the whole topology, which is fine for cleanup but does not
-leave the same regtest chain/indexer available for a manual restore.
-
-Use the root integration test for the full local CLI restore path. It keeps one
-operator/indexer topology alive, stops the source daemon in-process, restores the
-same mnemonic into fresh daemon data directories, and asserts both a too-small
-and a sufficient recovery window:
-
-```sh
-ARK_ITEST_CLIENT_WALLET=lwwallet \
-go test -tags='itest wavewalletrpc swapruntime dev nolog' -v ./itest \
-  -run '^TestBoardingIntegrationRecoveryCLIFromSeedRestoresBoardingFunds$' \
-  -count=1 -timeout=60m
-```
-
-The test must be built with the same daemon-side `wavewalletrpc` tag that the
-top-level `wavecli create`, `recv`, and `balance` commands require. Without
-that tag, the CLI can connect to the daemon but the wallet service returns:
+Any daemon used for this check must be built with the `wavewalletrpc` tag
+that the top-level `wavecli create`, `recv`, and `balance` commands
+require. Without that tag, the CLI can connect to the daemon but the
+wallet service returns:
 
 ```sh
 daemon was not built with -tags wavewalletrpc

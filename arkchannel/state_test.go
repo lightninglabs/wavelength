@@ -1227,6 +1227,19 @@ func TestOORPreparationStartedIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, actions)
 	require.Equal(t, revision, record.Revision)
+
+	// Once the row leaves Requested, a repeat is a new preparation, not a
+	// replay, and is refused.
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &ExpirePrePONR{
+			PreparationAbsent: true, Reason: "expired",
+		},
+	)
+	require.NoError(t, err)
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &OORPreparationStarted{},
+	)
+	require.ErrorContains(t, err, "cannot start OOR preparation")
 }
 
 // TestPartialFundingFactsDoNotRestartNegotiation verifies callback progress
@@ -1601,4 +1614,197 @@ func requireOneAction(t *testing.T, actions []Action) Action {
 	require.Len(t, actions, 1)
 
 	return actions[0]
+}
+
+// TestPostPONRFailureParksCommitGate proves a funding OOR that failed after its
+// point of no return is recorded once, keeps the source unreleasable, survives
+// the durable codec, and still lets a later finalized observation resolve it.
+func TestPostPONRFailureParksCommitGate(t *testing.T) {
+	t.Parallel()
+
+	coordinator, err := NewCoordinator(newMemoryStore())
+	require.NoError(t, err)
+	terms := testTerms(t, KindPromotion)
+	_, err = coordinator.Request(t.Context(), terms)
+	require.NoError(t, err)
+	binding := testBinding(terms)
+	backing := testBacking(t, terms, binding)
+	for _, event := range []Event{
+		&BindVTXO{
+			Binding: binding,
+		},
+		&BackingSigned{
+			Backing: backing,
+		},
+		&FundingFinalized{
+			Party: PartyClient,
+		},
+		&FundingFinalized{
+			Party: PartyHub,
+		},
+	} {
+		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
+		require.NoError(t, err)
+	}
+
+	// The unknown outcome is a fact of its own: recording it emits no
+	// action, so the commit handler that reports it cannot recurse.
+	unresolved := &OORUnresolved{SessionID: binding.OORSessionID}
+	record, actions, err := coordinator.Apply(
+		t.Context(), terms.ID, unresolved,
+	)
+	require.NoError(t, err)
+	require.Empty(t, actions)
+	require.Equal(t, PhaseBackingReady, record.Snapshot.Phase)
+	require.True(t, record.Snapshot.OORUnresolved)
+	revision := record.Revision
+
+	record, _, err = coordinator.Apply(t.Context(), terms.ID, unresolved)
+	require.NoError(t, err)
+	require.Equal(t, revision, record.Revision)
+
+	// A replay only re-observes the session and knows the failure was
+	// already reported.
+	_, resumed, err := coordinator.Resume(t.Context(), terms.ID)
+	require.NoError(t, err)
+	commit, ok := requireOneAction(t, resumed).(*CommitOOR)
+	require.True(t, ok)
+	require.True(t, commit.Unresolved)
+
+	blob, err := EncodeSnapshot(record.Snapshot)
+	require.NoError(t, err)
+	decoded, err := DecodeSnapshot(blob)
+	require.NoError(t, err)
+	require.True(t, decoded.OORUnresolved)
+	require.True(t, snapshotsEqual(record.Snapshot, decoded))
+
+	// The outputs may exist, so neither an abort nor a generic failure
+	// may release the source.
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, &OORAborted{
+		SessionID: binding.OORSessionID,
+		Reason:    "operator rejected transfer",
+	})
+	require.ErrorContains(t, err, "after its point of no return")
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, &Fail{
+		Reason: "operator rejected transfer",
+	})
+	require.ErrorContains(t, err, "after safety boundary")
+
+	// Proof that the channel output exists resolves the gate.
+	record, actions, err = coordinator.Apply(
+		t.Context(), terms.ID, &OORFinalized{
+			SessionID: binding.OORSessionID,
+		},
+	)
+	require.NoError(t, err)
+	require.False(t, record.Snapshot.OORUnresolved)
+	require.True(t, record.Snapshot.OORFinalized)
+	require.IsType(t, &PrepareRecovery{}, requireOneAction(t, actions))
+
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, unresolved)
+	require.ErrorContains(t, err, "resolved OOR transfer unresolved")
+}
+
+// TestUnresolvedOORRequiresCommitGate rejects persisted snapshots that carry
+// the unresolved fact outside the commit gate.
+func TestUnresolvedOORRequiresCommitGate(t *testing.T) {
+	t.Parallel()
+
+	terms := testTerms(t, KindPromotion)
+	binding := testBinding(terms)
+	backing := testBacking(t, terms, binding)
+	snapshot := Snapshot{
+		Terms:                 terms,
+		Phase:                 PhaseNegotiating,
+		OORPreparationStarted: true,
+		Source:                &binding,
+		Backing:               &backing,
+		OORUnresolved:         true,
+	}
+	_, err := RestoreState(snapshot)
+	require.ErrorContains(t, err, "unfinished commit gate")
+
+	snapshot.Phase = PhaseBackingReady
+	snapshot.ClientFinalized = true
+	snapshot.HubFinalized = true
+	_, err = RestoreState(snapshot)
+	require.NoError(t, err)
+}
+
+// TestFailedCooperativeCloseFallsBackToForceClose proves a signed close whose
+// OOR failed before its point of no return can leave CoopCloseSigned at once
+// through materialization, keeping the authorization until chain evidence
+// decides which spend won.
+func TestFailedCooperativeCloseFallsBackToForceClose(t *testing.T) {
+	t.Parallel()
+
+	terms, source, request, clientKey, hubKey, operatorKey :=
+		testCooperativeCloseFixture(t, KindPromotion, 5_000)
+	template, err := NewCooperativeCloseTemplate(
+		terms, source, request, 70_000, 30_000, 5,
+	)
+	require.NoError(t, err)
+	settlement := completeTestCooperativeClose(
+		t, template, terms, source, request, clientKey, hubKey,
+		operatorKey,
+	)
+	coordinator := activeCooperativeChannel(t, terms, source)
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &RequestCooperativeClose{
+			Request: request,
+		},
+	)
+	require.NoError(t, err)
+
+	// Before the authorization is signed there is no close to fail.
+	failed := &CooperativeCloseFailed{TxID: settlement.TxID}
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.ErrorContains(t, err, "does not match authorization")
+
+	for _, event := range []Event{
+		&CooperativeCloseSigned{
+			Close: settlement,
+		},
+		&CooperativeCloseReady{
+			Receipt: settlement.AuthorizationReceipt(),
+		},
+	} {
+		_, _, err = coordinator.Apply(t.Context(), terms.ID, event)
+		require.NoError(t, err)
+	}
+
+	var other chainhash.Hash
+	other[0] = 1
+	_, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &CooperativeCloseFailed{
+			TxID: other,
+		},
+	)
+	require.ErrorContains(t, err, "does not match authorization")
+
+	record, actions, err := coordinator.Apply(
+		t.Context(), terms.ID, failed,
+	)
+	require.NoError(t, err)
+	require.Equal(t, PhaseMaterializing, record.Snapshot.Phase)
+	require.NotNil(t, record.Snapshot.CooperativeClose)
+	require.IsType(t, &PublishChannel{}, requireOneAction(t, actions))
+
+	// A replay is idempotent and keeps resuming the publication.
+	revision := record.Revision
+	record, actions, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.NoError(t, err)
+	require.Equal(t, revision, record.Revision)
+	require.IsType(t, &PublishChannel{}, requireOneAction(t, actions))
+
+	// The close may still be observed on chain if it somehow won.
+	record, _, err = coordinator.Apply(
+		t.Context(), terms.ID, &CooperativeCloseObserved{
+			TxID: settlement.TxID,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, PhaseCoopClosePublished, record.Snapshot.Phase)
+	_, _, err = coordinator.Apply(t.Context(), terms.ID, failed)
+	require.ErrorContains(t, err, "cannot fall back")
 }

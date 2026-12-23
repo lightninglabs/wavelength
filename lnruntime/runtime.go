@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
+	"github.com/lightninglabs/wavelength/build"
 	sphinx "github.com/lightningnetwork/lightning-onion"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/channeldb"
@@ -103,6 +105,16 @@ type Runtime struct {
 	linkMu       sync.Mutex
 	linkChanges  chan struct{}
 	fundingMsgMu sync.Mutex
+
+	// afterReestablishSnapshot is a test hook that runs between the
+	// ownership read and the old link's removal in
+	// HandleChannelReestablish.
+	afterReestablishSnapshot func()
+
+	// beforeExternalCloseRemoveLink is a test hook that runs between the
+	// channel read and the link's removal in
+	// FinalizeExternalCooperativeClose.
+	beforeExternalCloseRemoveLink func()
 
 	reestablishMu       sync.Mutex
 	awaitingReestablish map[lnwire.ChannelID]struct{}
@@ -618,9 +630,16 @@ func (r *Runtime) AddLink(state *chanstate.OpenChannel, cfg LinkConfig) (
 }
 
 // HandleChannelReestablish dispatches an expected startup handshake or
-// recycles one live link when only the remote endpoint restarted.
-func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
-	peer lnpeer.Peer, configSource LinkConfigSource) error {
+// recycles one live link when only the remote endpoint restarted. A reply,
+// which the remote's replacement link sent in answer to our own
+// channel_reestablish, completes an expected handshake but never recycles: if
+// no link awaits it, an earlier message already completed the handshake, and
+// the reply is dropped. The replacement link built here sends its own
+// channel_reestablish as a reply, so one unexpected message costs at most one
+// recycle and is never answered in kind.
+func (r *Runtime) HandleChannelReestablish(ctx context.Context,
+	message *lnwire.ChannelReestablish, reply bool, peer lnpeer.Peer,
+	configSource LinkConfigSource) error {
 
 	if message == nil {
 		return fmt.Errorf("channel reestablish message is required")
@@ -640,23 +659,54 @@ func (r *Runtime) HandleChannelReestablish(message *lnwire.ChannelReestablish,
 	if configSource == nil {
 		return fmt.Errorf("link config source is required")
 	}
-	state, err := r.openChannelByID(peer, message.ChanID)
+	_, err := r.openChannelByID(peer, message.ChanID)
+	if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
+		closed, closedErr := r.closedPeerChannel(peer, message.ChanID)
+		if closedErr == nil && closed {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
-	expected, err := r.takePeerHandshake(peer, message.ChanID, true)
+	if r.afterReestablishSnapshot != nil {
+		r.afterReestablishSnapshot()
+	}
+	expected, err := r.takePeerHandshake(peer, message.ChanID, !reply)
 	if err != nil {
 		return err
 	}
 	if expected {
 		return r.handleChannelMessage(message.ChanID, message, peer)
 	}
+	if reply {
+		dropStalePeerMessage(
+			ctx, "reestablish reply not awaited", message,
+		)
+
+		return nil
+	}
+
+	// The old link may have processed queued updates and signed a new
+	// commitment before it stopped. The snapshot above only established
+	// ownership, so rebuild from the state the stopped link left durable,
+	// as reconnectLink does. A stale snapshot would make the new link
+	// accept a retransmitted revocation and rewrite a forwarding package.
+	state, err := r.openChannelByID(peer, message.ChanID)
+	if errors.Is(err, htlcswitch.ErrChannelLinkNotFound) {
+
+		// The channel closed while the old link stopped.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	linkConfig, err := configSource(state)
 	if err != nil {
 		return fmt.Errorf("build reestablished lnd link config: %w",
 			err)
 	}
-	linkConfig.Peer = peer
+	linkConfig.Peer = replyPeer{Peer: peer}
 	linkConfig.SyncStates = true
 	if _, err := r.AddLink(state, linkConfig); err != nil {
 		return fmt.Errorf("recycle lnd channel link: %w", err)
@@ -751,11 +801,6 @@ func (r *Runtime) HandleChannelMessage(message lnwire.LinkUpdater,
 	return r.handleChannelMessage(message.TargetChanID(), message, peer)
 }
 
-// errDuplicateFundingOpen rejects a second open without disturbing the
-// reservation or retrying it after the first negotiation completes.
-var errDuplicateFundingOpen = errors.New("pending channel ID is already " +
-	"negotiating")
-
 // HandlePeerMessage routes one authenticated BOLT message to the native lnd
 // subsystem that owns it.
 func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
@@ -784,11 +829,14 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 		}
 		// Check before entering funding.Manager. Rejecting from its
 		// acceptor would cancel the original reservation as a side
-		// effect.
+		// effect. A redelivered open needs no further work, so report
+		// it as consumed. Returning an error would make every at-least-
+		// once dispatcher retry the frame until the reservation times
+		// out, and then process it as a fresh open.
 		r.fundingMsgMu.Lock()
 		defer r.fundingMsgMu.Unlock()
 		if r.funding.IsPendingChannel(message.PendingChannelID, peer) {
-			return errDuplicateFundingOpen
+			return nil
 		}
 
 		return r.funding.ProcessMessageSync(ctx, message, peer)
@@ -838,6 +886,22 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 			HasPendingChannel(lnwire.ChannelID) bool
 		})
 		if !ok || !pendingPeer.HasPendingChannel(message.ChanID) {
+			// lnd holds a signed reservation in memory only, so a
+			// channel nobody recorded can never become this
+			// message's target. A channel that exists for another
+			// peer stays an authentication failure.
+			unknown, err := r.unknownChannel(message.ChanID)
+			if err != nil {
+				return err
+			}
+			if unknown {
+				dropStalePeerMessage(
+					ctx, "no such channel", message,
+				)
+
+				return nil
+			}
+
 			return fmt.Errorf("funding channel does not belong " +
 				"to authenticated peer")
 		}
@@ -855,6 +919,22 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 			)
 			if lookupErr != nil || closed {
 				return lookupErr
+			}
+
+			// The peer sends channel_ready only after
+			// funding_signed, and both sides store the pending
+			// channel before that point, so an ID that no open or
+			// closed channel holds can never gain a target.
+			unknown, lookupErr := r.unknownChannel(message.ChanID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if unknown {
+				dropStalePeerMessage(
+					ctx, "no such channel", message,
+				)
+
+				return nil
 			}
 		}
 		if err != nil {
@@ -878,6 +958,11 @@ func (r *Runtime) HandlePeerMessage(ctx context.Context, message lnwire.Message,
 
 	case *lnwire.ChannelReestablish:
 		return r.handleChannelMessage(message.ChanID, message, peer)
+
+	case *ReestablishReply:
+		return r.handleChannelMessage(
+			message.ChanID, message.ChannelReestablish, peer,
+		)
 
 	case *lnwire.Ping:
 		if message.NumPongBytes > lnwire.MaxPongBytes {
@@ -988,7 +1073,55 @@ func (r *Runtime) handlePeerWarningOrError(ctx context.Context,
 		return err
 	}
 
+	// A channel with a durable row but no link is still being restored,
+	// so that case keeps retrying. A message that names neither a
+	// reservation nor any channel has nothing to apply.
+	unknown, err := r.unknownChannel(channelID)
+	if err != nil {
+		return err
+	}
+	if unknown {
+		dropStalePeerMessage(ctx, "no such channel", message)
+
+		return nil
+	}
+
 	return r.handleChannelMessage(channelID, message, peer)
+}
+
+// unknownChannel reports whether no open or closed channel has this ID for any
+// peer, so no later restore or reconnect can give a message for it a target.
+func (r *Runtime) unknownChannel(id lnwire.ChannelID) (bool, error) {
+	db := r.cfg.DB.ChannelStateDB()
+	_, err := db.FetchChannelByID(id)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, channeldb.ErrChannelNotFound) {
+		return false, fmt.Errorf("find lnd channel: %w", err)
+	}
+	_, err = db.FetchClosedChannelForID(id)
+	if errors.Is(err, channeldb.ErrClosedChannelNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find closed lnd channel: %w", err)
+	}
+
+	return false, nil
+}
+
+// dropStalePeerMessage records that a message was consumed without effect.
+// Retrying it cannot succeed, and its ordered lane would stay parked behind it.
+func dropStalePeerMessage(ctx context.Context, reason string,
+	message lnwire.Message) {
+
+	build.LoggerFromContext(ctx).DebugS(
+		ctx,
+		"Dropping stale lnd peer message",
+		slog.String("reason", reason),
+		slog.String("message_type", message.MsgType().String()),
+	)
 }
 
 // handleChannelMessage finds the native link and queues one channel update.
@@ -1007,17 +1140,26 @@ func (r *Runtime) handleChannelMessage(channelID lnwire.ChannelID,
 
 	default:
 	}
-	links, err := r.switcher.GetLinksByInterface(peer.PubKey())
-	if err != nil {
-		return fmt.Errorf("find authenticated peer's channel links: %w",
-			err)
-	}
+	links, linksErr := r.switcher.GetLinksByInterface(peer.PubKey())
 	for _, link := range links {
 		if link.ChanID() == channelID {
 			link.HandleChannelUpdate(message)
 
 			return nil
 		}
+	}
+
+	// A durably closed channel never gets its link back, so a message for
+	// it would park its lane forever.
+	closed, closedErr := r.closedPeerChannel(peer, channelID)
+	if closedErr == nil && closed {
+
+		// No context reaches here, so the drop is not logged.
+		return nil
+	}
+	if linksErr != nil {
+		return fmt.Errorf("find authenticated peer's channel links: %w",
+			linksErr)
 	}
 
 	return fmt.Errorf("channel does not belong to authenticated peer")

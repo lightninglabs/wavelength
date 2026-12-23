@@ -71,43 +71,58 @@ func newTweakTestPath(t *testing.T, pubKey *btcec.PublicKey) (*Node,
 	return root, root.Input, leaf.Input
 }
 
-// TestSignerSessionTweakLookup tests per-node signing tweaks.
-func TestSignerSessionTweakLookup(t *testing.T) {
+// TestSignerSessionAssetTweaks tests that an asset tree signs each node under
+// the tweak derived from the sweep root and the node's input asset root.
+func TestSignerSessionAssetTweaks(t *testing.T) {
 	t.Parallel()
 
 	privKey, pubKey := createTestKey(t)
 	sweepRoot := bytes.Repeat([]byte{0x01}, 32)
-	rootTweak := bytes.Repeat([]byte{0xAA}, 32)
-	leafTweak := bytes.Repeat([]byte{0xBB}, 32)
+	rootAssetRoot := bytes.Repeat([]byte{0xAA}, 32)
+	leafAssetRoot := bytes.Repeat([]byte{0xBB}, 32)
 
-	t.Run("lookup covers every node", func(t *testing.T) {
-		t.Parallel()
+	// newSession signs a two-node asset path whose context records the
+	// given input asset roots.
+	newSession := func(t *testing.T, withLeafRoot bool) (
+		*recordingMuSig2Signer, error) {
 
 		root, rootOutpoint, leafOutpoint := newTweakTestPath(t, pubKey)
-		tweaksByInput := map[wire.OutPoint][]byte{
-			rootOutpoint: rootTweak,
-			leafOutpoint: leafTweak,
+		assetCtx := NewAssetTreeContext()
+		assetCtx.SetInputAssetRoot(rootOutpoint, rootAssetRoot)
+		if withLeafRoot {
+			assetCtx.SetInputAssetRoot(leafOutpoint, leafAssetRoot)
+		}
+		assetTree := &Tree{
+			Root: root,
+			BatchOutput: &wire.TxOut{
+				Value: 5_000,
+			},
+			SweepTapscriptRoot: sweepRoot,
+			AssetContext:       assetCtx,
 		}
 
 		signer := &recordingMuSig2Signer{
 			mockMuSig2Signer: newMockMuSig2Signer(privKey),
 		}
-		fetcher, err := root.PrevOutputFetcher(
-			&wire.TxOut{
-				Value: 5_000,
+		_, err := assetTree.NewTreeSignerSession(
+			signer, &keychain.KeyDescriptor{
+				PubKey: pubKey,
 			},
 		)
+
+		return signer, err
+	}
+
+	t.Run("derived tweak covers every node", func(t *testing.T) {
+		t.Parallel()
+
+		signer, err := newSession(t, true)
 		require.NoError(t, err)
 
-		session, err := newSignerSession(
-			signer, &keychain.KeyDescriptor{PubKey: pubKey},
-			sweepRoot, fetcher, root,
-			func(node *Node) []byte {
-				return tweaksByInput[node.Input]
-			},
-		)
+		rootTweak, err := AssetSigningTweak(sweepRoot, rootAssetRoot)
 		require.NoError(t, err)
-		require.NotNil(t, session)
+		leafTweak, err := AssetSigningTweak(sweepRoot, leafAssetRoot)
+		require.NoError(t, err)
 
 		require.Len(t, signer.tweaks, 2)
 		require.True(t, containsTweak(signer.tweaks, rootTweak))
@@ -115,32 +130,11 @@ func TestSignerSessionTweakLookup(t *testing.T) {
 		require.False(t, containsTweak(signer.tweaks, sweepRoot))
 	})
 
-	t.Run("uncovered node rejected", func(t *testing.T) {
+	t.Run("missing input asset root rejected", func(t *testing.T) {
 		t.Parallel()
 
-		root, rootOutpoint, _ := newTweakTestPath(t, pubKey)
-		tweaksByInput := map[wire.OutPoint][]byte{
-			rootOutpoint: rootTweak,
-		}
-
-		signer := &recordingMuSig2Signer{
-			mockMuSig2Signer: newMockMuSig2Signer(privKey),
-		}
-		fetcher, err := root.PrevOutputFetcher(
-			&wire.TxOut{
-				Value: 5_000,
-			},
-		)
-		require.NoError(t, err)
-
-		_, err = newSignerSession(
-			signer, &keychain.KeyDescriptor{PubKey: pubKey},
-			sweepRoot, fetcher, root,
-			func(node *Node) []byte {
-				return tweaksByInput[node.Input]
-			},
-		)
-		require.ErrorContains(t, err, "missing taproot tweak")
+		_, err := newSession(t, false)
+		require.ErrorContains(t, err, "asset root must be 32 bytes")
 	})
 }
 

@@ -160,6 +160,19 @@ func (s *AssetDepositStore) MarkAssetDepositClaimed(ctx context.Context,
 	})
 }
 
+// DeleteAssetDepositClaim removes a pending claim whose deposit another
+// transaction spent, so nothing resumes a claim that can never confirm. A
+// confirmed claim stays, and deleting a missing claim is a no-op.
+func (s *AssetDepositStore) DeleteAssetDepositClaim(ctx context.Context,
+	requestID string) error {
+
+	return s.ExecTx(ctx, WriteTxOption(), func(q *sqlc.Queries) error {
+		_, err := q.DeleteAssetDepositClaim(ctx, requestID)
+
+		return err
+	})
+}
+
 // assetDepositClaimFromRow decodes a stored claim.
 func assetDepositClaimFromRow(row sqlc.AssetDepositClaim) (*AssetDepositClaim,
 	error) {

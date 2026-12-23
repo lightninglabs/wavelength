@@ -107,8 +107,8 @@ timeouts and recurring ticks, delivering `ExpiredMsg` /
   delivery succeeded. A consumer computing `deadline = FiredAt +
   interval` can therefore conclude the deadline already passed the
   moment it receives a retried tick. No in-repo consumer does this
-  (wavelength has no recurring-tick caller), but lumos does use the
-  recurring scheduler, so its consumers need checking before the pin
+  (wavelength has no recurring-tick caller), but downstream consumers
+  may use the recurring scheduler, so they need checking before the pin
   bumps.
 
 ## Deep Docs

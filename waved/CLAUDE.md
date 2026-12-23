@@ -249,11 +249,18 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   floor. A deposit that a round checkpointed with, or that a tracked round
   holds, is refused with `AlreadyExists`. Another round's join in flight, or a
   round state the actor cannot read, returns `Unavailable`.
-- `ClaimAssetDeposit` spends a confirmed deposit that no round holds through
-  the owner's composed exit leaf once the boarding exit delay has passed,
-  directly to the required external Taproot Assets V2 `destination_address`
-  (validated for `authmailbox+universerpc` courier delivery and non-self
-  boarding address). Direct V2 deposits use the embedded backend signer
+- `ClaimAssetDeposit` spends a confirmed deposit through the owner's
+  composed exit leaf once the boarding exit delay has passed. A deposit held
+  by a round that confirmed is refused; one held by a round the client signed
+  but has not seen confirm is claimed, since its operator may never broadcast
+  or answer. The claim and the round's commitment then spend the same
+  outpoint, and once the round's confirmation is final the watcher retires
+  the claim: it deletes the asset engine's pending transfer for it (the engine
+  cannot cancel one; a transfer that already confirmed keeps the claim), stops
+  txconfirm tracking the claim, and deletes its row, so no restart resumes it.
+  The claim goes directly to the required external Taproot Assets V2
+  `destination_address` (validated for `authmailbox+universerpc` courier
+  delivery and non-self boarding address). Direct V2 deposits use the embedded backend signer
   (`UseBackendSigner`) for their V2 script keys. `tapassets.Claimer` builds a
   zero-fee v3 claim tx with a P2A anchor, and txconfirm relays it with a CPFP
   child from the daemon wallet. The destination is pinned only after
@@ -280,8 +287,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   lookups (surfaced in `GetUnrollStatus` / `ExitStatus` `phase_detail`), and
   complete once the user attaches a V2 destination via `Unroll` or `Exit`.
   Racing vHTLC recoveries cannot park: `ArmVHTLCRecovery` refuses an asset
-  VTXO without a resolvable destination and `assetVTXOClaimer` fails
-  non-standard policies permanently (`ErrAssetClaimPermanent`) if no
+  VTXO (stored or unmaterialized) without a resolvable destination, rejects
+  asset metadata contradicting a stored descriptor upfront, refuses a policy
+  and asset root that do not compose the held VTXO's script (or any script,
+  for a vHTLC the wallet does not hold; its asset ref and amount are verified
+  against the operator's proof when recovery materializes the target), and
+  `assetVTXOClaimer` fails non-standard policies permanently (`ErrAssetClaimPermanent`) if no
   destination is available. The unroll registry hands a matured asset VTXO to
   `assetVTXOClaimer`, which resolves that destination address first, takes the
   proof path and witness of each issuance from the VTXO's sealed package, reads
@@ -519,7 +530,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   `btcwUnrollWallet`), which is structurally compatible with both
   `unroll.SweepWallet` and the wallet actor's `SweepSigner`.
 - `LeaveVTXOs` filters its targets through `admitLeaveTargets` before
-  dispatch, which runs `vtxo.CheckForfeitAdmission` over each descriptor.
+  dispatch, which runs `checkLeaveAdmission` over each descriptor:
+  `vtxo.CheckForfeitAdmission`, then a refusal of any VTXO that carries
+  asset units, which move by asset transfer instead.
   The two selection modes fail in opposite directions on purpose: an
   explicitly named outpoint is refused with `FailedPrecondition` naming
   the round that holds it, since silently dropping it would report a
@@ -595,7 +608,12 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   key) so children can retain manager notifications under mailbox pressure
   instead of parking, and with `ExpiryConfig.MinRefreshAmount` reading
   `loadOperatorTerms().MinVTXOAmountFloor()` so automatic refresh never
-  reserves an input that cannot produce a valid replacement output. The
+  reserves an input that cannot produce a valid replacement output. When
+  `Config.Assets.Enabled` is true, `vtxoExpiryConfig` also wires
+  `ExpiryConfig.MinAssetRefreshAmount` (`EffectiveAssetCarrierFloor()`) and
+  `ExpiryConfig.CanAutoRefreshAsset` (`operatorAdmitsAsset`) from the live
+  `loadOperatorTerms()` snapshot so free-window asset VTXOs auto-refresh
+  without plain Bitcoin fee funding while disabled daemons fail closed. The
   timeout actor must be running before manager recovery.
 - `Unroll` / `GetUnrollStatus` return `codes.Unavailable` (not `Internal`)
   when the unroll subsystem refs are not yet set, so clients can retry.
@@ -808,33 +826,69 @@ background-window guide for legacy-reference and device acceptance limits.
 
 `RPCServer.SendAssetOOR` (daemon RPC guarded by `entityOOR:write`; no top-level
 user CLI command, though reachable via the generated devrpc registry
-`wavecli dev daemon send-asset-oor`) sends Taproot Assets out-of-round. It
-validates the request, operator terms (asset admission + `OORCarrierPubKey`),
-and destination policy (`arkscript.ValidatePolicy`), checks idempotency against
-canonical v2 `oor.OutgoingAssetReplay` identity, reserves up to
-`tapassets.MaxOORAssetInputs` live asset VTXOs via
+`wavecli dev daemon send-asset-oor`) sends Taproot Assets out-of-round from
+either wallet-selected asset VTXOs or explicit `custom_inputs` (at most
+`tapassets.MaxOORAssetInputs` = 8). It validates the request, operator terms
+(asset admission + `OORCarrierPubKey`), and destination policy
+(`arkscript.ValidatePolicy`), parses `custom_inputs` before checking
+idempotency against canonical v2/v3/v4 `oor.OutgoingAssetReplay` identity (v4
+binds custom outpoints and spend-path hashes), and returns `spent_outpoints` on
+submitted sends, `dry_run` previews, and v4 replays.
+
+For wallet-selected sends, it reserves live asset VTXOs via
 `SelectAndLockAssetVTXOsRequest` (with a single deferred detached-context
-unlock on failure), leases an operator carrier float via authenticated
-`LeaseOORCarrier`, plans carrier allocation (`oortx.PlanAssetCarriers`,
-reclaiming all spent asset carriers into operator float change with no sender
-Bitcoin change output), builds the asset transitions on
-`s.assetClient` (`tapassets.BuildOORTransfer`) against lineage-scoped input
-proof verifiers and current-operator checkpoint leaves, attaches composed
-tapleaf scripts onto `oor.PreparedSubmitPackage`, and hands it to
-`OORRegistryActor`. Incoming asset OOR outputs resolve their signing key via
-uncomposed `RoutingPkScript()` (`ResolveOwnedReceiveScriptKey` and
+unlock on failure). For explicit `custom_inputs` (`waved/asset_oor_custom.go`),
+`dry_run` and real sends share `prepareCustomAssetOORInputs`: locally stored
+rows must be `VTXOStatusLive` with stored asset metadata (rejecting `Spent`,
+`Spending`, `Forfeited`, `Expired`, `UnilateralExit`, and plain/unannotated
+rows) and are reserved through `SelectAndLockAssetVTXOsRequest.Outpoints` so
+they carry real manager epochs; unstored inline inputs resolve commitment
+lineage and OOR packages from local session packages (`GetPackage` → root
+descriptors) or chain-authenticated indexer lookups
+(`ListVTXOsByScriptsTaproot` verified via `expiryAuthenticator` and live
+unspent candidate status); chosen spend paths must match a 2-of-2 local wallet
++ operator leaf with exact canonical BIP 341 control block, `RequiredLockTime`,
+`RequiredSequence`, non-CSV structure, and valid SHA256 preimage for hashlock
+leaves; CLTV maturity, claim-before-refund locktime safety, asset group trust,
+proof-path transfer room (`ValidateOORPathCapacity`), creating output
+amount/script/root binding, and Taproot Asset proofs (`VerifyOORAssetVTXO` /
+`VerifyAnchorProofPaths`) are verified before leasing an operator carrier
+float; `reclaimed_carrier_sat` and `spent_outpoints` are returned on both
+submit and `dry_run`; and `preserve_source_owners`, `payout_signatures`, and
+`external_signatures` are rejected with `InvalidArgument` before idempotency
+replay. Plain Bitcoin OOR RPCs (`SendOOR` before replay and including
+`dry_run`, `PrepareOOR`, `SignOORCustomInput`) reject `CustomOORInput` asset
+fields with `InvalidArgument`.
+
+Both paths lease an operator carrier float via authenticated `LeaseOORCarrier`,
+plan carrier allocation (`oortx.PlanAssetCarriers`, reclaiming all spent asset
+carriers into operator float change with no sender Bitcoin change output),
+build the asset transitions on `s.assetClient` (`tapassets.BuildOORTransfer`)
+against lineage-scoped input proof verifiers and current-operator checkpoint
+leaves, attach composed tapleaf scripts onto `oor.PreparedSubmitPackage`, and
+hand it to `OORRegistryActor`. Incoming asset OOR outputs resolve their signing
+key via uncomposed `RoutingPkScript()` (`ResolveOwnedReceiveScriptKey` and
 `ScopedVTXOQueryBuilder`), verify the sealed Ark package synchronously outside
 the actor DB write transaction (`Server.incomingAssetVerifier` →
 `tapassets.VTXOVerifier.VerifyOORAssetVTXO`, wired as `nil` when assets are
 disabled so sibling Bitcoin outputs remain unaffected), and persist
 `TaprootAssetSealedPackage` on the materialized `vtxo.Descriptor` for
 unilateral claims and respends. `RefreshVTXOs` shares `resolveRefreshPreviewTargets`
-between dry-run and real refresh: `--all` skips asset VTXOs when `Assets.Enabled`
-is false, the VTXO is expired, metadata is incomplete/unadmitted by the cached
-`OperatorTerms.AssetRefs`, or no plain Bitcoin VTXO is available to fund round
-fees; explicit asset outpoints require `Assets.Enabled` (`InvalidArgument`),
-live status (`FailedPrecondition`), valid canonical asset ref admitted by the
-operator (`FailedPrecondition`), and at least one plain Bitcoin VTXO in the
-selection (`InvalidArgument`); and the `wallet.VTXOReader` adapter forwards
+between dry-run and real refresh (refreshing operator terms best-effort with a
+bounded timeout only when `Assets.Enabled` is true): `--all` skips asset VTXOs when `Assets.Enabled`
+is false, the VTXO is expired, metadata is incomplete/unadmitted by `OperatorTerms.AssetRefs`,
+its carrier is below `EffectiveAssetCarrierFloor()`, or no plain Bitcoin VTXO
+is available to fund round fees (except asset VTXOs strictly inside
+`OperatorTerms.FreeRefreshWindowBlocks`, which remain eligible for zero-fee
+refresh when the chain tip is available); explicit asset outpoints require
+`Assets.Enabled` (`InvalidArgument`), live status (`FailedPrecondition`),
+valid canonical asset ref admitted by the operator (`FailedPrecondition`),
+carrier at or above `EffectiveAssetCarrierFloor()` (`FailedPrecondition`), and
+at least one plain Bitcoin VTXO in the selection unless every selected VTXO is
+strictly inside the free refresh window (`InvalidArgument`, or `Unavailable`
+when a positive window is configured but chain height cannot be read), passing
+`wallet.RefreshVTXOsRequest.AllowFreeAssetOnly` when an asset-only selection
+is admitted and mapping `round.ErrRoundAssemblyConflict` to `FailedPrecondition`;
+and the `wallet.VTXOReader` adapter forwards
 `TaprootAssetRoot`, `TaprootAssetRef`, and `TaprootAssetAmount` so `wallet.Ark`
 can initiate composed asset refreshes.

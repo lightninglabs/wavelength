@@ -93,15 +93,26 @@ without opting in again.
 **Embedded dependencies.** The daemon, mobile bindings and WASM wallet use
 the same LND runtime even when new channel operations are disabled.
 Wavelength pins both `github.com/lightningnetwork/lnd` and its separate
-`kvdb` module to commit `916c2a918665` on
-[`wavelength-chans`](https://github.com/lightningnetwork/lnd/tree/916c2a918665).
-The matching `sqldb` module is `v1.1.3`. These are official module paths,
-not a tagged LND release.
+`kvdb` module to commit `788452b1193b` on
+[`wavelength-chans`](https://github.com/lightningnetwork/lnd/tree/788452b1193b).
+This revision builds on LND `v0.22.0-beta` and includes the channel runtime
+changes. The matching `sqldb` module is `v1.1.3`.
 
-When embedding Wavelength, remove previous LND, KVDB and btcwallet
-overrides. Go selects the pinned versions through the module graph unless
-another dependency requires a newer revision. Check the effective versions
-in the application module before building:
+When embedding Wavelength, remove any previous LND, KVDB and btcwallet
+overrides. LND requires `kvdb v1.7.4`, which Go selects ahead of the channel
+branch's pseudo-version. The branch adds the external SQL driver support
+used by the wallet. Go ignores replacements in dependencies, so add the
+same replacement to your application's main module. If you also use the
+protobuf hex display fork, update it to `v1.36.11-hex-display` for LND's
+`proto.CloneOf` calls.
+
+```sh
+go mod edit -replace=github.com/lightningnetwork/lnd/kvdb@v1.7.4=github.com/lightningnetwork/lnd/kvdb@v1.7.4-0.20261221124639-788452b1193b
+```
+
+Check that both LND and the effective KVDB replacement resolve to
+`788452b1193b` before building. If another dependency selects a newer
+KVDB version, the version-specific replacement no longer applies.
 
 ```sh
 GOWORK=off go list -m github.com/lightningnetwork/lnd \

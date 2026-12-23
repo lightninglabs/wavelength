@@ -756,6 +756,9 @@ func (s *PendingRoundAssembly) processEvent(ctx context.Context,
 		// respects those and only adds a marker when none is
 		// present.
 		designateChangeMarker(vtxoReqs, leaveReqs)
+		designateAssetRefreshChangeMarker(
+			boardingReqs, vtxoReqs, leaveReqs,
+		)
 
 		env.Log.InfoS(ctx, "Sending JoinRoundRequest to server",
 			slog.Int("boarding_requests", len(boardingReqs)),
@@ -1305,6 +1308,62 @@ func designateChangeMarker(vtxoReqs []types.VTXORequest,
 	}
 }
 
+// isAssetRefreshOrigin reports whether origin belongs to a VTXO refresh flow
+// rather than boarding, transfer, or send.
+func isAssetRefreshOrigin(origin types.VTXOOrigin) bool {
+	return origin == types.VTXOOriginRoundRefresh ||
+		origin == types.VTXOOriginAutoRefresh
+}
+
+// designateAssetRefreshChangeMarker handles pure asset-only refresh intents
+// that carry no plain Bitcoin or leave output to absorb fees. Operator
+// admission requires a single IsChange=true output (even for a single-output
+// intent when that output is fixed) and requires asset outputs to be either
+// FixedAmount or IsChange, never both or neither. When every output is a fixed
+// asset refresh and no change marker is already set, promote the largest asset
+// replacement (first on ties) to IsChange=true, FixedAmount=false;
+// evaluateQuote then rejects any non-zero realised fee or carrier-amount change
+// so a late waiver withdrawal can never deduct sats from an asset carrier.
+func designateAssetRefreshChangeMarker(boardingReqs []types.BoardingRequest,
+	vtxoReqs []types.VTXORequest, leaveReqs []*types.LeaveRequest) {
+
+	if len(boardingReqs) > 0 || len(leaveReqs) > 0 || len(vtxoReqs) == 0 {
+		return
+	}
+
+	largestIdx := -1
+	var largestAmount btcutil.Amount
+	for i := range vtxoReqs {
+		req := vtxoReqs[i]
+		if req.IsChange || req.AssetRef == "" || !req.FixedAmount ||
+			!isAssetRefreshOrigin(req.Origin) {
+			return
+		}
+		if largestIdx >= 0 && req.Amount <= largestAmount {
+			continue
+		}
+
+		largestIdx = i
+		largestAmount = req.Amount
+	}
+
+	vtxoReqs[largestIdx].FixedAmount = false
+	vtxoReqs[largestIdx].IsChange = true
+}
+
+// hasAssetRefreshChange reports whether intents designates an asset-bearing
+// refresh replacement as the change slot (an asset-only free-window refresh).
+func hasAssetRefreshChange(intents Intents) bool {
+	for _, req := range intents.VTXOs {
+		if req.AssetRef != "" && req.IsChange &&
+			isAssetRefreshOrigin(req.Origin) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func evaluateQuote(ctx context.Context, env *ClientEnvironment, roundID RoundID,
 	intents Intents, quote *ClientQuote) ClientEvent {
 
@@ -1511,6 +1570,39 @@ func evaluateQuote(ctx context.Context, env *ClientEnvironment, roundID RoundID,
 			RoundID: roundID,
 			QuoteID: quote.QuoteID,
 			Reason:  reason,
+		}
+	}
+
+	// Asset-only free-window refreshes designate one asset replacement
+	// output as IsChange so the intent satisfies the operator's
+	// single-change-output admission rule. Refuse any non-zero realised
+	// fee or carrier-amount change so a late waiver withdrawal or
+	// mismatched quote can never deduct sats from an asset carrier.
+	if hasAssetRefreshChange(intents) {
+		if realised != 0 {
+			return &QuoteRejected{
+				RoundID: roundID,
+				QuoteID: quote.QuoteID,
+				Reason: fmt.Sprintf("asset-only refresh "+
+					"requires zero fee: quoted %d sat",
+					realised),
+			}
+		}
+		for i, req := range intents.VTXOs {
+			if req.AssetRef == "" {
+				continue
+			}
+			quoted := quote.VTXOQuotes[i].AmountSat
+			if quoted != int64(req.Amount) {
+				return &QuoteRejected{
+					RoundID: roundID,
+					QuoteID: quote.QuoteID,
+					Reason: fmt.Sprintf("asset-only "+
+						"refresh vtxo[%d] carrier "+
+						"amount %d != intent target %d",
+						i, quoted, int64(req.Amount)),
+				}
+			}
 		}
 	}
 
@@ -1841,6 +1933,8 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 		}
 
 		autoValue, automatic := autoRefreshValue(s.Intents)
+		zeroFeeRequired := automatic ||
+			hasAssetRefreshChange(s.Intents)
 		env.Log.InfoS(ctx, "Accepting seal-time quote",
 			slog.String("round_id", evt.RoundID.String()),
 			slog.Int64("operator_fee_sat", s.Quote.OperatorFeeSat),
@@ -1848,7 +1942,7 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 			slog.Int64("automatic_refresh_value_sat", autoValue),
 			slog.Int("vtxo_count", len(s.Intents.VTXOs)),
 			slog.Uint64("seal_pass", uint64(s.Quote.SealPass)),
-			slog.Bool("zero_fee_required", automatic),
+			slog.Bool("zero_fee_required", zeroFeeRequired),
 		)
 
 		accept := &JoinRoundAcceptOutbox{
@@ -1885,6 +1979,8 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 
 	case *QuoteRejected:
 		autoValue, automatic := autoRefreshValue(s.Intents)
+		zeroFeeRequired := automatic ||
+			hasAssetRefreshChange(s.Intents)
 		var (
 			quotedFee int64
 			sealPass  uint32
@@ -1901,7 +1997,7 @@ func (s *QuoteReceivedState) processEvent(ctx context.Context,
 			slog.Int64("automatic_refresh_value_sat", autoValue),
 			slog.Int("vtxo_count", len(s.Intents.VTXOs)),
 			slog.Uint64("seal_pass", uint64(sealPass)),
-			slog.Bool("zero_fee_required", automatic),
+			slog.Bool("zero_fee_required", zeroFeeRequired),
 		)
 
 		reject := &JoinRoundRejectOutbox{
@@ -3147,7 +3243,7 @@ func (s *ForfeitSignaturesCollectingState) forfeitCollectionOutbox(
 
 	// The forfeit signatures leave the box on this transition, opening the
 	// wavelength#844 hazard window: from here on, a round failure (or a
-	// silent operator, the lumos#618 crash door) must resolve through a
+	// silent operator after a crash) must resolve through a
 	// status reconcile before the reservations can be released. Arm the
 	// reconcile timeout so total silence still converges on a probe.
 	//
@@ -4305,6 +4401,16 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		return nil, fmt.Errorf("derive VTXO script: %w", err)
 	}
 	if request.AssetRef == "" {
+		// A Bitcoin VTXO never sits in an asset tree. Each asset tweak
+		// hashes an operator-sent asset root that only the asset proof
+		// binds to a real commitment, and a Bitcoin request runs no
+		// asset proof. Accepting the tree would let an operator hide a
+		// spendable leaf inside that root on this client's path.
+		if vtxoTree != nil && vtxoTree.AssetContext != nil {
+			return nil, fmt.Errorf("Bitcoin VTXO request in an " +
+				"asset tree")
+		}
+
 		return vtxoTree.ValidatePath(
 			request.SigningKey.PubKey, tree.LeafDescriptor{
 				Amount:      expectedAmount,
@@ -4314,11 +4420,10 @@ func validateRequestedVTXO(vtxoTree *tree.Tree, request types.VTXORequest,
 		)
 	}
 
+	// validateVTXOTreeBinding has already checked the asset context
+	// against the tree, through Tree.ValidateScripts.
 	if vtxoTree == nil || vtxoTree.AssetContext == nil {
 		return nil, fmt.Errorf("asset VTXO requires an asset tree")
-	}
-	if err := vtxoTree.AssetContext.Validate(vtxoTree.Root); err != nil {
-		return nil, fmt.Errorf("asset tree context: %w", err)
 	}
 	if vtxoTree.AssetContext.AssetRef() != request.AssetRef {
 		return nil, fmt.Errorf("tree asset %q does not match "+
@@ -4545,47 +4650,21 @@ func verifyVTXOTreeRoot(commitmentTx *wire.MsgTx, commitmentTxID chainhash.Hash,
 			"batch output script")
 	}
 
-	rootTweak := vtxoTree.SweepTapscriptRoot
-	if vtxoTree.AssetContext != nil {
-		err := vtxoTree.AssetContext.Validate(vtxoTree.Root)
-		if err != nil {
-			return fmt.Errorf("asset tree context: %w", err)
-		}
-		rootTweak = vtxoTree.AssetContext.SigningTweak(
-			vtxoTree.Root.Input,
-		)
-	}
-
-	// Finally, recompute the root taproot script from the tree's declared
-	// cosigner set and signing tweak and require it to equal the committed
-	// script. BatchOutput.PkScript is operator-supplied, so the byte-match
-	// above only proves the operator put the same bytes on-chain and in the
-	// tree; without this an operator could commit a taproot output whose
-	// key is not the aggregate of the declared cosigners, leaving the
-	// co-signed tree unable to ever spend it. We recompute from the
-	// declared parameters rather than trusting Root.FinalKey, which is
-	// itself operator-supplied.
-	finalKey, err := tree.ComputeFinalKey(
-		vtxoTree.Root.CoSigners, rootTweak,
-	)
-	if err != nil {
-		return fmt.Errorf("recompute tree root key: %w", err)
-	}
-	rootScript, err := txscript.PayToTaprootScript(finalKey)
-	if err != nil {
-		return fmt.Errorf("recompute tree root script: %w", err)
-	}
-	if !bytes.Equal(rootScript, committed.PkScript) {
-		return fmt.Errorf("committed output script does not match " +
-			"the recomputed tree root")
-	}
-
-	// Bind each retained parent output to the cosigners and signing tweak
-	// of the child transaction that spends it. A self-consistent outpoint
-	// chain can otherwise hide an interior output controlled by a different
-	// key.
-	if err := vtxoTree.ValidateChildScripts(); err != nil {
-		return fmt.Errorf("child output scripts: %w", err)
+	// Recompute every output the tree spends from the declared
+	// cosigners and the signing tweak of the transaction that spends it,
+	// starting with the batch output. BatchOutput.PkScript is
+	// operator-supplied, so the byte-match above only proves the operator
+	// put the same bytes on-chain and in the tree; without this an operator
+	// could commit a taproot output whose key is not the aggregate of the
+	// declared cosigners, leaving the co-signed tree unable to ever spend
+	// it, or hide an interior output controlled by a different key behind a
+	// self-consistent outpoint chain. We recompute from the declared
+	// parameters rather than trusting each FinalKey, which is itself
+	// operator-supplied. An asset tree derives each tweak from the sweep
+	// root and the node's input asset root, so no output can commit to a
+	// script path beside the sweep leaf and the asset commitment.
+	if err := vtxoTree.ValidateScripts(); err != nil {
+		return fmt.Errorf("tree output scripts: %w", err)
 	}
 
 	// BatchOutput is operator-supplied, so validate values only after the
@@ -5180,10 +5259,12 @@ func (s *InputSigSentState) ProcessEvent(ctx context.Context, event ClientEvent,
 		// spend on chain; the alternative (never releasing without an
 		// on-chain proof of death, which absence cannot provide) is
 		// the permanent #844 strand for every honest failure. We
-		// accept the operator's self-report here and keep the
-		// commitment confirmation watch registered at checkpoint, so
-		// a later fraudulent broadcast still surfaces as a detected
-		// conflict rather than passing silently.
+		// accept the operator's self-report here. A commitment the
+		// operator broadcasts after this answer is not detected:
+		// ClientFailedState drops every event but recovery and a
+		// replayed intent package, the confirmation of the watch
+		// registered at checkpoint included, so the round's new VTXOs
+		// are never stored.
 		failure := s.PendingFailure
 		if failure == nil {
 			reason := "round dead at operator"
@@ -5192,7 +5273,7 @@ func (s *InputSigSentState) ProcessEvent(ctx context.Context, event ClientEvent,
 			}
 
 			// The zero FailureCode is deliberate: pure silence
-			// (the lumos#618 door) carries no typed cause, and a
+			// (an operator crash) carries no typed cause, and a
 			// non-terminal-for-job code keeps the persisted
 			// pending intent in recoverable replay, so the job
 			// retries on a fresh round and simply re-reserves the

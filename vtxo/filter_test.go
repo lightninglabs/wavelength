@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,6 +162,35 @@ func TestSumPendingBalance(t *testing.T) {
 	require.Equal(t, btcutil.Amount(3_000), spendable)
 	require.Equal(t, btcutil.Amount(21_000), pending)
 	require.Equal(t, SumBalance(liveSet), spendable+pending)
+}
+
+// TestBitcoinBalancesExcludeAssetCarriers checks that the Bitcoin balance
+// sums leave out asset carriers in every state, as SumSpendableBalance does
+// for live ones, so a carrier doesn't enter the Bitcoin views while its VTXO
+// is pending or exiting.
+func TestBitcoinBalancesExcludeAssetCarriers(t *testing.T) {
+	t.Parallel()
+
+	root := chainhash.Hash{0x01}
+	var descs []*Descriptor
+	for _, status := range []VTXOStatus{
+		VTXOStatusLive, VTXOStatusPendingForfeit,
+		VTXOStatusForfeiting, VTXOStatusSpending,
+		VTXOStatusUnilateralExit,
+	} {
+		descs = append(descs, &Descriptor{
+			Amount: 1_000,
+			Status: status,
+		}, &Descriptor{
+			Amount:           330,
+			Status:           status,
+			TaprootAssetRoot: &root,
+		})
+	}
+
+	require.Equal(t, btcutil.Amount(1_000), SumSpendableBalance(descs))
+	require.Equal(t, btcutil.Amount(3_000), SumPendingBalance(descs))
+	require.Equal(t, btcutil.Amount(5_000), SumBitcoinBalance(descs))
 }
 
 // TestSumPendingBalanceEmpty guards the empty-input case.

@@ -203,3 +203,16 @@ message CancelPaymentRequest {
 message CancelPaymentResponse {
     bool cancelled = 1;
 }
+
+// PeerMessageEnvelope carries one native Lightning wire message between the
+// two channel runtimes over the peer mailbox.
+message PeerMessageEnvelope {
+    // bolt_message is exactly one BOLT message, including its message type.
+    bytes bolt_message = 1;
+
+    // reestablish_reply is set on a channel_reestablish that a replacement
+    // link sent in answer to the peer's own channel_reestablish. A reply
+    // never causes the receiver to replace its link, so a reestablish left
+    // over from a restarted sender cannot start a replacement loop.
+    bool reestablish_reply = 2;
+}

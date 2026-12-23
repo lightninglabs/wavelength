@@ -1071,6 +1071,7 @@ func TestRefreshDryRunNilStoreEchoesExplicit(t *testing.T) {
 type refreshTestWallet struct {
 	mu   sync.Mutex
 	reqs []*wallet.RefreshVTXOsRequest
+	err  error
 }
 
 func (w *refreshTestWallet) Receive(_ context.Context,
@@ -1083,6 +1084,9 @@ func (w *refreshTestWallet) Receive(_ context.Context,
 	case *wallet.RefreshVTXOsRequest:
 		reqCopy := *msg
 		w.reqs = append(w.reqs, &reqCopy)
+		if w.err != nil {
+			return fn.Err[wallet.WalletResp](w.err)
+		}
 
 		return fn.Ok[wallet.WalletResp](
 			&wallet.RefreshVTXOsResponse{

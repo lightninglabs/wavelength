@@ -2,6 +2,7 @@ package lnruntime
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -9,12 +10,14 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	clientdb "github.com/lightninglabs/wavelength/db"
+	"github.com/lightningnetwork/lnd/channeldb"
 	"github.com/lightningnetwork/lnd/chanstate"
 	"github.com/lightningnetwork/lnd/contractcourt"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/lightningnetwork/lnd/lnpeer"
 	"github.com/lightningnetwork/lnd/lntest/mock"
 	"github.com/lightningnetwork/lnd/lntypes"
+	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 	paymentsdb "github.com/lightningnetwork/lnd/payments/db"
 	"github.com/stretchr/testify/require"
@@ -206,6 +209,58 @@ func TestNativePaymentWaitsForReestablishment(t *testing.T) {
 	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
 }
 
+// TestNativePaymentProbeIgnoresDownLink proves a no-new-attempt probe learns
+// that no payment started without waiting for a link that is down, while a
+// payment whose bound can be met still waits for the link.
+func TestNativePaymentProbeIgnoresDownLink(t *testing.T) {
+	t.Parallel()
+
+	terms, source, clientKey, hubKey := statusPollChannel(t)
+	backing := statusPollBacking(t, terms, source, clientKey, hubKey)
+	db, err := clientdb.OpenChannelDB(t.TempDir())
+	require.NoError(t, err)
+	group, err := NewNativeNodeGroup(
+		db, (&staticIntentSource{}).FindByPendingChannelID,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, group.Stop()) })
+	cfg := groupTestNodeConfig(t, hubKey)
+	cfg.RemoteNodeKey = clientKey.PubKey()
+	node, err := group.NewNode(cfg)
+	require.NoError(t, err)
+	record := arkchannel.Record{
+		Snapshot: arkchannel.Snapshot{
+			Terms: terms, Source: &source, Backing: &backing,
+			Phase: arkchannel.PhaseActive,
+		},
+	}
+	hash := (&lntypes.Preimage{44}).Hash()
+	tower := node.Runtime().Payments().ControlTower()
+
+	// No height can admit an expiry bound of one. The link is down, yet
+	// the probe must answer at once rather than run out its context.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = node.PayInvoiceResultBefore(ctx, record, hash, 1_000, 1)
+	require.Less(t, time.Since(start), 5*time.Second)
+	var notStarted *PaymentNotStartedError
+	require.ErrorAs(t, err, &notStarted)
+	require.ErrorIs(t, err, ErrPrivatePaymentExpiryNotNested)
+	_, err = tower.FetchPayment(t.Context(), hash)
+	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+
+	// A bound the route can meet still waits for the link.
+	short, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	_, err = node.PayInvoiceResultBefore(
+		short, record, hash, 1_000, maximumBlockHeight,
+	)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = tower.FetchPayment(t.Context(), hash)
+	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+}
+
 // groupTestNodeConfig supplies native lnd dependencies without a server daemon.
 func groupTestNodeConfig(t *testing.T, key *btcec.PrivateKey) NativeNodeConfig {
 	t.Helper()
@@ -237,4 +292,87 @@ func groupTestNodeConfig(t *testing.T, key *btcec.PrivateKey) NativeNodeConfig {
 		Intents:          &staticIntentSource{},
 		ChannelLifecycle: &groupTestLifecycle{},
 	}
+}
+
+// TestNativeNodeGroupQuarantinesUnrestoredPeer verifies that a pending channel
+// whose peer the host could not restore blocks the shared start until the host
+// quarantines that peer, and that quarantine leaves the channel untouched in
+// the database and out of lnd's funding recovery.
+func TestNativeNodeGroupQuarantinesUnrestoredPeer(t *testing.T) {
+	t.Parallel()
+
+	db, err := clientdb.OpenChannelDB(t.TempDir())
+	require.NoError(t, err)
+
+	// Persist a pending channel whose remote identity no node in the group
+	// will ever register.
+	orphan, _, err := lnwallet.CreateTestChannels(
+		t, channeldb.SingleFunderTweaklessBit,
+	)
+	require.NoError(t, err)
+	state := orphan.State()
+	state.Db = db.ChannelStateDB()
+	state.IsPending = true
+	require.NoError(
+		t,
+		state.SyncPending(
+			&net.TCPAddr{
+				IP:   net.ParseIP("127.0.0.1"),
+				Port: 18556,
+			},
+			101,
+		),
+	)
+	var orphanKey [33]byte
+	copy(orphanKey[:], state.IdentityPub.SerializeCompressed())
+
+	group, err := NewNativeNodeGroup(
+		db, (&staticIntentSource{}).FindByPendingChannelID,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, group.Stop()) })
+	healthy, err := group.NewNode(groupTestNodeConfig(t, testIntentKey(t)))
+	require.NoError(t, err)
+
+	// Without quarantine the unowned pending channel keeps the whole
+	// engine down, so it is never served by or timed out under a peer
+	// that does not own it.
+	require.ErrorContains(t, healthy.Start(), "ownership")
+	require.False(t, group.started)
+
+	// A registered peer cannot be quarantined, and the host cannot
+	// register a peer it withheld.
+	require.ErrorContains(
+		t,
+		group.Quarantine(
+			healthy.peer.PubKey(),
+		),
+		"registered",
+	)
+	require.NoError(t, group.Quarantine(orphanKey))
+	cfg := groupTestNodeConfig(t, testIntentKey(t))
+	cfg.RemoteNodeKey = state.IdentityPub
+	_, err = group.NewNode(cfg)
+	require.ErrorContains(t, err, "quarantined")
+
+	// The healthy peer now starts, and the quarantined channel stays
+	// pending in the database but is invisible to funding recovery.
+	require.NoError(t, healthy.Start())
+	require.True(t, group.started)
+	stored, err := db.ChannelStateDB().FetchAllChannels()
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.True(t, stored[0].IsPending)
+	visible, err := (&quarantineStore{
+		Store: db.ChannelStateDB(), group: group,
+	}).FetchAllChannels()
+	require.NoError(t, err)
+	require.Empty(t, visible)
+	require.ErrorContains(
+		t,
+		group.Quarantine(
+			[33]byte{2},
+		),
+		"already started",
+	)
 }

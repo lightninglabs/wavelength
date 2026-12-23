@@ -26,6 +26,7 @@ const (
 	flagClientRecoveryReady
 	flagHubRecoveryReady
 	flagBackingPublished
+	flagOORUnresolved
 )
 
 const (
@@ -312,6 +313,7 @@ func DecodeSnapshot(raw []byte) (Snapshot, error) {
 		ClientRecoveryReady:   flags&flagClientRecoveryReady != 0,
 		HubRecoveryReady:      flags&flagHubRecoveryReady != 0,
 		BackingPublished:      flags&flagBackingPublished != 0,
+		OORUnresolved:         flags&flagOORUnresolved != 0,
 		Failure:               string(failureRaw),
 	}
 
@@ -390,6 +392,9 @@ func packSnapshotFlags(s Snapshot) uint64 {
 	}
 	if s.BackingPublished {
 		flags |= flagBackingPublished
+	}
+	if s.OORUnresolved {
+		flags |= flagOORUnresolved
 	}
 
 	return flags

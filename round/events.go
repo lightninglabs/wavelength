@@ -579,7 +579,7 @@ func (e *RegistrationTimedOut) clientEventSealed() {}
 // with forfeit signatures already sent. It does not fail the round by
 // itself: the FSM reacts by emitting a QueryRoundStatusOutbox probe to the
 // operator and re-arming the window, so both a lost failure notification
-// and a silent operator (the lumos#618 crash door) eventually converge on
+// and a silent operator (an operator crash) eventually converge on
 // an authoritative round-status answer (wavelength#844).
 type StatusReconcileTimedOut struct {
 	// RoundID identifies the round whose reconcile window expired.

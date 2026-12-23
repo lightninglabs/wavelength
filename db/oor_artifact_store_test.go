@@ -1376,3 +1376,89 @@ func TestOORArtifactStoreOwnedReceiveScriptUnregisterAndMaterializedQuery(
 	require.Len(t, pending, 1)
 	require.Equal(t, scriptBBase, pending[0].PkScript)
 }
+
+// TestOORArtifactStorePackageAssetTransfer verifies persisting, loading across
+// restart, idempotent replay, backfill, size-bound enforcement, and rewrite
+// rejection for Taproot Asset transfer containers on OOR packages.
+func TestOORArtifactStorePackageAssetTransfer(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "oor_pkg_assets.db")
+	store, _ := newOORArtifactStoreForTestPath(t, dbPath)
+
+	sessionID, arkPSBT, checkpoints, _, _, _, _ := buildTestOORPackage(
+		t, 0x71,
+	)
+	rawTransfer := []byte("sealed-transfer-container-v1")
+
+	// Reject oversized payloads before touching the database.
+	oversized := make([]byte, oortx.MaxTaprootAssetTransferBytes+1)
+	err := store.UpsertPackageWithAssetTransfer(
+		ctx, OORPackageDirectionOutgoing, sessionID, arkPSBT,
+		checkpoints, oversized,
+	)
+	require.ErrorContains(t, err, "exceeds")
+
+	// Persist package + asset transfer atomically and reload across
+	// restart.
+	require.NoError(
+		t, store.UpsertPackageWithAssetTransfer(
+			ctx, OORPackageDirectionOutgoing, sessionID, arkPSBT,
+			checkpoints, rawTransfer,
+		),
+	)
+
+	restarted, _ := newOORArtifactStoreForTestPath(t, dbPath)
+	_, err = restarted.GetPackage(ctx, sessionID)
+	require.NoError(t, err)
+	gotTransfer, err := restarted.GetPackageAssetTransfer(ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, rawTransfer, gotTransfer)
+
+	// Identical replay is idempotent.
+	require.NoError(
+		t, restarted.UpsertPackageWithAssetTransfer(
+			ctx, OORPackageDirectionOutgoing, sessionID, arkPSBT,
+			checkpoints, rawTransfer,
+		),
+	)
+
+	// Rewriting the asset transfer with different bytes is rejected.
+	err = restarted.UpsertPackageWithAssetTransfer(
+		ctx, OORPackageDirectionOutgoing, sessionID, arkPSBT,
+		checkpoints, []byte("conflicting-transfer-container"),
+	)
+	require.ErrorContains(t, err, "asset transfer already exists")
+
+	// Non-empty containers on incoming packages are rejected.
+	err = restarted.UpsertPackageWithAssetTransfer(
+		ctx, OORPackageDirectionIncoming, sessionID, arkPSBT,
+		checkpoints, rawTransfer,
+	)
+	require.ErrorContains(t, err, "only accepted for outgoing")
+
+	// An outgoing package initially stored without an asset transfer
+	// returns sql.ErrNoRows until backfilled without rewriting
+	// Ark/checkpoint bytes.
+	session2, ark2, checkpoints2, _, _, _, _ := buildTestOORPackage(t, 0x72)
+	require.NoError(
+		t, restarted.UpsertPackage(
+			ctx, OORPackageDirectionOutgoing, session2, ark2,
+			checkpoints2,
+		),
+	)
+	_, err = restarted.GetPackageAssetTransfer(ctx, session2)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	backfill := []byte("backfilled-transfer-container")
+	require.NoError(
+		t, restarted.UpsertPackageWithAssetTransfer(
+			ctx, OORPackageDirectionOutgoing, session2, ark2,
+			checkpoints2, backfill,
+		),
+	)
+	gotBackfill, err := restarted.GetPackageAssetTransfer(ctx, session2)
+	require.NoError(t, err)
+	require.Equal(t, backfill, gotBackfill)
+}

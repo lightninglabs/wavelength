@@ -360,9 +360,9 @@ func (t *Tree) NewTreeSignerSession(wallet input.MuSig2Signer,
 			"fetcher: %w", err)
 	}
 
-	var tweakLookup func(*Node) []byte
+	var tweakLookup func(*Node) ([]byte, error)
 	if t.AssetContext != nil {
-		tweakLookup = t.AssetContext.tweakLookup()
+		tweakLookup = t.SigningTweak
 	}
 
 	return newSignerSession(

@@ -389,6 +389,14 @@ type RefreshVTXOsRequest struct {
 	// ForceRefresh ignores the expiry threshold and refreshes immediately.
 	// Used by tests or when user explicitly requests refresh.
 	ForceRefresh bool
+
+	// AllowFreeAssetOnly skips the wallet's plain-Bitcoin fee-funding
+	// precondition for an asset-only refresh batch. Because the wallet
+	// actor does not hold operator terms or chain height, callers may set
+	// this only after verifying that every selected VTXO qualifies for the
+	// operator's free refresh window; the round FSM remains the fail-closed
+	// zero-fee enforcer at seal time.
+	AllowFreeAssetOnly bool
 }
 
 // MessageType returns the message type identifier for logging and debugging.
@@ -657,6 +665,10 @@ type SelectAndLockAssetVTXOsRequest struct {
 
 	// MaxInputs bounds how many asset VTXOs may be merged in one transfer.
 	MaxInputs int
+
+	// Outpoints optionally pins exact live asset VTXOs to lock instead of
+	// running wallet coin selection.
+	Outpoints []wire.OutPoint
 }
 
 // MessageType returns the message type identifier for logging and debugging.

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"testing"
 	"time"
@@ -159,7 +160,17 @@ func TestRoundAssetDepositCheckpoint(t *testing.T) {
 	spender, err := depositStore.AssetDepositRound(ctx, "alice-1")
 	require.NoError(t, err)
 	require.Equal(t, roundID.String(), spender)
+	spender, roundStatus, err := depositStore.AssetDepositRoundStatus(
+		ctx, "alice-1",
+	)
+	require.NoError(t, err)
+	require.Equal(t, roundID.String(), spender)
+	require.Equal(t, RoundStatusInputSigSent, roundStatus)
 
+	// The round has no confirmation height until it confirms.
+	height, err := depositStore.AssetDepositRoundHeight(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Zero(t, height)
 	restored, restoredState, err := roundStore.FetchState(ctx, roundID)
 	require.NoError(t, err)
 	require.Len(t, restored.Intents.Boarding, 1)
@@ -224,4 +235,76 @@ func TestRoundAssetDepositRequiresSignature(t *testing.T) {
 	spender, err := depositStore.AssetDepositRound(ctx, "alice-1")
 	require.NoError(t, err)
 	require.Empty(t, spender)
+}
+
+// TestAssetDepositRoundHeight checks that the height of the round that spends a
+// deposit is zero until the round confirms, and then its confirmation height.
+func TestAssetDepositRoundHeight(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	roundStore, baseDB := newRoundStoreForTest(t)
+	depositStore := &AssetDepositStore{
+		TransactionExecutor: NewTransactionExecutor(
+			baseDB, func(tx *sql.Tx) *sqlc.Queries {
+				return baseDB.WithTx(tx)
+			}, btclog.Disabled,
+		),
+		now: time.Now,
+	}
+	deposit := confirmTestAssetDeposit(t, depositStore, "alice-1")
+
+	height, err := depositStore.AssetDepositRoundHeight(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Zero(t, height)
+
+	boarding, err := deposit.RoundBoarding()
+	require.NoError(t, err)
+	intent, err := round.NewAssetBoardingIntent(
+		boarding, &chaincfg.RegressionNetParams,
+	)
+	require.NoError(t, err)
+	signer, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	sig, err := schnorr.Sign(signer, chainhash.HashB([]byte("input")))
+	require.NoError(t, err)
+
+	roundID := testRoundIDDB("asset-deposit-height")
+	testRound := createTestRound(t, roundID)
+	testRound.Intents.Boarding = []round.BoardingIntent{intent}
+	state := &round.InputSigSentState{
+		RoundID:     roundID,
+		ClientTrees: make(map[round.SignerKey]*tree.Tree),
+		InputSigs: []*types.BoardingInputSignature{{
+			InputIndex:      2,
+			Outpoint:        intent.Outpoint,
+			ClientSignature: sig,
+		}},
+	}
+	require.NoError(t, roundStore.CommitState(ctx, testRound, state))
+
+	// A signed round has no confirmation height yet.
+	height, err = depositStore.AssetDepositRoundHeight(ctx, "alice-1")
+	require.NoError(t, err)
+	require.Zero(t, height)
+
+	require.NoError(
+		t,
+		baseDB.FinalizeRound(
+			ctx, sqlc.FinalizeRoundParams{
+				RoundID:        roundID.String(),
+				CommitmentTxid: bytes.Repeat([]byte{1}, 32),
+				ConfirmationHeight: sql.NullInt32{
+					Int32: 321,
+					Valid: true,
+				},
+				ConfirmationBlockHash: bytes.Repeat(
+					[]byte{2}, 32,
+				),
+			},
+		),
+	)
+	height, err = depositStore.AssetDepositRoundHeight(ctx, "alice-1")
+	require.NoError(t, err)
+	require.EqualValues(t, 321, height)
 }

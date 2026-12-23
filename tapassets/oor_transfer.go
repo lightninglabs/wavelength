@@ -309,7 +309,7 @@ func (r *OORTransferRequest) validate() error {
 				return fmt.Errorf("asset input %d piece %d is "+
 					"incomplete", idx, pieceIdx)
 			}
-			err := validateOORPathCapacity(piece.ProofPath)
+			err := ValidateOORPathCapacity(piece.ProofPath)
 			if err != nil {
 				return fmt.Errorf("asset input %d piece %d: %w",
 					idx, pieceIdx, err)
@@ -1213,10 +1213,10 @@ func oorChildSources(sources []*assetSpendSource, committed *commitResult,
 	return children, nil
 }
 
-// validateOORPathCapacity checks that a piece's proof path can take the
+// ValidateOORPathCapacity checks that a piece's proof path can take the
 // checkpoint and Ark transitions. tap-sdk enforces the exact bounds; this
 // refuses a path that has no room before anything is committed.
-func validateOORPathCapacity(path *customanchor.ProofPath) error {
+func ValidateOORPathCapacity(path *customanchor.ProofPath) error {
 	if len(path.Steps)+2 > customanchor.ProofPathMaxDepth {
 		return fmt.Errorf("%w: %d unconfirmed steps", ErrOORProofLimit,
 			len(path.Steps))

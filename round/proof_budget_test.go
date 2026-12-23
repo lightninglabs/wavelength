@@ -217,10 +217,10 @@ func TestRefreshProofBudgetIncludesBoarding(t *testing.T) {
 			},
 		),
 	)
-	same, err := h.actor.findRefreshRound(h.ctx, 1)
+	same, err := h.actor.findRefreshRound(h.ctx, 1, "")
 	require.NoError(t, err)
 	require.Same(t, r, same)
-	_, err = h.actor.findRefreshRound(h.ctx, 2)
+	_, err = h.actor.findRefreshRound(h.ctx, 2, "")
 	require.ErrorIs(t, err, errRefreshRoundBusy)
 	require.Len(t, h.queryState(), 1)
 }
@@ -310,7 +310,7 @@ func TestRefreshWaitsOnlyForUnsealedRounds(t *testing.T) {
 				FSM: &fsm,
 				Key: key,
 			}
-			_, err := h.actor.findRefreshRound(h.ctx, 32)
+			_, err := h.actor.findRefreshRound(h.ctx, 32, "")
 			switch state.(type) {
 			case *IntentSentState, *QuoteReceivedState,
 				*RoundJoinedState:

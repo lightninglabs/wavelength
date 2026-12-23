@@ -53,7 +53,9 @@ func TestRuntimePreservesAcceptedReservation(t *testing.T) {
 	require.ErrorContains(t, err, "already negotiating")
 	before, err := hub.runtime.Funding().ExpectedFundingOutput(pendingID)
 	require.NoError(t, err)
-	require.ErrorContains(
+	// A redelivered open is consumed without an error, so an at-least-once
+	// dispatcher does not retry it.
+	require.NoError(
 		t,
 		hub.runtime.HandlePeerMessage(
 			t.Context(), &lnwire.OpenChannel{
@@ -61,7 +63,6 @@ func TestRuntimePreservesAcceptedReservation(t *testing.T) {
 			},
 			hub.peer,
 		),
-		"already negotiating",
 	)
 	require.ErrorContains(
 		t,
@@ -209,9 +210,10 @@ func TestRuntimeRejectsCrossPeerMessages(t *testing.T) {
 	require.Error(
 		t,
 		hub.runtime.HandleChannelReestablish(
-			&lnwire.ChannelReestablish{
+			t.Context(), &lnwire.ChannelReestablish{
 				ChanID: channelID,
 			},
+			false,
 			attacker,
 			func(*chanstate.OpenChannel) (LinkConfig, error) {
 				t.Fatal(

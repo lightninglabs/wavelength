@@ -23,6 +23,12 @@ ON CONFLICT (outpoint_hash, outpoint_index) DO UPDATE SET
 DELETE FROM spending_reservations
 WHERE outpoint_hash = $1 AND outpoint_index = $2;
 
+-- name: GetSpendingReservationOwner :one
+-- GetSpendingReservationOwner returns the owner kind and owner id recorded for
+-- one reserved outpoint.
+SELECT owner_kind, owner_id FROM spending_reservations
+WHERE outpoint_hash = $1 AND outpoint_index = $2;
+
 -- name: ListSpendingReservationOutpoints :many
 -- ListSpendingReservationOutpoints returns every reserved outpoint. Used by
 -- the startup sweep to build the set of live reservations.

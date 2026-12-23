@@ -89,9 +89,14 @@ type assetDepositStore interface {
 	MarkAssetDepositConfirmedLeaves(context.Context, string,
 		[]db.AssetDepositLeaf, uint32) error
 
+	RefreshAssetDepositProofs(context.Context, string,
+		[]db.AssetDepositLeaf, uint32) error
+
 	SetAssetDepositError(context.Context, string, string) error
 
-	AssetDepositRound(context.Context, string) (string, error)
+	AssetDepositRoundStatus(context.Context, string) (string, string, error)
+
+	AssetDepositRoundHeight(context.Context, string) (uint32, error)
 }
 
 // assetDepositService creates direct Taproot Assets V2 boarding addresses,
@@ -128,6 +133,18 @@ type assetDepositService struct {
 	claimer        assetClaimer
 	broadcastClaim claimBroadcaster
 	reserveClaim   claimReserver
+
+	// untrackClaim stops txconfirm tracking a claim that lost to its
+	// round. Without it, the retired claim's transaction is left to
+	// txconfirm until the process exits.
+	untrackClaim claimUntracker
+
+	// dropClaimTransfer removes the asset engine's pending transfer of a
+	// claim that lost to its round. The engine cannot cancel a transfer,
+	// so without it the transfer stays recorded, is followed on every
+	// restart and counts as unconfirmed, though it can never confirm. It
+	// fails with db.ErrAssetTransferAdvanced for a transfer past pending.
+	dropClaimTransfer claimTransferDropper
 
 	// bestBlockHash checks the block a claim confirmed in against the
 	// best chain. Without it, the block the backend reports is trusted.
@@ -170,33 +187,38 @@ type assetDepositConfig struct {
 	claimer          assetClaimer
 	broadcastClaim   claimBroadcaster
 	reserveClaim     claimReserver
+	untrackClaim     claimUntracker
 	bestBlockHash    blockHashReader
+
+	dropClaimTransfer claimTransferDropper
 }
 
 // newAssetDepositService returns a deposit service over its dependencies.
 func newAssetDepositService(cfg *assetDepositConfig) *assetDepositService {
 	return &assetDepositService{
-		log:              cfg.log,
-		store:            cfg.store,
-		backend:          cfg.backend,
-		journal:          cfg.journal,
-		deriveOwnerKey:   cfg.deriveOwnerKey,
-		courierAddr:      cfg.courierAddr,
-		addressesEnabled: cfg.addressesEnabled,
-		syncReceives:     cfg.syncReceives,
-		signSigHashNone:  cfg.signSigHashNone,
-		trustGroup:       cfg.trustGroup,
-		terms:            cfg.terms,
-		quoteBoardingFee: cfg.quoteBoardingFee,
-		chainParams:      cfg.chainParams,
-		registerBoarding: cfg.registerBoarding,
-		claims:           cfg.claims,
-		claimer:          cfg.claimer,
-		broadcastClaim:   cfg.broadcastClaim,
-		reserveClaim:     cfg.reserveClaim,
-		bestBlockHash:    cfg.bestBlockHash,
-		trackedClaims:    make(map[chainhash.Hash]struct{}),
-		poll:             make(chan struct{}, 1),
+		log:               cfg.log,
+		store:             cfg.store,
+		backend:           cfg.backend,
+		journal:           cfg.journal,
+		deriveOwnerKey:    cfg.deriveOwnerKey,
+		courierAddr:       cfg.courierAddr,
+		addressesEnabled:  cfg.addressesEnabled,
+		syncReceives:      cfg.syncReceives,
+		signSigHashNone:   cfg.signSigHashNone,
+		trustGroup:        cfg.trustGroup,
+		terms:             cfg.terms,
+		quoteBoardingFee:  cfg.quoteBoardingFee,
+		chainParams:       cfg.chainParams,
+		registerBoarding:  cfg.registerBoarding,
+		claims:            cfg.claims,
+		claimer:           cfg.claimer,
+		broadcastClaim:    cfg.broadcastClaim,
+		reserveClaim:      cfg.reserveClaim,
+		untrackClaim:      cfg.untrackClaim,
+		dropClaimTransfer: cfg.dropClaimTransfer,
+		bestBlockHash:     cfg.bestBlockHash,
+		trackedClaims:     make(map[chainhash.Hash]struct{}),
+		poll:              make(chan struct{}, 1),
 	}
 }
 
@@ -247,7 +269,7 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 			"deposit %s is %s, not confirmed", requestID,
 			deposit.Status)
 	}
-	roundID, err := d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "load asset deposit "+
 			"round: %v", err)
@@ -265,6 +287,11 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 		return nil, status.Errorf(codes.FailedPrecondition, "asset "+
 			"deposit %s is claimed by %s", requestID,
 			claim.ClaimTxid)
+	}
+
+	deposit, err = d.refreshBoardingProofs(ctx, deposit)
+	if err != nil {
+		return nil, err
 	}
 
 	terms := d.terms()
@@ -322,11 +349,71 @@ func (d *assetDepositService) Board(ctx context.Context, requestID string) (
 	return deposit, nil
 }
 
+// refreshBoardingProofs returns the deposit with the asset backend's current
+// proofs and confirmation height, and stores them when they differ from the
+// row's. The proofs stored at confirmation name the block the deposit
+// confirmed in; after a reorganization moves it to another block they no
+// longer verify, and every boarding attempt that sent them would fail the
+// same way. Storing them matters too: a restored round rebuilds its boarding
+// intent from the deposit row, so the row must hold the proofs the round was
+// registered with.
+func (d *assetDepositService) refreshBoardingProofs(ctx context.Context,
+	deposit *db.AssetDeposit) (*db.AssetDeposit, error) {
+
+	current, err := d.withCurrentProof(ctx, deposit)
+	if err != nil {
+		return nil, err
+	}
+	if sameConfirmedProofs(deposit, current) {
+		return current, nil
+	}
+
+	err = d.store.RefreshAssetDepositProofs(
+		ctx, deposit.Request.RequestID, current.EffectiveLeaves(),
+		current.ConfirmedHeight,
+	)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "store current "+
+			"proofs of asset deposit %s: %v",
+			deposit.Request.RequestID, err)
+	}
+	d.log.InfoS(ctx, "Refreshed asset deposit proofs before boarding",
+		slog.String("request_id", deposit.Request.RequestID),
+		slog.Int("stored_height", int(deposit.ConfirmedHeight)),
+		slog.Int("current_height", int(current.ConfirmedHeight)),
+	)
+
+	return current, nil
+}
+
+// sameConfirmedProofs reports whether two views of a deposit carry the same
+// confirmation height and leaf proofs.
+func sameConfirmedProofs(a, b *db.AssetDeposit) bool {
+	if a.ConfirmedHeight != b.ConfirmedHeight {
+		return false
+	}
+
+	aLeaves, bLeaves := a.EffectiveLeaves(), b.EffectiveLeaves()
+	if len(aLeaves) != len(bLeaves) {
+		return false
+	}
+	for idx := range aLeaves {
+		aProof, bProof := aLeaves[idx].ProofFile, bLeaves[idx].ProofFile
+		if !bytes.Equal(aProof, bProof) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Round returns the round that spends a deposit, or an empty ID.
 func (d *assetDepositService) Round(ctx context.Context, requestID string) (
 	string, error) {
 
-	return d.store.AssetDepositRound(ctx, requestID)
+	roundID, _, err := d.store.AssetDepositRoundStatus(ctx, requestID)
+
+	return roundID, err
 }
 
 // List returns every deposit.
@@ -504,10 +591,19 @@ func (d *assetDepositService) recordError(ctx context.Context, requestID string,
 // direct deposit case), it returns (value - fee, 0, true) for single-output
 // boarding. Returns (0, 0, false) if value cannot cover the carrier floor and
 // round fee.
+//
+// It also returns false when the effective carrier floor is not positive,
+// which happens only when the operator advertises no dust limit, VTXO
+// minimum, or asset floor. Boarding with that floor would create an asset
+// VTXO whose carrier is below dust, so it fails closed as the out-of-round
+// path does.
 func boardingAmounts(terms *types.OperatorTerms,
 	value, roundFee btcutil.Amount) (btcutil.Amount, btcutil.Amount, bool) {
 
 	assetFloor := terms.EffectiveAssetCarrierFloor()
+	if assetFloor <= 0 {
+		return 0, 0, false
+	}
 	fee := max(roundFee, terms.MinOperatorFee)
 	if value < assetFloor+fee {
 		return 0, 0, false

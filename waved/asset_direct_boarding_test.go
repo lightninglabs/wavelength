@@ -391,6 +391,58 @@ func TestAssetVTXOUnrollDestinationLifecycle(t *testing.T) {
 	require.Equal(t, otherValidDest, resolved)
 }
 
+// TestAssetVTXOClaimerPinsDefaultDestination checks that the default exit
+// address a claim falls back to is pinned to the VTXO. The claim journal binds
+// the first attempt's destination, so a config change must not reach a later
+// attempt, and an Unroll naming another address must be refused once the
+// claim is journaled.
+func TestAssetVTXOClaimerPinsDefaultDestination(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newDepositFixture(t)
+	op := wire.OutPoint{Hash: chainhash.Hash{0xab}, Index: 1}
+
+	defaultAddr := "taprt1qfirstdefault"
+	claimer := &assetVTXOClaimer{
+		destStore: f.journal,
+		defaultExitAddr: func(context.Context, string) (string, error) {
+			return defaultAddr, nil
+		},
+	}
+
+	dest, err := claimer.resolveDestinationAddress(ctx, op, f.assetRef)
+	require.NoError(t, err)
+	require.Equal(t, "taprt1qfirstdefault", dest)
+
+	// The operator changes the configured default. The next attempt of
+	// the same claim still resolves the pinned address.
+	defaultAddr = "taprt1qseconddefault"
+	dest, err = claimer.resolveDestinationAddress(ctx, op, f.assetRef)
+	require.NoError(t, err)
+	require.Equal(t, "taprt1qfirstdefault", dest)
+
+	// Once the claim is journaled, an Unroll naming another address is
+	// refused against the pinned destination.
+	rpcServer := &RPCServer{server: &Server{
+		assetJournal: f.journal,
+		assetClaimer: &groupTrustingClaimer{
+			claimer: &fakeAssetClaimer{
+				journaled: true,
+			},
+		},
+	}}
+	err = rpcServer.persistAssetVTXOUnrollDestination(
+		ctx, op, testExternalV2Dest,
+	)
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.NoError(
+		t, rpcServer.persistAssetVTXOUnrollDestination(
+			ctx, op, "taprt1qfirstdefault",
+		),
+	)
+}
+
 // TestAssetVTXOClaimerVHTLCFailsPermanentlyWithoutDestination verifies that a
 // non-standard racing vHTLC recovery exit without a destination fails
 // permanently instead of parking while the counterparty's refund matures.

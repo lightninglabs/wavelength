@@ -64,7 +64,13 @@ type Querier interface {
 	// activity. Callers delete these first to satisfy the activity_entries foreign
 	// key without weakening it for ordinary lifecycle rows.
 	DeleteActivityEventsByCanonicalID(ctx context.Context, canonicalID string) error
+	// DeleteAssetDepositClaim removes a pending claim. A claim that confirmed
+	// stays.
+	DeleteAssetDepositClaim(ctx context.Context, requestID string) (int64, error)
 	DeleteAssetEngineProof(ctx context.Context, arg DeleteAssetEngineProofParams) error
+	// DeleteAssetEngineTransferInState removes a recorded transfer that is still
+	// in the given state. A transfer in any other state is left alone.
+	DeleteAssetEngineTransferInState(ctx context.Context, arg DeleteAssetEngineTransferInStateParams) (int64, error)
 	DeleteClientTreeTxids(ctx context.Context, arg DeleteClientTreeTxidsParams) error
 	DeleteManualExitOptions(ctx context.Context, arg DeleteManualExitOptionsParams) error
 	DeleteOORPackageCheckpoints(ctx context.Context, sessionID []byte) error
@@ -162,6 +168,7 @@ type Querier interface {
 	// Incoming snapshots cannot contribute outgoing input or retry diagnostics.
 	GetOOROutgoingStatusSnapshot(ctx context.Context, sessionID []byte) (OorSessionRegistry, error)
 	GetOORPackage(ctx context.Context, sessionID []byte) (OorPackage, error)
+	GetOORPackageAssetTransfer(ctx context.Context, sessionID []byte) ([]byte, error)
 	GetOORPackageByOutpoint(ctx context.Context, arg GetOORPackageByOutpointParams) (GetOORPackageByOutpointRow, error)
 	GetOORPackageByOutpointAndKind(ctx context.Context, arg GetOORPackageByOutpointAndKindParams) (GetOORPackageByOutpointAndKindRow, error)
 	GetOORRecipientCursor(ctx context.Context, recipientPkScript []byte) (OorRecipientCursor, error)
@@ -185,6 +192,9 @@ type Querier interface {
 	GetRoundClientTree(ctx context.Context, arg GetRoundClientTreeParams) (RoundClientTree, error)
 	GetRoundClientTrees(ctx context.Context, roundID string) ([]RoundClientTree, error)
 	GetRoundVtxoRequests(ctx context.Context, roundID string) ([]RoundVtxoRequest, error)
+	// GetSpendingReservationOwner returns the owner kind and owner id recorded for
+	// one reserved outpoint.
+	GetSpendingReservationOwner(ctx context.Context, arg GetSpendingReservationOwnerParams) (GetSpendingReservationOwnerRow, error)
 	// Returns cumulative Ark protocol fees paid to the operator (fees_paid
 	// account only). Does not include L1 chain/miner fees (onchain_fees).
 	GetTotalOperatorFeesPaid(ctx context.Context) (int64, error)
@@ -257,6 +267,7 @@ type Querier interface {
 	InsertIdempotentOwnedReceiveScript(ctx context.Context, arg InsertIdempotentOwnedReceiveScriptParams) (int64, error)
 	InsertMacaroonRootKey(ctx context.Context, arg InsertMacaroonRootKeyParams) error
 	InsertOORDispatchAttempt(ctx context.Context, arg InsertOORDispatchAttemptParams) error
+	InsertOORPackageAssetTransfer(ctx context.Context, arg InsertOORPackageAssetTransferParams) error
 	InsertOORPackageCheckpoint(ctx context.Context, arg InsertOORPackageCheckpointParams) error
 	// Round queries.
 	InsertRound(ctx context.Context, arg InsertRoundParams) error
@@ -622,6 +633,11 @@ type Querier interface {
 	// Removed internal activity has no replay rows and cannot reappear here.
 	ReadCurrentActivityEvents(ctx context.Context, arg ReadCurrentActivityEventsParams) ([]ReadCurrentActivityEventsRow, error)
 	RecordArkFundingSignature(ctx context.Context, arg RecordArkFundingSignatureParams) (int64, error)
+	// RefreshAssetDepositProofs replaces a confirmed deposit's proofs and
+	// confirmation height with the asset backend's current ones, which change
+	// when a reorganization moves the deposit to another block. Only a confirmed
+	// deposit moves.
+	RefreshAssetDepositProofs(ctx context.Context, arg RefreshAssetDepositProofsParams) (int64, error)
 	RenewOwnedReceiveScriptRegistration(ctx context.Context, arg RenewOwnedReceiveScriptRegistrationParams) (int64, error)
 	// RepairCreditReceivePollCapActivity narrowly reopens an inbound credit
 	// receive that an older client marked terminal after exhausting its local poll

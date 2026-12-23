@@ -1,6 +1,8 @@
 package arkchannel
 
 import (
+	"errors"
+
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -64,6 +66,31 @@ type OORFinalized struct {
 }
 
 func (*OORFinalized) eventSealed() {}
+
+// ErrActionNotReady is returned by an action handler that cannot finish yet
+// but has nothing to undo, such as an activation waiting for an lnd link. An
+// inline caller that just recorded an event leaves the action pending and
+// carries on, since its own protocol may wait for the same condition. A resume
+// replay reports it, so the worker retries and re-reads the row each time
+// instead of waiting inside the action.
+var ErrActionNotReady = errors.New("channel action not ready")
+
+// ErrOORPostPONRFailure means the funding OOR failed after its point of no
+// return. The source is no longer safe to release, but the channel-policy
+// output has not been proven to exist, so the channel stays at its commit gate
+// until the outcome is resolved.
+var ErrOORPostPONRFailure = errors.New("channel OOR failed after point of no " +
+	"return")
+
+// OORUnresolved records that the prepared funding OOR failed after the
+// operator co-signed it. The failure proves neither a releasable source nor a
+// finalized channel-policy output, so it parks the commit gate instead of
+// releasing or activating anything.
+type OORUnresolved struct {
+	SessionID [32]byte
+}
+
+func (*OORUnresolved) eventSealed() {}
 
 // RecoveryPackageInstalled records that one endpoint installed and watches the
 // complete source ancestry and OOR package chain.
@@ -175,6 +202,22 @@ type CooperativeClosePublished struct {
 
 func (*CooperativeClosePublished) eventSealed() {}
 
+// ErrCooperativeCloseFailedPrePONR means the cooperative-close OOR failed
+// before the operator co-signed it. The channel-policy VTXO is then provably
+// unspent, so the channel can fall back to force close instead of waiting for
+// the source batch to expire.
+var ErrCooperativeCloseFailedPrePONR = errors.New("cooperative close OOR " +
+	"failed before point of no return")
+
+// CooperativeCloseFailed records local OOR evidence that the authorized
+// cooperative close failed before its point of no return. The fixed close
+// session cannot be retried, so the channel falls back to materialization.
+type CooperativeCloseFailed struct {
+	TxID chainhash.Hash
+}
+
+func (*CooperativeCloseFailed) eventSealed() {}
+
 // CooperativeCloseFinalized records that one endpoint archived its lnd
 // channel after the OOR close finalized.
 type CooperativeCloseFinalized struct{}
@@ -212,6 +255,11 @@ func (*NegotiateFunding) actionSealed() {}
 type CommitOOR struct {
 	Terms  Terms
 	Source VTXOBinding
+
+	// Unresolved is set once a post-PONR failure was recorded. The replay
+	// then only re-observes the session, and a failure that is still
+	// unresolved is not reported again.
+	Unresolved bool
 }
 
 func (*CommitOOR) actionSealed() {}
@@ -236,8 +284,11 @@ type AbortOOR struct {
 func (*AbortOOR) actionSealed() {}
 
 // ActivateChannel asks the virtual notifier to confirm the backing to lnd.
+// The funder also replays the activation barrier with its peer, so
+// activation never depends on the call that committed the OOR.
 type ActivateChannel struct {
 	Terms   Terms
+	Source  VTXOBinding
 	Backing Backing
 }
 

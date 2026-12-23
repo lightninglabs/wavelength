@@ -631,8 +631,16 @@ func isUnknownWalletOutput(err error) bool {
 	// text in the message, while the underlying RPC status is unchanged.
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
 		rpcStatus, ok := status.FromError(cause)
-		if ok && rpcStatus.Code() == codes.Unknown &&
-			rpcStatus.Message() == wtxmgr.ErrUnknownOutput.Error() {
+		if !ok || rpcStatus.Code() != codes.Unknown {
+			continue
+		}
+
+		// lnd's mapLeaseError wraps the wallet error with a legacy
+		// sentinel. Both have the same text and gRPC preserves only
+		// the combined message.
+		miss := wtxmgr.ErrUnknownOutput.Error()
+		switch rpcStatus.Message() {
+		case miss, miss + ": " + miss:
 			return true
 		}
 	}

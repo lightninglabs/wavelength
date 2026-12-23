@@ -60,12 +60,26 @@ func (d *AssetDeposit) RoundBoarding() (*round.AssetBoarding, error) {
 	return boarding, nil
 }
 
+// RoundStatusInputSigSent is the status of a round the client has signed and
+// checkpointed but not yet seen confirm.
+const RoundStatusInputSigSent = "input_sig_sent"
+
 // AssetDepositRound returns the ID of the round that spends a deposit, or an
 // empty ID when no round that has not failed took it.
 func (s *AssetDepositStore) AssetDepositRound(ctx context.Context,
 	requestID string) (string, error) {
 
-	var roundID string
+	roundID, _, err := s.AssetDepositRoundStatus(ctx, requestID)
+
+	return roundID, err
+}
+
+// AssetDepositRoundStatus returns the ID and status of the round that spends
+// a deposit, or empty strings when no round that has not failed took it.
+func (s *AssetDepositStore) AssetDepositRoundStatus(ctx context.Context,
+	requestID string) (string, string, error) {
+
+	var roundID, status string
 	err := s.ExecTx(ctx, ReadTxOption(), func(q *sqlc.Queries) error {
 		row, err := q.GetAssetDepositRound(ctx, requestID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -74,12 +88,39 @@ func (s *AssetDepositStore) AssetDepositRound(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		roundID = row.RoundID
+		roundID, status = row.RoundID, row.Status
 
 		return nil
 	})
 
-	return roundID, err
+	return roundID, status, err
+}
+
+// AssetDepositRoundHeight returns the block height at which the round that
+// spends a deposit confirmed its commitment, or zero when no such round took
+// the deposit or it has not confirmed.
+func (s *AssetDepositStore) AssetDepositRoundHeight(ctx context.Context,
+	requestID string) (uint32, error) {
+
+	var height uint32
+	err := s.ExecTx(ctx, ReadTxOption(), func(q *sqlc.Queries) error {
+		row, err := q.GetAssetDepositRound(ctx, requestID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.ConfirmationHeight.Valid &&
+			row.ConfirmationHeight.Int32 > 0 {
+
+			height = uint32(row.ConfirmationHeight.Int32)
+		}
+
+		return nil
+	})
+
+	return height, err
 }
 
 // insertRoundAssetDeposit links the deposit an asset boarding intent spends

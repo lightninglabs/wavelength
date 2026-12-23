@@ -668,7 +668,20 @@ func (c *Client) newPolicyScope(ctx context.Context, scope TaprootScriptScope,
 	if !matched {
 		return nil, fmt.Errorf("policy does not match pkScript")
 	}
-	key, err := proofOwnerPubKey(scope.PkScript, c.signer)
+	lookupScript := scope.PkScript
+	if len(scope.SignerScript) > 0 {
+		policyPk, err := policy.PkScript()
+		if err != nil {
+			return nil, fmt.Errorf("derive policy pkScript: %w",
+				err)
+		}
+		if !bytes.Equal(scope.SignerScript, policyPk) {
+			return nil, fmt.Errorf("signer script does not match " +
+				"policy")
+		}
+		lookupScript = scope.SignerScript
+	}
+	key, err := proofOwnerPubKey(lookupScript, c.signer)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +708,7 @@ func (c *Client) newPolicyScope(ctx context.Context, scope TaprootScriptScope,
 		return nil, err
 	}
 	sig, err := schnorrSigOverMessage(
-		ctx, message, scope.PkScript, c.signer,
+		ctx, message, lookupScript, c.signer,
 	)
 	if err != nil {
 		return nil, err

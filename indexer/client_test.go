@@ -777,3 +777,101 @@ func TestBuildListVTXOsByScriptsTaprootRequestSignerScript(t *testing.T) {
 	digest := chainhash.TaggedHash(proofTag(), proof.Message)
 	require.True(t, sig.Verify(digest[:], key.PubKey()))
 }
+
+// TestPolicyScopeSignerScript verifies that newPolicyScope resolves and signs
+// using SignerScript when set while committing to the composed PkScript in
+// both the returned ScriptScope and the signed proof message.
+func TestPolicyScopeSignerScript(t *testing.T) {
+	t.Parallel()
+
+	owner, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	template, err := arkscript.StandardVTXOTemplate(
+		owner.PubKey(), operator.PubKey(), 144,
+	)
+	require.NoError(t, err)
+	compiled, err := template.Compile()
+	require.NoError(t, err)
+	uncomposedScript, err := template.PkScript()
+	require.NoError(t, err)
+
+	assetRoot := chainhash.HashH([]byte("policy-scope-signer-script"))
+	composed, err := arkscript.ComposeWithSiblingRoot(compiled, assetRoot)
+	require.NoError(t, err)
+	composedScript, err := composed.PkScript()
+	require.NoError(t, err)
+	require.NotEqual(t, uncomposedScript, composedScript)
+
+	policyBytes, err := template.Encode()
+	require.NoError(t, err)
+
+	signer := &scriptAwareSigner{
+		expectedScript: uncomposedScript,
+		key:            owner,
+	}
+	client := New(
+		&recordingRPCClient{}, signer, "test-server", "client:test",
+		fn.None[btclog.Logger](),
+	)
+
+	scope, err := client.newPolicyScope(
+		t.Context(), TaprootScriptScope{
+			PkScript:         composedScript,
+			SignerScript:     uncomposedScript,
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: &assetRoot,
+		}, purposeListVTXOsByScripts,
+	)
+	require.NoError(t, err)
+	require.Equal(t, composedScript, scope.PkScript)
+	require.Equal(t, [][]byte{uncomposedScript}, signer.seenPubScripts)
+	require.Equal(t, [][]byte{uncomposedScript}, signer.seenSigScripts)
+
+	proof := scope.GetTaprootSchnorr()
+	require.NotNil(t, proof)
+
+	var (
+		decodedPkScript []byte
+		decodedOwner    []byte
+		decodedPolicy   []byte
+		decodedRoot     [32]byte
+	)
+	stream, err := tlv.NewStream(
+		tlv.MakePrimitiveRecord(proofTLVTypePkScript, &decodedPkScript),
+		tlv.MakePrimitiveRecord(proofTLVTypeOwnerPubKey, &decodedOwner),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypePolicyTemplate, &decodedPolicy,
+		),
+		tlv.MakePrimitiveRecord(
+			proofTLVTypeTaprootAssetRoot, &decodedRoot,
+		),
+	)
+	require.NoError(t, err)
+	require.NoError(t, stream.DecodeP2P(bytes.NewReader(proof.Message)))
+	require.Equal(t, composedScript, decodedPkScript)
+	require.Equal(t, owner.PubKey().SerializeCompressed(), decodedOwner)
+	require.Equal(t, policyBytes, decodedPolicy)
+	require.Equal(t, [32]byte(assetRoot), decodedRoot)
+
+	sig, err := schnorr.ParseSignature(proof.Sig64)
+	require.NoError(t, err)
+	digest := chainhash.TaggedHash(proofTag(), proof.Message)
+	require.True(t, sig.Verify(digest[:], owner.PubKey()))
+
+	// A SignerScript that does not match policy.PkScript() is rejected.
+	badSigner := append([]byte(nil), uncomposedScript...)
+	badSigner[len(badSigner)-1] ^= 0x01
+	_, err = client.newPolicyScope(
+		t.Context(),
+		TaprootScriptScope{
+			PkScript:         composedScript,
+			SignerScript:     badSigner,
+			PolicyTemplate:   policyBytes,
+			TaprootAssetRoot: &assetRoot,
+		}, purposeListVTXOsByScripts,
+	)
+	require.ErrorContains(t, err, "signer script does not match policy")
+}

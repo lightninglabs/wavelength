@@ -89,6 +89,9 @@ func (s *LiveState) ProcessEvent(ctx context.Context, event VTXOEvent,
 
 	case *criticalRefreshEvent:
 		s.LastCheckedHeight = evt.Height
+		if s.VTXO.TaprootAssetRoot != nil {
+			return &VTXOStateTransition{NextState: s}, nil
+		}
 
 		return s.autoRefreshTransition(evt.Height, false, env), nil
 
@@ -1838,7 +1841,8 @@ func (s *ExpiredState) ProcessEvent(ctx context.Context, event VTXOEvent,
 			), nil
 		}
 
-		if !env.ExpiryConfig.canAutoRefresh(s.VTXO, evt.Height) {
+		if s.VTXO.TaprootAssetRoot != nil ||
+			!env.ExpiryConfig.canAutoRefresh(s.VTXO, evt.Height) {
 			return &VTXOStateTransition{NextState: s}, nil
 		}
 

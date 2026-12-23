@@ -67,19 +67,13 @@ func (r *RPCServer) getIndexedVTXOByPkScript(ctx context.Context,
 
 	queryClient := r.server.indexer
 	policyAuthorized := len(req.PolicyTemplate) != 0
-	var policy *arkscript.PolicyTemplate
+	policy, assetRoot, err := parseIndexedPolicyAndAssetRoot(req)
+	if err != nil {
+		return nil, err
+	}
 	var exitDelay uint32
+	var signerScript []byte
 	if policyAuthorized {
-		var err error
-		policy, err = arkscript.DecodePolicyTemplate(
-			req.PolicyTemplate,
-		)
-		if err != nil || !policy.MatchesPkScript(req.PkScript) {
-			return nil, status.Error(
-				codes.InvalidArgument,
-				"policy does not match pk_script",
-			)
-		}
 		// Standard outputs use the persisted receive-script signer. Its
 		// owner may differ from the daemon identity. Custom queries use
 		// the identity participant, as in the existing policy API.
@@ -99,6 +93,16 @@ func (r *RPCServer) getIndexedVTXOByPkScript(ctx context.Context,
 				)
 			}
 			queryClient = queryClient.WithSigner(factory(key))
+		} else if assetRoot != nil {
+			// Owned receive scripts are keyed by the uncomposed
+			// policy script, while the query and proof commit to
+			// the composed asset output script.
+			signerScript, err = policy.PkScript()
+			if err != nil {
+				return nil, status.Errorf(codes.Internal,
+					"derive uncomposed policy script: %v",
+					err)
+			}
 		}
 	}
 
@@ -113,11 +117,12 @@ func (r *RPCServer) getIndexedVTXOByPkScript(ctx context.Context,
 	}
 
 	scope := indexer.TaprootScriptScope{
-		PkScript:       append([]byte(nil), req.PkScript...),
-		PolicyTemplate: append([]byte(nil), req.PolicyTemplate...),
+		PkScript:         append([]byte(nil), req.PkScript...),
+		SignerScript:     signerScript,
+		PolicyTemplate:   append([]byte(nil), req.PolicyTemplate...),
+		TaprootAssetRoot: assetRoot,
 	}
 	var resp *arkrpc.ListVTXOsByScriptsResponse
-	var err error
 	if req.WaitForMatchMs > 0 {
 		if len(statusFilter) != 1 {
 			return nil, status.Error(
@@ -308,6 +313,53 @@ type authenticatedIndexedExpiry struct {
 	exitDelay   uint32
 }
 
+// parseIndexedPolicyAndAssetRoot validates the optional policy_template and
+// taproot_asset_root fields on GetIndexedVTXOByPkScriptRequest and checks that
+// the decoded policy matches req.PkScript (composed with assetRoot when set).
+func parseIndexedPolicyAndAssetRoot(
+	req *waverpc.GetIndexedVTXOByPkScriptRequest) (
+	*arkscript.PolicyTemplate, *chainhash.Hash, error) {
+
+	if len(req.PolicyTemplate) == 0 {
+		if len(req.TaprootAssetRoot) > 0 {
+			return nil, nil, status.Error(
+				codes.InvalidArgument,
+				"taproot_asset_root requires policy_template",
+			)
+		}
+
+		return nil, nil, nil
+	}
+
+	assetRoot, err := parseOptionalTaprootAssetRoot(req.TaprootAssetRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	policy, err := arkscript.DecodePolicyTemplate(req.PolicyTemplate)
+	if err != nil {
+		return nil, nil, status.Error(
+			codes.InvalidArgument,
+			"policy does not match pk_script",
+		)
+	}
+
+	matched := policy.MatchesPkScript(req.PkScript)
+	if assetRoot != nil {
+		matched = policy.MatchesComposedPkScript(
+			req.PkScript, *assetRoot,
+		)
+	}
+	if !matched {
+		return nil, nil, status.Error(
+			codes.InvalidArgument,
+			"policy does not match pk_script",
+		)
+	}
+
+	return policy, assetRoot, nil
+}
+
 // indexedPolicyExitDelay returns the script-bound VTXO exit delay when the
 // caller supplied a matching standard policy. Without one, zero means that
 // indexed expiry posture cannot be classified.
@@ -459,6 +511,11 @@ func indexedVTXOToProto(vtxo *arkrpc.VTXO, verified authenticatedIndexedExpiry,
 		}
 	}
 
+	var assetRootHex string
+	if rawRoot := vtxo.GetTaprootAssetRoot(); len(rawRoot) > 0 {
+		assetRootHex = fmt.Sprintf("%x", rawRoot)
+	}
+
 	return &waverpc.VTXO{
 		Outpoint:       fmt.Sprintf("%s:%d", txid, outpoint.GetVout()),
 		AmountSat:      int64(vtxo.GetValueSat()),
@@ -475,6 +532,9 @@ func indexedVTXOToProto(vtxo *arkrpc.VTXO, verified authenticatedIndexedExpiry,
 		),
 		SpentByTxid: spentByTxid,
 		ExpiryInfo:  expiryInfo,
+		AssetRef:    vtxo.GetTaprootAssetRef(),
+		AssetAmount: vtxo.GetTaprootAssetAmount(),
+		AssetRoot:   assetRootHex,
 	}, nil
 }
 

@@ -75,7 +75,7 @@ type OutgoingPaymentPreparation struct {
 	ReservedSCID  uint64
 }
 
-// PaymentBridgeCoordinator is the narrow swapserver-owned public Lightning
+// PaymentBridgeCoordinator is the narrow swap-server-owned public Lightning
 // boundary exposed to one authenticated private channel endpoint.
 type PaymentBridgeCoordinator interface {
 	PrepareOutgoingPayment(context.Context, [33]byte, string,
@@ -1136,6 +1136,11 @@ func (s *PeerRPCServer) CooperativeClose(ctx context.Context,
 		settlement, err := s.cfg.Close.CompleteCooperativeClose(
 			ctx, id, closeReq, template.Proposal(),
 		)
+		if errors.Is(err, ErrCooperativeCloseRejected) {
+			return nil, status.Error(
+				codes.FailedPrecondition, err.Error(),
+			)
+		}
 		if err != nil {
 			return nil, err
 		}

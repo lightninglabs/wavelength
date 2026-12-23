@@ -65,6 +65,88 @@ func saveVTXOWithStatus(t *testing.T, store *db.VTXOPersistenceStore,
 	return desc
 }
 
+// saveAssetVTXOWithStatus persists an asset VTXO in the given status. Only
+// the asset root matters to the leave callers; the remaining asset fields are
+// filled so the row reads back as a well-formed asset descriptor.
+func saveAssetVTXOWithStatus(t *testing.T, store *db.VTXOPersistenceStore,
+	hashByte byte, status vtxo.VTXOStatus) *vtxo.Descriptor {
+
+	t.Helper()
+
+	desc := newRefreshEstimateVTXO(t, hashByte, 50_000, 900)
+	desc.TaprootAssetRoot = &chainhash.Hash{0x01}
+	desc.TaprootAssetRef = "asset"
+	desc.TaprootAssetAmount = 10
+	desc.TaprootAssetSealedPackage = []byte{0x01}
+
+	var err error
+	desc.PkScript, err = desc.EffectivePkScript()
+	require.NoError(t, err)
+	require.NoError(t, store.SaveVTXO(t.Context(), desc))
+
+	desc.Status = status
+	require.NoError(
+		t,
+		store.UpdateVTXOStatus(
+			t.Context(), desc.Outpoint, status,
+		),
+	)
+
+	return desc
+}
+
+// TestLeaveCallersSkipAssetVTXOs asserts the leave callers refuse an asset
+// VTXO up front. Both reserve without AllowAssetTransition, so the FSM refuses
+// the asset VTXO; admitting it made a leave of every VTXO, or a sweep-all,
+// fail whole as soon as one asset VTXO was live.
+func TestLeaveCallersSkipAssetVTXOs(t *testing.T) {
+	t.Parallel()
+
+	r, store := newLeaveAdmissionServer(t)
+
+	plain := saveVTXOWithStatus(t, store, 0x61, vtxo.VTXOStatusLive)
+	asset := saveAssetVTXOWithStatus(t, store, 0x62, vtxo.VTXOStatusLive)
+	expired := saveAssetVTXOWithStatus(
+		t, store, 0x63, vtxo.VTXOStatusExpired,
+	)
+	all := []wire.OutPoint{
+		plain.Outpoint, asset.Outpoint, expired.Outpoint,
+	}
+
+	// A leave of every VTXO keeps the Bitcoin VTXO and counts both asset
+	// VTXOs as skipped.
+	admitted, skipped, err := r.admitLeaveTargets(t.Context(), all, false)
+	require.NoError(t, err)
+	require.Equal(t, []wire.OutPoint{plain.Outpoint}, admitted)
+	require.Equal(t, 2, skipped)
+
+	// A leave naming an asset VTXO is told why it can't be served.
+	for _, desc := range []*vtxo.Descriptor{asset, expired} {
+		_, _, err = r.admitLeaveTargets(
+			t.Context(), []wire.OutPoint{desc.Outpoint}, true,
+		)
+		require.Error(t, err)
+		require.Equal(t, codes.FailedPrecondition, status.Code(err))
+		require.ErrorContains(
+			t, err, vtxo.ErrAssetVTXORequiresTransition.Error(),
+		)
+	}
+
+	// A committed asset VTXO still reports what holds it.
+	committed := saveAssetVTXOWithStatus(
+		t, store, 0x64, vtxo.VTXOStatusForfeiting,
+	)
+	_, _, err = r.admitLeaveTargets(
+		t.Context(), []wire.OutPoint{committed.Outpoint}, true,
+	)
+	require.ErrorContains(t, err, "already committed to a round")
+
+	// A sweep-all forfeits only the Bitcoin VTXO.
+	targets, err := r.sweepAllTargets(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []wire.OutPoint{plain.Outpoint}, targets)
+}
+
 // TestAdmitLeaveTargetsStrictRejectsCommitted is the regression guard for
 // wavelength#577: a second leave naming a VTXO already committed to a round
 // must be refused with an actionable error, not with the VTXO manager's raw
