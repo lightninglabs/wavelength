@@ -196,6 +196,7 @@ stateDiagram-v2
 | Close | 144 blocks before the forced exit | A phone runs in the background only now and then. |
 | Life left when opening | 144 blocks before that close | A channel should not close right after it opens. Older VTXOs stay out until they are refreshed. |
 | History when opening | room for the opening and the closing transfer | The operator refuses a transfer whose history is too long. |
+| Operator key when opening | every VTXO under the channel's own key | Recovery accepts one operator key per channel. After a key rotation, older VTXOs stay out until they are refreshed. |
 | Replace a used-up channel | less than a tenth is spendable | Only when the wallet can fund the next one. |
 | Retry after a failure | 10 minutes | A hub that refuses is not asked at every pass. |
 
@@ -259,6 +260,9 @@ sequenceDiagram
   preview can be minutes old. It waits for a channel that is still opening and
   for a payout that is on its way. It never waits for money that is going on
   chain, because that takes days.
+- While the daemon has no manager yet, `FreeWalletFunds` returns `Unavailable` in
+  automatic mode. A payment that continues as a swap after a cold start in the
+  background then waits for the app.
 - The manager then takes no step for a minute. A swap reserves its coins a few
   seconds after it was accepted, and the next channel must not take them first.
 - If the hub does not answer within a minute, the send fails and nothing was
@@ -314,8 +318,10 @@ the system started the app in the background.
   background maintenance refreshes, until the app is shown again.
 - The wallet registers the payout address before it opens a channel, for 30
   days. It registers again for the next channel, but at most once a day. A
-  window refuses the operator's answer to a new registration, so without this
-  the close would wait for the app.
+  window refuses the operator's answer to a new registration, so it never asks
+  for one. If the registration is missing, for example because the operator
+  changed its key, the close waits for the app and the window returns
+  `needs_foreground`.
 
 The system decides when an app gets a window, so this is not a guarantee. If no
 window and no session comes in that day, the money goes on chain and stays the

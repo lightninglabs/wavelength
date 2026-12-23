@@ -184,7 +184,7 @@ func (a *arkChannelRecoveryArchive) buildRecoveryPackage(ctx context.Context,
 		return arkchannel.RecoveryPackage{}, fmt.Errorf("Ark channel " +
 			"source root metadata incomplete")
 	}
-	if _, err := channelOperatorKey(expectedOperator, roots); err != nil {
+	if _, err := ChannelOperatorKey(expectedOperator, roots); err != nil {
 		return arkchannel.RecoveryPackage{}, err
 	}
 	// A sender persists the finalized package by session ID but does not
@@ -701,9 +701,9 @@ func (a *arkChannelRecoveryArchive) loadSourceRoots(ctx context.Context,
 	return roots, nil
 }
 
-// channelOperatorKey verifies that the channel and all roots share one Ark
+// ChannelOperatorKey verifies that the channel and all roots share one Ark
 // operator under BIP-340 x-only key semantics.
-func channelOperatorKey(expectedOperator [33]byte,
+func ChannelOperatorKey(expectedOperator [33]byte,
 	roots []*vtxo.Descriptor) (*btcec.PublicKey, error) {
 
 	operatorKey, err := btcec.ParsePubKey(expectedOperator[:])

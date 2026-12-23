@@ -8,14 +8,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/arkchannel/oorbridge"
+	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/oor"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 )
 
@@ -89,7 +92,9 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 		return arkchannel.VTXOBinding{}, err
 	}
 	target := terms.Capacity + backingFee
-	selected, err := s.selectArkChannelCoins(ctx, target, operatorTerms)
+	selected, err := s.selectArkChannelCoins(
+		ctx, target, terms, operatorTerms,
+	)
 	if err != nil {
 		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
 			"channel VTXOs: %w", err)
@@ -253,10 +258,17 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 
 // selectArkChannelCoins picks the wallet's coins for a new channel. The caller
 // still has to reserve them. A coin can have arrived since the channel was
-// planned, so this checks again that the operator would accept the close.
+// planned, so this checks again that the channel could be recovered from the
+// coins and that the operator would accept the close.
 func (s *Server) selectArkChannelCoins(ctx context.Context,
-	funding btcutil.Amount, terms *types.OperatorTerms) ([]wire.OutPoint,
-	error) {
+	funding btcutil.Amount, channel arkchannel.Terms,
+	terms *types.OperatorTerms) ([]wire.OutPoint, error) {
+
+	operatorKey, err := btcec.ParsePubKey(channel.VTXO.ArkOperatorKey[:])
+	if err != nil {
+		return nil, fmt.Errorf("parse channel operator key: %w", err)
+	}
+	operator := newOperatorID(operatorKey)
 
 	coins, err := s.channelCoins(ctx, true)
 	if err != nil {
@@ -264,7 +276,8 @@ func (s *Server) selectArkChannelCoins(ctx context.Context,
 	}
 	maxHistory := int64(terms.MaxOORLineageVBytes)
 	coins = slices.DeleteFunc(coins, func(coin autoCoin) bool {
-		return !leavesRoomToClose([]autoCoin{coin}, maxHistory)
+		return coin.operator != operator ||
+			!leavesRoomToClose([]autoCoin{coin}, maxHistory)
 	})
 	selected, err := selectChannelCoins(
 		coins, funding, terms.MinVTXOAmountFloor(),
@@ -286,8 +299,9 @@ func (s *Server) selectArkChannelCoins(ctx context.Context,
 
 // validateArkChannelSourceLifetime admits only inputs whose earliest batch
 // expiry leaves the native runtime's full materialization allowance and safety
-// margin. Durable signing snapshots omit batch expiry, so admission reloads
-// each exact input from the VTXO store and reads the current backend tip.
+// margin, and that recovery accepts under the channel's operator key. Durable
+// signing snapshots omit batch expiry, so admission reloads each exact input
+// from the VTXO store and reads the current backend tip.
 func (s *Server) validateArkChannelSourceLifetime(ctx context.Context,
 	terms arkchannel.Terms, inputs []oor.TransferInput) error {
 
@@ -309,6 +323,7 @@ func (s *Server) channelSourceAdmissionHeight(ctx context.Context,
 			"required")
 	}
 	expiry := int32(math.MaxInt32)
+	sources := make([]*vtxo.Descriptor, 0, len(inputs))
 	for _, input := range inputs {
 		if input.VTXO == nil {
 			return 0, fmt.Errorf("Ark channel source VTXO is " +
@@ -320,6 +335,17 @@ func (s *Server) channelSourceAdmissionHeight(ctx context.Context,
 				input.VTXO.Outpoint, err)
 		}
 		expiry = min(expiry, saved.BatchExpiry)
+		sources = append(sources, saved)
+	}
+
+	// The recovery export runs only after the coins are spent, and rejects
+	// sources under another operator key. Make its check while the coins
+	// can still go back to the wallet.
+	if _, err := channelruntime.ChannelOperatorKey(
+		terms.VTXO.ArkOperatorKey, sources,
+	); err != nil {
+		return 0, fmt.Errorf("%w: %w", arkchannel.ErrSourceInadmissible,
+			err)
 	}
 	if s.chainBackend == nil {
 		return 0, fmt.Errorf("Ark channel source chain backend is " +

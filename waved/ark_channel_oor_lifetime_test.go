@@ -137,6 +137,8 @@ func newSourceLifetimeFixture(t *testing.T,
 	)
 	require.NoError(t, err)
 	backend := &sourceLifetimeBackend{height: 859}
+	var operatorKey [33]byte
+	copy(operatorKey[:], operator.PubKey().SerializeCompressed())
 
 	return &sourceLifetimeFixture{
 		server: &Server{
@@ -145,7 +147,8 @@ func newSourceLifetimeFixture(t *testing.T,
 		},
 		terms: arkchannel.Terms{
 			VTXO: arkchannel.VTXOTerms{
-				FunderDelay: 100,
+				ArkOperatorKey: operatorKey,
+				FunderDelay:    100,
 			},
 		},
 		backend: backend, operator: operator.PubKey(),
@@ -339,6 +342,52 @@ func TestArkChannelSourceLifetimeUsesExactInputs(t *testing.T) {
 			)
 			require.Equal(t, 2, fixture.backend.calls)
 		})
+	}
+}
+
+// TestArkChannelSourceOperatorKey verifies that funding is refused while the
+// coins can still go back if recovery would reject their operator keys, and
+// that recovery's tolerance for the key's parity applies here too.
+func TestArkChannelSourceOperatorKey(t *testing.T) {
+	t.Parallel()
+
+	fixture := newSourceLifetimeFixture(t, 1000)
+	other, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	store := fixture.server.vtxoStore
+	validate := func(outpoints ...wire.OutPoint) error {
+		inputs, err := BuildTransferInputs(
+			t.Context(), store, outpoints,
+		)
+		require.NoError(t, err)
+
+		return fixture.server.validateArkChannelSourceLifetime(
+			t.Context(), fixture.terms, inputs,
+		)
+	}
+	save := func(tag byte, key *btcec.PublicKey) wire.OutPoint {
+		coin, _ := newSendOORTestVTXO(t, key, tag, 100_000)
+		require.NoError(t, store.SaveVTXO(t.Context(), coin))
+
+		return coin.Outpoint
+	}
+	current := fixture.inputs[0].VTXO.Outpoint
+	opposite := save(62, oppositeParity(t, fixture.operator))
+	rotated := save(63, other.PubKey())
+
+	require.NoError(t, validate(current, opposite))
+	for _, outpoints := range [][]wire.OutPoint{
+		{
+			rotated,
+		},
+		{
+			current, rotated,
+		},
+	} {
+		require.ErrorIs(
+			t, validate(outpoints...),
+			arkchannel.ErrSourceInadmissible,
+		)
 	}
 }
 

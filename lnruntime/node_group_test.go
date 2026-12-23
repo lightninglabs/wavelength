@@ -180,6 +180,48 @@ func TestNativeNodeGroupRetiredPeerFunding(t *testing.T) {
 func TestNativePaymentWaitsForReestablishment(t *testing.T) {
 	t.Parallel()
 
+	node, intents := newDownLinkNode(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	hash := (&lntypes.Preimage{43}).Hash()
+	_, err := node.PayInvoiceResult(ctx, intents.record, hash, 1_000)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = node.Runtime().Payments().ControlTower().FetchPayment(
+		t.Context(), hash,
+	)
+	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+}
+
+// TestNativePaymentStopsWaitingForClosedChannel verifies that a payment whose
+// channel starts to close before the payment gets its HTLC ends as not started,
+// instead of waiting for a link that never comes back.
+func TestNativePaymentStopsWaitingForClosedChannel(t *testing.T) {
+	t.Parallel()
+
+	node, intents := newDownLinkNode(t)
+	stale := intents.record
+	hash := (&lntypes.Preimage{45}).Hash()
+	for _, phase := range []arkchannel.Phase{
+		arkchannel.PhaseCoopClosing, arkchannel.PhaseMaterializing,
+		arkchannel.PhaseClosed,
+	} {
+		intents.record.Snapshot.Phase = phase
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		_, err := node.PayInvoiceResult(ctx, stale, hash, 1_000)
+		cancel()
+		var notStarted *PaymentNotStartedError
+		require.ErrorAs(t, err, &notStarted)
+		require.ErrorContains(t, err, "not active")
+		_, _, err = node.WaitPayment(t.Context(), hash)
+		require.ErrorAs(t, err, &notStarted)
+	}
+}
+
+// newDownLinkNode returns a node with one stored active channel whose peer is
+// offline, so that the channel has no link.
+func newDownLinkNode(t *testing.T) (*NativeNode, *staticIntentSource) {
+	t.Helper()
+
 	terms, source, clientKey, hubKey := statusPollChannel(t)
 	backing := statusPollBacking(t, terms, source, clientKey, hubKey)
 	db, err := clientdb.OpenChannelDB(t.TempDir())
@@ -189,24 +231,19 @@ func TestNativePaymentWaitsForReestablishment(t *testing.T) {
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, group.Stop()) })
-	cfg := groupTestNodeConfig(t, hubKey)
-	cfg.RemoteNodeKey = clientKey.PubKey()
-	node, err := group.NewNode(cfg)
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	hash := (&lntypes.Preimage{43}).Hash()
-	_, err = node.PayInvoiceResult(ctx, arkchannel.Record{
+	intents := &staticIntentSource{record: arkchannel.Record{
 		Snapshot: arkchannel.Snapshot{
 			Terms: terms, Source: &source, Backing: &backing,
 			Phase: arkchannel.PhaseActive,
 		},
-	}, hash, 1_000)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	_, err = node.Runtime().Payments().ControlTower().FetchPayment(
-		t.Context(), hash,
-	)
-	require.ErrorIs(t, err, paymentsdb.ErrPaymentNotInitiated)
+	}}
+	cfg := groupTestNodeConfig(t, hubKey)
+	cfg.RemoteNodeKey = clientKey.PubKey()
+	cfg.Intents = intents
+	node, err := group.NewNode(cfg)
+	require.NoError(t, err)
+
+	return node, intents
 }
 
 // TestNativePaymentProbeIgnoresDownLink proves a no-new-attempt probe learns
@@ -215,25 +252,8 @@ func TestNativePaymentWaitsForReestablishment(t *testing.T) {
 func TestNativePaymentProbeIgnoresDownLink(t *testing.T) {
 	t.Parallel()
 
-	terms, source, clientKey, hubKey := statusPollChannel(t)
-	backing := statusPollBacking(t, terms, source, clientKey, hubKey)
-	db, err := clientdb.OpenChannelDB(t.TempDir())
-	require.NoError(t, err)
-	group, err := NewNativeNodeGroup(
-		db, (&staticIntentSource{}).FindByPendingChannelID,
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, group.Stop()) })
-	cfg := groupTestNodeConfig(t, hubKey)
-	cfg.RemoteNodeKey = clientKey.PubKey()
-	node, err := group.NewNode(cfg)
-	require.NoError(t, err)
-	record := arkchannel.Record{
-		Snapshot: arkchannel.Snapshot{
-			Terms: terms, Source: &source, Backing: &backing,
-			Phase: arkchannel.PhaseActive,
-		},
-	}
+	node, intents := newDownLinkNode(t)
+	record := intents.record
 	hash := (&lntypes.Preimage{44}).Hash()
 	tower := node.Runtime().Payments().ControlTower()
 
@@ -242,7 +262,7 @@ func TestNativePaymentProbeIgnoresDownLink(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, err = node.PayInvoiceResultBefore(ctx, record, hash, 1_000, 1)
+	_, err := node.PayInvoiceResultBefore(ctx, record, hash, 1_000, 1)
 	require.Less(t, time.Since(start), 5*time.Second)
 	var notStarted *PaymentNotStartedError
 	require.ErrorAs(t, err, &notStarted)

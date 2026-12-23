@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lnruntime"
+	mailboxpb "github.com/lightninglabs/wavelength/mailbox/pb"
 	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/stretchr/testify/require"
@@ -97,9 +97,7 @@ func (h *autoHarness) saveCoin(t *testing.T, outpoint wire.OutPoint,
 	amount btcutil.Amount, coinStatus vtxo.VTXOStatus) *vtxo.Descriptor {
 
 	t.Helper()
-	operator, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
-	desc, _ := newSendOORTestVTXO(t, operator.PubKey(), 0x92, amount)
+	desc, _ := newSendOORTestVTXO(t, h.operator, 0x92, amount)
 	desc.Outpoint = outpoint
 	desc.BatchExpiry = autoTestHeight + 2_016
 
@@ -316,6 +314,37 @@ func TestFreeWalletFundsKeepsChannel(t *testing.T) {
 	}
 }
 
+// TestFreeWalletFundsBeforeManager verifies that a send waits while the daemon
+// has no manager yet and the automatic channel may hold the money. Every other
+// wallet spends its VTXOs right away.
+func TestFreeWalletFundsBeforeManager(t *testing.T) {
+	t.Parallel()
+
+	h := newAutoHarness(t)
+	h.server.arkChannelAuto = nil
+	h.server.cfg.Swap.ArkChannelMailbox = struct {
+		mailboxpb.MailboxServiceClient
+	}{}
+	rpc := &RPCServer{server: h.server}
+	free := func(mode arkchannel.Mode) codes.Code {
+		require.NoError(
+			t,
+			h.server.arkChannelStore.SetMode(
+				t.Context(), mode,
+			),
+		)
+
+		return status.Code(rpc.FreeWalletFunds(t.Context(), 50_000))
+	}
+	require.Equal(t, codes.OK, free(arkchannel.ModeManual))
+	require.Equal(t, codes.Unavailable, free(arkchannel.ModeAutomatic))
+	require.Equal(t, codes.Unavailable, free(arkchannel.ModeClosing))
+
+	// This daemon never gets a manager, so there is nothing to wait for.
+	h.server.cfg.Swap.ArkChannelMailbox = nil
+	require.Equal(t, codes.OK, free(arkchannel.ModeAutomatic))
+}
+
 // TestListArkChannelPayouts verifies what a send may count on in each phase.
 func TestListArkChannelPayouts(t *testing.T) {
 	t.Parallel()
@@ -332,7 +361,11 @@ func TestListArkChannelPayouts(t *testing.T) {
 		// close is signed.
 		hub, payout btcutil.Amount
 		arrived     bool
-		want        []ArkChannelPayout
+
+		// change adjusts the stored channel.
+		change func(*arkchannel.Snapshot)
+		want   []ArkChannelPayout
+		code   codes.Code
 	}{
 		{
 			name: "opening", phase: arkchannel.PhaseNegotiating,
@@ -346,6 +379,27 @@ func TestListArkChannelPayouts(t *testing.T) {
 			// The wallet still has the coins.
 			name:  "nothing reserved",
 			phase: arkchannel.PhaseRequested,
+			change: func(s *arkchannel.Snapshot) {
+				s.Source = nil
+			},
+		},
+		{
+			// The coins may be reserved, or still in the wallet if
+			// the attempt died right after it began.
+			name:  "reserving",
+			phase: arkchannel.PhaseRequested,
+			change: func(s *arkchannel.Snapshot) {
+				s.Source = nil
+				s.OORPreparationStarted = true
+			},
+			code: codes.Unavailable,
+		},
+		{
+			name:  "coins given back",
+			phase: arkchannel.PhaseCancelling,
+			change: func(s *arkchannel.Snapshot) {
+				s.OORAborted = true
+			},
 		},
 		{
 			name: "never used", phase: arkchannel.PhaseActive,
@@ -401,6 +455,9 @@ func TestListArkChannelPayouts(t *testing.T) {
 
 			h, channels := newPayoutHarness(t)
 			channels.setPhase(test.phase, test.payout)
+			if test.change != nil {
+				test.change(&channels.records[0].Snapshot)
+			}
 			id := channels.records[0].Snapshot.Terms.ID
 			h.channel.funds[id] = lnruntime.ClientFunds{
 				Total: funding - test.hub,
@@ -414,7 +471,7 @@ func TestListArkChannelPayouts(t *testing.T) {
 			}
 			rpc := &RPCServer{server: h.server}
 			got, err := rpc.ListArkChannelPayouts(t.Context())
-			require.NoError(t, err)
+			require.Equal(t, test.code, status.Code(err))
 			require.Equal(t, test.want, got)
 
 			// Channels opened by hand never close for a send.
