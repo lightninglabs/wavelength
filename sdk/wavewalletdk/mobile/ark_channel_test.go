@@ -45,9 +45,10 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 		method string
 		req    proto.Message
 	}
-	observed := make(chan observation, 8)
+	observed := make(chan observation, 10)
 	var reject atomic.Bool
 	channelID := sha256.Sum256([]byte("channel"))
+	secondID := sha256.Sum256([]byte("second"))
 	preimage := sha256.Sum256([]byte("preimage"))
 	hash := sha256.Sum256(preimage[:])
 	automatic := arkchannelrpc.AutomaticChannelStatus{
@@ -59,6 +60,21 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 		"Available": true, "Enabled": true, "State": "setting_up",
 		"RequiredBalanceSat": 21000.0,
 	}
+	split := func() []*arkchannelrpc.PaymentPart {
+		return []*arkchannelrpc.PaymentPart{
+			{
+				ChannelId:    channelID[:],
+				ReservedScid: 1,
+				AmountSat:    60,
+			},
+			{
+				ChannelId:    secondID[:],
+				ReservedScid: 2,
+				AmountSat:    41,
+			},
+		}
+	}
+
 	cfg.DaemonConfig.UnaryServerInterceptors = []grpc.UnaryServerInterceptor{
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
 			next grpc.UnaryHandler) (any, error) {
@@ -84,6 +100,13 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 					Preimage: preimage[:], PrivateAmountSat: 101, FeeSat: 1,
 				}
 				switch req.GetPaymentRequest() {
+				case "split":
+					pay.Parts = split()
+
+				case "short-total":
+					pay.Parts = split()
+					pay.Parts[1].AmountSat--
+
 				case "short-id":
 					pay.ChannelId = pay.ChannelId[:1]
 
@@ -245,6 +268,24 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 		}
 		require.Empty(t, observed)
 	})
+	t.Run("split receipt", func(t *testing.T) {
+		reject.Store(false)
+		out, err := PayOnActiveChannel([]byte(`{"Invoice":"split"}`))
+		require.NoError(t, err)
+		require.Contains(t, string(out), `"Parts":`)
+		var receipt wavewalletdk.PayOnActiveChannelResult
+		require.NoError(t, json.Unmarshal(out, &receipt))
+		require.Equal(t, []wavewalletdk.ChannelPaymentPart{
+			{
+				ChannelID: hex.EncodeToString(channelID[:]),
+				AmountSat: 60,
+			},
+			{
+				ChannelID: hex.EncodeToString(secondID[:]),
+				AmountSat: 41,
+			},
+		}, receipt.Parts)
+	})
 	t.Run("malformed replies", func(t *testing.T) {
 		reject.Store(false)
 		out, err := PromoteVTXO(
@@ -256,6 +297,7 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 		require.ErrorContains(t, err, "invalid channel ID")
 		for invoice, wantErr := range map[string]string{
 			"empty-reply":    "invalid channel ID",
+			"short-total":    "do not cover",
 			"short-id":       "invalid channel ID",
 			"short-preimage": "invalid settlement proof",
 			"short-hash":     "invalid settlement proof",

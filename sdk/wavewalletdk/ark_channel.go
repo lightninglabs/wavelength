@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
+	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 )
 
@@ -36,13 +38,23 @@ type PayOnActiveChannelRequest struct {
 }
 
 // PayOnActiveChannelResult reports the settled payment. IDs and the proof of
-// payment are hex encoded.
+// payment are hex encoded. For split payments ChannelID is the first
+// channel and Parts accounts for the complete debit including the fee.
+//
+//nolint:tagliatelle // Preserve the published gomobile PascalCase keys.
 type PayOnActiveChannelResult struct {
 	PaymentHash      string
 	Preimage         string
 	ChannelID        string
 	PrivateAmountSat int64
 	FeeSat           int64
+	Parts            []ChannelPaymentPart `json:",omitempty"`
+}
+
+// ChannelPaymentPart reports one channel's contribution to a settled payment.
+type ChannelPaymentPart struct {
+	ChannelID string
+	AmountSat int64
 }
 
 // channelRPC selects the authenticated daemon connection, including embedded
@@ -115,11 +127,40 @@ func (c *Client) PayOnActiveChannel(ctx context.Context,
 			"settlement proof")
 	}
 
+	var parts []ChannelPaymentPart
+	if len(resp.GetParts()) > 0 {
+		split, err := lnruntime.PaymentPartsFromRPC(resp.GetParts())
+		if err != nil {
+			return nil, err
+		}
+		if err := arkchannel.ValidatePaymentParts(
+			split,
+			btcutil.Amount(
+				resp.GetPrivateAmountSat(),
+			),
+		); err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(split[0].ChannelID[:], resp.GetChannelId()) {
+			return nil, errors.New("inconsistent first channel")
+		}
+
+		for _, part := range split {
+			parts = append(parts, ChannelPaymentPart{
+				ChannelID: hex.EncodeToString(
+					part.ChannelID[:],
+				),
+				AmountSat: int64(part.Amount),
+			})
+		}
+	}
+
 	return &PayOnActiveChannelResult{
 		PaymentHash:      hex.EncodeToString(resp.GetPaymentHash()),
 		Preimage:         hex.EncodeToString(resp.GetPreimage()),
 		ChannelID:        hex.EncodeToString(resp.GetChannelId()),
 		PrivateAmountSat: resp.GetPrivateAmountSat(),
 		FeeSat:           resp.GetFeeSat(),
+		Parts:            parts,
 	}, nil
 }

@@ -23,7 +23,7 @@ through the ordinary vHTLC flow and later promote its wallet funds.
 
 The signed invoice fixes what a channel payment pays. The client reads the
 payment hash and amount from it, and the caller supplies the fee cap. The hub
-picks the channel and quotes the fee. The client compares that reply with the
+selects the channels and quotes one fee. The client compares that reply with the
 invoice before it offers an HTLC:
 
 ```mermaid
@@ -33,13 +33,13 @@ sequenceDiagram
     participant P as Payee
 
     C->>C: Decode invoice: hash, amount
-    C->>H: PreparePayment(invoice, max fee)
-    H-->>C: hash, private amount, fee, channel
+    C->>H: PreparePayment(invoice, max fee, liquidity)
+    H-->>C: hash, private amount, fee, channels
     C->>C: hash matches, fee <= max fee,<br/>private amount = amount + fee
     alt mismatch
         C->>H: CancelPayment, no HTLC offered
     else match
-        C->>H: HTLC for private amount under hash
+        C->>H: One HTLC per selected channel under the same hash
         H->>P: Pay invoice
         P-->>H: Preimage
         H-->>C: Settle with the same preimage
@@ -50,12 +50,34 @@ Channel HTLCs carry whole satoshis, so a sub-satoshi invoice amount rounds up.
 An amountless invoice cannot be paid on a channel, because the hub protocol has
 no field for an amount chosen by the payer.
 
+### Paying one invoice across channels
+
+Use `wavecli channel pay <bolt11> --max-fee-sat 1000` or the existing
+`PayLightningInvoice` RPC. With a compatible hub, the wallet offers the
+spendable balances of up to 16 active links to that hub. Channel reserves
+and commitment costs reduce the available amount. If the invoice plus one
+fee fits a channel, it uses just that channel. Otherwise the hub prepares
+a multi-part payment (MPP) on the private links.
+
+For example, two 200,000 sat channels can pay a 300,000 sat invoice with
+a 1,000 sat fee when each has at least 150,500 sat available. The wallet
+checks the quote against the invoice and fee limit. Each part uses the
+same payment hash, private payment address and 301,000 sat total. The hub
+waits for the complete agreed set before paying the public invoice. One
+preimage settles the hold across both links. The result includes every
+contribution in `parts` and the first channel in `channel_id`.
+
+The plan is fixed at preparation. A failed link can cause the payment to
+fail even if other links later gain liquidity. An RPC timeout leaves the
+outcome uncertain. Never send a replacement payment on another rail while
+the original payment is unresolved. Receiving still uses one channel.
+
 ### Quoting before the user confirms
 
 `QuotePayment` returns the hub's current fee for an invoice. It creates no hold
 invoice, holds no liquidity, and writes nothing, so a wallet can call it for
-every preview. The client checks its own channel first and asks the hub only if
-the channel can carry the invoice amount.
+every preview. The client checks its live links first and asks the hub only if
+their combined spendable balance covers the invoice amount.
 
 The quote is not a commitment. `PreparePayment` prices the payment again, and
 the client accepts that price only within the fee cap the user confirmed. A hub
@@ -343,9 +365,9 @@ then could it replace the per-frame mailbox and ingress receipts. It would
 not replace durable Ark commands, lnd's circuit database, or chain watches
 while a device sleeps.
 
-**Forwarding.** The swap server's public lnd is reached through RPC; its
-private Ark links share a different in-process lnd switch. The payment bridge therefore
-still owns the relationship between two HTLCs, including their hash, nested
+**Forwarding.** The swap server reaches its public lnd through RPC. Its
+private Ark links share a different in-process lnd switch. The payment
+bridge owns the relationship between the two legs, including their hash, nested
 deadlines, and settlement after restart. To remove the bridge, the operator
 would need to host its public and Ark links in the same switch and circuit
 database, with consistent peer identities, channel aliases, fees, and

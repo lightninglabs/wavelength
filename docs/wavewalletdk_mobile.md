@@ -162,7 +162,10 @@ window, so keep a local reminder for the last hours before that point.
 
 `PromoteVTXO` returns `ChannelID`, `Phase`, and `CapacitySat`. Channel pay
 returns `PaymentHash`, `Preimage`, `ChannelID`, `PrivateAmountSat`, and
-`FeeSat`. IDs and preimages are hex strings. Channel receive returns the same
+`FeeSat`. For a split send, `Parts` lists each contribution as
+`{"ChannelID":"<hex>","AmountSat":150500}`. Their sum is `PrivateAmountSat`
+and already includes the fee. The top-level `ChannelID` identifies the first
+part. IDs and preimages are hex strings. Channel receive returns the same
 invoice, entry and receipt reference as `Receive`, with the same deadline
 and uncertainty contract. Never retry a timed-out payment on a different rail.
 Neither receiving nor ordinary prepared sends will implicitly promote funds.

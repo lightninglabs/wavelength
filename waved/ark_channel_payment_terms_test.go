@@ -254,15 +254,19 @@ func TestPayLightningInvoiceDecodesBeforeHub(t *testing.T) {
 	require.Zero(t, peer.calls)
 }
 
-// newPaymentTestController returns a started controller with no channel store,
-// so any lookup past the payment checks would panic.
+// newPaymentTestController provides an empty inventory for the liquidity
+// offer. A lookup of a specific channel after a mismatched reply would panic.
 func newPaymentTestController(t *testing.T,
 	peer lnruntime.ProcessPaymentPeer) *ClientArkChannelController {
 
 	t.Helper()
 
-	endpoint := &channelruntime.Endpoint{}
-	require.NoError(t, endpoint.SetNode(&lnruntime.NativeNode{}))
+	coord, err := arkchannel.NewCoordinator(arkChannelResumeInventory{})
+	require.NoError(t, err)
+	endpoint := channelruntime.NewStubEndpoint(
+		arkchannel.PartyClient, channelruntime.EndpointConfig{},
+		channelruntime.Keys{}, coord, nil, &lnruntime.NativeNode{},
+	)
 
 	return &ClientArkChannelController{
 		Endpoint:    endpoint,

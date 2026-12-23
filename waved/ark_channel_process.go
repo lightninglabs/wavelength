@@ -221,6 +221,7 @@ func (s *arkChannelRPCServer) PayLightningInvoice(ctx context.Context,
 		PrivateAmountSat: int64(result.PrivateAmount),
 		FeeSat:           int64(result.Fee),
 		ChannelId:        result.ChannelID[:],
+		Parts:            lnruntime.PaymentPartsToRPC(result.Parts),
 	}, nil
 }
 

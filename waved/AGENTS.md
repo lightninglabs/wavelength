@@ -389,6 +389,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
 - Explicit opens and payments use `SwapConfig.CheckArkChannels` before
   accessing the channel controller. The SDK checks channel receives before
   reserving a route. Discovery never gates recovery or force-close.
+- `PayLightningInvoice` offers spendable link balances to the hub and
+  checks the returned hash, total and fee before sending. A multi-channel
+  plan uses one native payment with one fixed route per channel. An
+  incomplete hold cannot authorize the public payment.
 - `initArkChannelProcess` starts a dedicated durable `serverconn.Runtime`,
   constructs the native controller, starts its peer-message ingress, and
   publishes all three together under `arkChannelMu`. Only then does
