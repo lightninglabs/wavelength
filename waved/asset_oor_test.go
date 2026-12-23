@@ -1271,11 +1271,23 @@ func (f *testAssetVHTLCFixture) baseReq(
 // service actor and returns a synthetic StartTransferResponse keyed by the
 // prepared Ark transaction id.
 type mockOORStartBehavior struct {
-	lastReq *oor.StartTransferRequest
+	lastReq     *oor.StartTransferRequest
+	pendingKeys map[string]oor.SessionID
 }
 
 func (m *mockOORStartBehavior) Receive(_ context.Context,
 	msg oor.OORDurableMsg) fn.Result[oor.ActorResp] {
+
+	if lookup, ok := msg.(*oor.LookupTransferRequest); ok {
+		if sid, exists := m.pendingKeys[lookup.IdempotencyKey]; exists {
+			return fn.Ok[oor.ActorResp](&oor.LookupTransferResponse{
+				SessionID: sid,
+				Pending:   true,
+			})
+		}
+
+		return fn.Ok[oor.ActorResp](&oor.LookupTransferResponse{})
+	}
 
 	req, ok := msg.(*oor.StartTransferRequest)
 	if !ok {
@@ -2664,5 +2676,139 @@ func TestSendAssetOORCustomInputVHTLCClaimAndRefund(t *testing.T) {
 		require.Equal(t, 1, *leaseCalls)
 		require.Zero(t, walletBehavior.selectCalls)
 		require.Zero(t, oorMock.lastReq.Inputs[0].ReserveEpoch)
+	})
+
+	t.Run("existing_only validation and not-found", func(t *testing.T) {
+		rpcSrv, _, _, _, _, _, _, leaseCalls := setupRPC(
+			t, f.receiverPriv,
+		)
+
+		// existing_only without idempotency_key is InvalidArgument.
+		req := f.baseReq(f.inlineClaimInput())
+		req.ExistingOnly = true
+		req.IdempotencyKey = ""
+		_, err := rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// existing_only with dry_run is InvalidArgument.
+		req.IdempotencyKey = "asset-existing-only-dryrun"
+		req.DryRun = true
+		_, err = rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+		// existing_only with unknown idempotency_key returns NotFound
+		// without leasing a carrier.
+		req.DryRun = false
+		req.IdempotencyKey = "asset-existing-only-missing"
+		_, err = rpcSrv.SendAssetOOR(t.Context(), req)
+		require.Equal(t, codes.NotFound, status.Code(err))
+		require.Zero(t, *leaseCalls)
+	})
+
+	t.Run("existing_only pending and offline replay with carrier sat", func(
+		t *testing.T) {
+
+		rpcSrv, vtxoStore, registryStore, walletBehavior, oorMock, _, _,
+			leaseCalls := setupRPC(t, f.receiverPriv)
+
+		// An in-flight admission in the OOR registry returns
+		// status="pending" instead of NotFound.
+		pendingID := oor.SessionID(
+			chainhash.HashH(
+				[]byte("pending-asset"),
+			),
+		)
+		oorMock.pendingKeys = map[string]oor.SessionID{
+			"asset-pending-key": pendingID,
+		}
+		pendingReq := f.baseReq(f.inlineClaimInput())
+		pendingReq.ExistingOnly = true
+		pendingReq.IdempotencyKey = "asset-pending-key"
+		pendingResp, err := rpcSrv.SendAssetOOR(t.Context(), pendingReq)
+		require.NoError(t, err)
+		require.Equal(t, "pending", pendingResp.GetStatus())
+		require.Equal(t, pendingID.String(), pendingResp.GetSessionId())
+		require.Zero(t, *leaseCalls)
+
+		// Seed a stored Live asset VTXO with valid commitment lineage.
+		commitTxID := chainhash.Hash{0xcc}
+		anc := recoveryTestFragment(commitTxID, 0)
+		anc.TreePath.Root.Outputs = []*wire.TxOut{
+			wire.NewTxOut(f.amountSat, f.composedPk),
+		}
+		leafTxID, err := anc.TreePath.Root.TXID()
+		require.NoError(t, err)
+		claimOp := wire.OutPoint{Hash: leafTxID, Index: 0}
+		walletBehavior.selectResp.SelectedVTXOs[0].Outpoint = claimOp
+		replayDesc := &vtxo.Descriptor{
+			Outpoint:       claimOp,
+			Amount:         btcutil.Amount(f.amountSat),
+			PkScript:       f.composedPk,
+			PolicyTemplate: f.policyTemplate,
+			OperatorKey:    f.operatorPriv.PubKey(),
+			RoundID:        "round-offline-replay",
+			CommitmentTxID: commitTxID,
+			Ancestry: []vtxo.Ancestry{
+				anc,
+			},
+			BatchExpiry:        10_000,
+			RelativeExpiry:     144,
+			CreatedHeight:      100,
+			Status:             vtxo.VTXOStatusLive,
+			TaprootAssetRoot:   &f.assetRoot,
+			TaprootAssetRef:    testAssetOORRef,
+			TaprootAssetAmount: f.assetAmount,
+		}
+		require.NoError(t, vtxoStore.SaveVTXO(t.Context(), replayDesc))
+
+		// A fresh send returns RecipientCarrierSat, and a
+		// subsequent replay succeeds even if operator terms are
+		// unavailable.
+		ci := f.inlineClaimInput()
+		ci.Outpoint = claimOp.String()
+		sendReq := f.baseReq(ci)
+		sendReq.IdempotencyKey = "asset-replay-offline-key"
+		sendResp, err := rpcSrv.SendAssetOOR(t.Context(), sendReq)
+		require.NoError(t, err)
+		require.Positive(t, sendResp.GetRecipientCarrierSat())
+
+		parsedHash, err := chainhash.NewHashFromStr(
+			sendResp.GetSessionId(),
+		)
+		require.NoError(t, err)
+		dispatchData := oorMock.lastReq.DispatchRequestData
+		sessRec := db.OORSessionRegistryRecord{
+			SessionID:           *parsedHash,
+			ActorID:             "oor-test-actor",
+			Direction:           db.OORSessionDirectionOutgoing,
+			Phase:               "complete",
+			IdempotencyKey:      sendReq.GetIdempotencyKey(),
+			DispatchRequestData: dispatchData,
+			CreatedAt:           time.Now(),
+			UpdatedAt:           time.Now(),
+		}
+		require.NoError(
+			t,
+			registryStore.UpsertSession(
+				t.Context(), sessRec,
+			),
+		)
+
+		// Simulate operator terms outage: keyed replay must
+		// still succeed and return RecipientCarrierSat.
+		rpcSrv.server.arkClient = nil
+		replayReq := f.baseReq(ci)
+		replayReq.IdempotencyKey = "asset-replay-offline-key"
+		replayReq.ExistingOnly = true
+		replayResp, err := rpcSrv.SendAssetOOR(t.Context(), replayReq)
+		require.NoError(t, err)
+		require.Equal(t, "submitted", replayResp.GetStatus())
+		require.Equal(
+			t, sendResp.GetSessionId(), replayResp.GetSessionId(),
+		)
+		require.Equal(
+			t, sendResp.GetRecipientCarrierSat(),
+			replayResp.GetRecipientCarrierSat(),
+		)
 	})
 }

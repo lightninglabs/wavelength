@@ -534,11 +534,21 @@ func decodeSourceConflict(raw []byte) (SourceConflict, error) {
 
 func encodeCoopCloseRequest(r CooperativeCloseRequest) ([]byte, error) {
 	initiator := uint8(r.Initiator)
-	stream, err := tlv.NewStream(
+	records := []tlv.Record{
 		tlv.MakePrimitiveRecord(0, &initiator),
 		tlv.MakePrimitiveRecord(2, &r.ClientDeliveryScript),
 		tlv.MakePrimitiveRecord(4, &r.HubDeliveryScript),
-	)
+	}
+
+	// A request without a floor keeps the encoding it had before the field
+	// existed.
+	hubFloor := uint64(r.HubOutputFloor)
+	if hubFloor != 0 {
+		records = append(
+			records, tlv.MakePrimitiveRecord(6, &hubFloor),
+		)
+	}
+	stream, err := tlv.NewStream(records...)
 	if err != nil {
 		return nil, err
 	}
@@ -555,11 +565,13 @@ func decodeCoopCloseRequest(raw []byte) (CooperativeCloseRequest, error) {
 		initiator    uint8
 		clientScript []byte
 		hubScript    []byte
+		hubFloor     uint64
 	)
 	stream, err := tlv.NewStream(
 		tlv.MakePrimitiveRecord(0, &initiator),
 		tlv.MakePrimitiveRecord(2, &clientScript),
 		tlv.MakePrimitiveRecord(4, &hubScript),
+		tlv.MakePrimitiveRecord(6, &hubFloor),
 	)
 	if err != nil {
 		return CooperativeCloseRequest{}, err
@@ -568,10 +580,15 @@ func decodeCoopCloseRequest(raw []byte) (CooperativeCloseRequest, error) {
 		return CooperativeCloseRequest{}, fmt.Errorf("decode "+
 			"cooperative close request: %w", err)
 	}
+	if hubFloor > uint64(btcutil.MaxSatoshi) {
+		return CooperativeCloseRequest{}, fmt.Errorf("hub output " +
+			"floor is out of range")
+	}
 	req := CooperativeCloseRequest{
 		Initiator:            Party(initiator),
 		ClientDeliveryScript: clientScript,
 		HubDeliveryScript:    hubScript,
+		HubOutputFloor:       btcutil.Amount(hubFloor),
 	}
 	if err := req.Validate(); err != nil {
 		return CooperativeCloseRequest{}, err

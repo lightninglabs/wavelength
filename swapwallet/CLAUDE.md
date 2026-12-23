@@ -146,6 +146,28 @@ or terminal activity state clears them.
   for the server's minimum-output rounding, must remain within the explicit
   top-up cap, and is included in `expected_total_outflow_sat` with checked
   arithmetic.
+- **An invoice has one payment owner at a time.** `PrepareSend` previews a
+  channel payment when `Deps.ChannelPayments` can quote one, and a swap
+  otherwise. `Send` stores the pending row, with `rail` set to
+  `SEND_RAIL_CHANNEL`, before it pays (`channel_send.go`). While that marker
+  is on a pending or complete row, no second payment of the hash is accepted.
+  Both `PrepareSend` and `Send` check it, because a preview from before the
+  channel was up can be sent later. Clear it only by handing the row to a swap.
+  The row keeps the fee the user confirmed, and the swap may not exceed it.
+- **Channel transfers are not activity.** `hideChannelTransfers` drops the
+  out-of-round transfers that fund or close the wallet's own channels, by
+  transaction ID from `Deps.ChannelTransfers`. A failed lookup fails the read,
+  because showing them would report money the user never spent.
+- **Every send that spends VTXOs calls `freeFunds` first**
+  (`channel_funds.go`), right before it hands the send to its backend. With the
+  automatic channel on, the channel holds the whole balance, and only this gets
+  it back. Decide at `Send`, not from the preview, which may be minutes old. A
+  preview adds `channelPayouts` when the live coins fall short, and for a sweep.
+  Those coins have no outpoint, so never pass them to a backend.
+- **Never start a swap because a channel payment returned an error.** The HTLC
+  may still be in flight. Only `waved.ErrLightningPaymentFailed` from
+  `ResolveArkChannelPayment` proves that no money moved. The same rule covers
+  a restart, which resumes marked rows and never offers a new HTLC.
 - A pay is **credit-only** (owned solely by the credit projector) when the
   server pins it to credit or `creditCoversSat` (overflow-safe) shows applied
   credit + planned top-up covers the full principal; otherwise it is
@@ -282,6 +304,10 @@ or terminal activity state clears them.
   mid-leave. Confirmed-but-not-yet-boarded UTXOs must NOT inflate
   `confirmed_sat` (issue #502), and adopted-but-not-yet-live VTXOs
   must stay pending inbound until commitment confirmation (issue #542).
+  `channel_sat` and `channel_spendable_sat` carry the wallet's Ark channel
+  money. They must stay out of `confirmed_sat`: swaps and on-chain sends
+  select VTXOs, and reach this money only through `freeFunds`. A wallet
+  total is `confirmed_sat + channel_sat`.
   Optional remote credit enrichment has its own short deadline and degrades to
   the local satoshi snapshot with a warning when unavailable; a stalled credit
   connection must never hold an otherwise valid wallet refresh open

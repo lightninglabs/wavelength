@@ -126,6 +126,8 @@ type DaemonServiceMailboxServer interface {
 	GetUnrollStatus(ctx context.Context, req *GetUnrollStatusRequest) (*GetUnrollStatusResponse, error)
 	// ArmVHTLCRecovery handles ArmVHTLCRecovery.
 	ArmVHTLCRecovery(ctx context.Context, req *ArmVHTLCRecoveryRequest) (*ArmVHTLCRecoveryResponse, error)
+	// CheckInArkAssetSwapReadiness handles CheckInArkAssetSwapReadiness.
+	CheckInArkAssetSwapReadiness(ctx context.Context, req *CheckInArkAssetSwapReadinessRequest) (*CheckInArkAssetSwapReadinessResponse, error)
 	// EscalateVHTLCRecovery handles EscalateVHTLCRecovery.
 	EscalateVHTLCRecovery(ctx context.Context, req *EscalateVHTLCRecoveryRequest) (*EscalateVHTLCRecoveryResponse, error)
 	// CancelVHTLCRecovery handles CancelVHTLCRecovery.
@@ -651,6 +653,16 @@ func RegisterDaemonServiceMailboxServer(r rpc.Router, impl DaemonServiceMailboxS
 		}
 
 		return impl.ArmVHTLCRecovery(ctx, req)
+	})
+	r.Handle("waverpc.DaemonService", "CheckInArkAssetSwapReadiness", func() proto.Message {
+		return &CheckInArkAssetSwapReadinessRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*CheckInArkAssetSwapReadinessRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.CheckInArkAssetSwapReadiness(ctx, req)
 	})
 	r.Handle("waverpc.DaemonService", "EscalateVHTLCRecovery", func() proto.Message {
 		return &EscalateVHTLCRecoveryRequest{}
@@ -1880,6 +1892,29 @@ func (c *DaemonServiceMailboxClient) ArmVHTLCRecovery(ctx context.Context, req *
 	}
 
 	resp := new(ArmVHTLCRecoveryResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// CheckInArkAssetSwapReadiness calls the CheckInArkAssetSwapReadiness RPC.
+func (c *DaemonServiceMailboxClient) CheckInArkAssetSwapReadiness(ctx context.Context, req *CheckInArkAssetSwapReadinessRequest, opts ...rpc.RPCOptions) (*CheckInArkAssetSwapReadinessResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "waverpc.DaemonService",
+		Method:  "CheckInArkAssetSwapReadiness",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(CheckInArkAssetSwapReadinessResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}

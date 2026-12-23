@@ -10,6 +10,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/wavelength/coinselect"
 	"github.com/lightninglabs/wavelength/rpc/swapclientrpc"
+	"github.com/lightninglabs/wavelength/rpc/wavewalletrpc"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -66,6 +67,21 @@ func (c *Client) prepareMaxSend(ctx context.Context, req PrepareSendRequest) (
 		if v.IsLiveBitcoin() {
 			coins = append(coins, btcutil.Amount(v.GetAmountSat()))
 		}
+	}
+
+	// The send gets the automatic channel's money out before it pays.
+	balance, err := c.wallet.Balance(ctx, &wavewalletrpc.BalanceRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("read channel funds: %w", err)
+	}
+	if balance.GetChannelIncomplete() {
+		return nil, status.Error(
+			codes.Unavailable,
+			"part of the balance is not known yet, try again",
+		)
+	}
+	for _, payout := range balance.GetChannelPayoutsSat() {
+		coins = append(coins, btcutil.Amount(payout))
 	}
 	lookup := func(ctx context.Context, amount uint64) (
 		*swapclientrpc.QuotePayResponse, error) {

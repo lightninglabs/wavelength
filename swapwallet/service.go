@@ -5,6 +5,7 @@ package swapwallet
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/lightninglabs/wavelength/rpc/swapclientrpc"
@@ -664,6 +665,25 @@ func (s *Service) fetchBalance(ctx context.Context) (
 		PendingOutSat: bal.GetBoardingPendingSweepSat() +
 			bal.GetVtxoPendingSat() +
 			bal.GetVtxoUnilateralExitSat(),
+
+		// Channel money stays out of confirmed_sat. Swaps and on-chain
+		// sends draw on VTXOs, so a caller sizing one of those must not
+		// count it.
+		ChannelSat:          bal.GetArkChannelSat(),
+		ChannelSpendableSat: bal.GetArkChannelSpendableSat(),
+		ChannelIncomplete:   bal.GetArkChannelIncomplete(),
+	}
+	payouts, err := s.deps.channelPayouts(ctx)
+	if err != nil {
+		s.deps.resolveLog().DebugS(ctx, "Channel payouts not known yet",
+			slog.String("err", err.Error()),
+		)
+		resp.ChannelIncomplete = true
+	}
+	for _, payout := range payouts {
+		resp.ChannelPayoutsSat = append(
+			resp.ChannelPayoutsSat, payout.GetAmountSat(),
+		)
 	}
 
 	if s.deps.SwapService == nil {

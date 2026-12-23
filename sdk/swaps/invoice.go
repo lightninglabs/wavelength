@@ -380,6 +380,51 @@ func (g *InvoiceGenerator) CreateInvoiceWithKeyRouteHintPaths(
 	)
 }
 
+// CreateInArkAssetInvoiceWithKey creates one signed, amountless,
+// route-hint-free BOLT-11 invoice for a same-Ark Taproot Asset receive.
+func (g *InvoiceGenerator) CreateInArkAssetInvoiceWithKey(ctx context.Context,
+	memo string, expiry time.Duration,
+	authKey keychain.SingleKeyMessageSigner, preimage *lntypes.Preimage) (
+	*invoices.Invoice, lntypes.Hash, error) {
+
+	if authKey == nil {
+		return nil, lntypes.Hash{}, fmt.Errorf("invoice auth key is " +
+			"required")
+	}
+	if g == nil || g.invoiceCfg == nil {
+		return nil, lntypes.Hash{}, fmt.Errorf("invoice generator is " +
+			"required")
+	}
+	if g.invoiceCfg.ChainParams == nil {
+		return nil, lntypes.Hash{}, fmt.Errorf("chain parameters are " +
+			"required")
+	}
+	if expiry == 0 {
+		expiry = defaultInvoiceExpiry
+	}
+
+	invoiceCfg := *g.invoiceCfg
+	invoiceCfg.NodeSigner = netann.NewNodeSigner(authKey)
+
+	invoiceData := &invoicesrpc.AddInvoiceData{
+		Memo:       memo,
+		Preimage:   preimage,
+		Value:      0,
+		RouteHints: nil,
+		Expiry:     int64(expiry.Seconds()),
+	}
+
+	paymentHash, invoice, err := invoicesrpc.AddInvoice(
+		ctx, &invoiceCfg, invoiceData,
+	)
+	if err != nil {
+		return nil, lntypes.Hash{}, fmt.Errorf("create in-ark asset "+
+			"invoice: %w", err)
+	}
+
+	return invoice, *paymentHash, nil
+}
+
 // createInvoice builds one signed BOLT-11 invoice through invoicesrpc.
 func (g *InvoiceGenerator) createInvoice(ctx context.Context,
 	cfg *invoicesrpc.AddInvoiceConfig, amountSat btcutil.Amount,
@@ -491,6 +536,28 @@ func (g *DirectInvoiceCreator) CreateInvoiceWithKeyRouteHintPaths(
 		ctx, amountSat, memo, routeHintPaths, expiry, authKey, preimage,
 	)
 }
+
+// CreateInArkAssetInvoiceWithKey creates one signed, amountless,
+// route-hint-free BOLT-11 invoice for a same-Ark Taproot Asset receive.
+func (g *DirectInvoiceCreator) CreateInArkAssetInvoiceWithKey(
+	ctx context.Context, memo string, expiry time.Duration,
+	authKey keychain.SingleKeyMessageSigner, preimage *lntypes.Preimage) (
+	*invoices.Invoice, lntypes.Hash, error) {
+
+	if g == nil || g.generator == nil {
+		return nil, lntypes.Hash{}, fmt.Errorf("invoice generator is " +
+			"required")
+	}
+
+	return g.generator.CreateInArkAssetInvoiceWithKey(
+		ctx, memo, expiry, authKey, preimage,
+	)
+}
+
+var (
+	_ InArkAssetInvoiceCreator = (*InvoiceGenerator)(nil)
+	_ InArkAssetInvoiceCreator = (*DirectInvoiceCreator)(nil)
+)
 
 func validateInvoiceAmount(amountSat btcutil.Amount) error {
 	return validateSatoshiAmount(amountSat, "invoice amount")

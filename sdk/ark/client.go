@@ -341,6 +341,22 @@ type CustomOORInput struct {
 
 	// PayoutSignatures authorize the final Ark payout, not the checkpoint.
 	PayoutSignatures []TaprootScriptSignature
+
+	// TaprootAssetRoot is the optional 32-byte Taproot Asset commitment
+	// sibling root composed beside VTXOPolicyTemplate.
+	TaprootAssetRoot []byte
+
+	// TaprootAssetRef is the optional canonical SDK asset reference carried
+	// by this custom asset input.
+	TaprootAssetRef string
+
+	// TaprootAssetAmount is the positive number of asset units carried by
+	// this custom asset input.
+	TaprootAssetAmount uint64
+
+	// TaprootAssetSealedPackage is the optional sealed Ark asset package
+	// for this custom input when not already stored in the local VTXO DB.
+	TaprootAssetSealedPackage []byte
 }
 
 // TaprootScriptSignature carries one externally produced tapscript signature
@@ -953,6 +969,120 @@ func (c *Client) WaitIndexedVTXO(ctx context.Context, pkScript, policy []byte,
 	return info, waited, err
 }
 
+// VerifiedIndexedAssetVTXO pairs a matched indexed asset VTXO with its
+// cryptographically verified sealed Ark asset package.
+type VerifiedIndexedAssetVTXO struct {
+	// VTXO is the matched indexed VTXO metadata.
+	VTXO *VTXOInfo
+
+	// SealedPackage is the verified sealed Taproot Asset Ark package
+	// required to construct a custom-input asset OOR claim or refund.
+	SealedPackage []byte
+}
+
+// WaitIndexedVTXOWithAssetRoot waits for an authenticated indexed row matching
+// a composed Taproot Asset policy script and status without requiring incoming
+// asset package verification (suitable for SPENT observations).
+func (c *Client) WaitIndexedVTXOWithAssetRoot(ctx context.Context, pkScript,
+	policy, taprootAssetRoot []byte, state waverpc.VTXOStatus,
+	wait time.Duration) (*VTXOInfo, bool, error) {
+
+	wait = max(0, min(wait, 30*time.Second))
+	waitMS := uint32((wait + time.Millisecond - 1) / time.Millisecond)
+	resp, err := c.GetIndexedVTXOByPkScript(ctx,
+		&waverpc.GetIndexedVTXOByPkScriptRequest{
+			PkScript:       append([]byte(nil), pkScript...),
+			PolicyTemplate: append([]byte(nil), policy...),
+			TaprootAssetRoot: append(
+				[]byte(nil), taprootAssetRoot...,
+			),
+			StatusFilter:   []waverpc.VTXOStatus{state},
+			WaitForMatchMs: waitMS,
+		},
+	)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+
+		return nil, false, err
+	}
+	if len(policy) > 0 && !resp.GetPolicyAuthorized() {
+		return nil, false, status.Error(
+			codes.Unimplemented,
+			"daemon did not authorize indexed policy",
+		)
+	}
+	waited := waitMS > 0 && resp.GetWaitSupported()
+	if resp.GetVtxo() == nil {
+		return nil, waited, nil
+	}
+	info, err := newVTXOInfo(resp.GetVtxo())
+
+	return info, waited, err
+}
+
+// WaitIndexedAssetVTXO waits for an authenticated indexed asset VTXO matching
+// the composed policy script, runs full incoming asset package verification on
+// the daemon against (assetRef, assetAmount, taprootAssetRoot), and fails
+// closed unless PolicyAuthorized and AssetPackageVerified are both confirmed.
+func (c *Client) WaitIndexedAssetVTXO(ctx context.Context, pkScript, policy,
+	taprootAssetRoot []byte, assetRef string, assetAmount uint64,
+	state waverpc.VTXOStatus, wait time.Duration) (
+	*VerifiedIndexedAssetVTXO, bool, error) {
+
+	wait = max(0, min(wait, 30*time.Second))
+	waitMS := uint32((wait + time.Millisecond - 1) / time.Millisecond)
+	resp, err := c.GetIndexedVTXOByPkScript(ctx,
+		&waverpc.GetIndexedVTXOByPkScriptRequest{
+			PkScript:       append([]byte(nil), pkScript...),
+			PolicyTemplate: append([]byte(nil), policy...),
+			TaprootAssetRoot: append(
+				[]byte(nil), taprootAssetRoot...,
+			),
+			StatusFilter:      []waverpc.VTXOStatus{state},
+			WaitForMatchMs:    waitMS,
+			VerifyAssetRef:    assetRef,
+			VerifyAssetAmount: assetAmount,
+		},
+	)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+
+		return nil, false, err
+	}
+	if len(policy) > 0 && !resp.GetPolicyAuthorized() {
+		return nil, false, status.Error(
+			codes.Unimplemented,
+			"daemon did not authorize indexed policy",
+		)
+	}
+	waited := waitMS > 0 && resp.GetWaitSupported()
+	if resp.GetVtxo() == nil {
+		return nil, waited, nil
+	}
+	if !resp.GetAssetPackageVerified() ||
+		len(resp.GetTaprootAssetSealedPackage()) == 0 {
+		return nil, waited, status.Error(
+			codes.Unimplemented,
+			"daemon did not verify indexed asset package",
+		)
+	}
+	info, err := newVTXOInfo(resp.GetVtxo())
+	if err != nil {
+		return nil, waited, err
+	}
+
+	return &VerifiedIndexedAssetVTXO{
+		VTXO: info,
+		SealedPackage: append(
+			[]byte(nil), resp.GetTaprootAssetSealedPackage()...,
+		),
+	}, waited, nil
+}
+
 // GetVTXOExpiryInfo asks the daemon to classify a VTXO using the
 // authoritative wallet/VTXO expiry policy. Passing nil uses an empty request.
 // A policy-bearing indexed query requires the daemon's authorization flag,
@@ -1045,6 +1175,17 @@ func (c *Client) findIndexedVTXOByPkScript(ctx context.Context, pkScript []byte,
 func (c *Client) GetIndexedOORSession(ctx context.Context, pkScript []byte,
 	sessionTxID string) (*IndexedOORSessionInfo, error) {
 
+	return c.GetIndexedOORSessionWithPolicy(
+		ctx, pkScript, nil, nil, sessionTxID,
+	)
+}
+
+// GetIndexedOORSessionWithPolicy looks up one indexed OOR session using an
+// optional custom policy template and composed Taproot Asset root.
+func (c *Client) GetIndexedOORSessionWithPolicy(ctx context.Context, pkScript,
+	policyTemplate, taprootAssetRoot []byte, sessionTxID string) (
+	*IndexedOORSessionInfo, error) {
+
 	sessionHash, err := parseSessionTxID(sessionTxID)
 	if err != nil {
 		return nil, fmt.Errorf("parse session txid: %w", err)
@@ -1052,8 +1193,12 @@ func (c *Client) GetIndexedOORSession(ctx context.Context, pkScript []byte,
 
 	resp, err := c.GetIndexedOORSessionByTxid(ctx,
 		&waverpc.GetIndexedOORSessionByTxidRequest{
-			PkScript:    append([]byte(nil), pkScript...),
-			SessionTxid: sessionHash,
+			PkScript:       append([]byte(nil), pkScript...),
+			SessionTxid:    sessionHash,
+			PolicyTemplate: append([]byte(nil), policyTemplate...),
+			TaprootAssetRoot: append(
+				[]byte(nil), taprootAssetRoot...,
+			),
 		},
 	)
 	if err != nil {
@@ -1302,6 +1447,188 @@ func (c *Client) SendOORWithCustomInputs(ctx context.Context,
 	return resp.GetSessionId(), nil
 }
 
+// AssetOORSendResult contains daemon metadata for an accepted Taproot Asset
+// OOR transfer.
+type AssetOORSendResult struct {
+	// SessionID is the OOR session identifier.
+	SessionID string
+
+	// RecipientOutpoint is the Ark tx outpoint created for the recipient
+	// asset output.
+	RecipientOutpoint string
+
+	// TaprootAssetRoot is the 32-byte Taproot Asset commitment sibling
+	// root composed into the recipient output.
+	TaprootAssetRoot []byte
+
+	// RecipientPkScript is the composed P2TR script of the recipient
+	// output.
+	RecipientPkScript []byte
+
+	// RecipientCarrierSat is the Bitcoin carrier satoshi value locked on
+	// the recipient asset output.
+	RecipientCarrierSat uint64
+
+	// SpentOutpoints are the asset VTXO outpoints ("txid:vout") consumed
+	// by this transfer, in input order.
+	SpentOutpoints []string
+
+	// Failed is true when a keyed replay found that the earlier attempt
+	// durably failed.
+	Failed bool
+
+	// FailedBeforePONR is true when Failed is true and the transfer failed
+	// before any point of no return.
+	FailedBeforePONR bool
+}
+
+// SendAssetOOR submits a Taproot Asset out-of-round transfer through the
+// daemon. Passing nil uses an empty request.
+func (c *Client) SendAssetOOR(ctx context.Context,
+	req *waverpc.SendAssetOORRequest) (*waverpc.SendAssetOORResponse,
+	error) {
+
+	if req == nil {
+		req = &waverpc.SendAssetOORRequest{}
+	}
+
+	resp, err := c.daemon.SendAssetOOR(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("send asset oor transfer: %w", err)
+	}
+
+	return resp, nil
+}
+
+// SendAssetOORWithPolicyOptionsDetails sends one Taproot Asset OOR transfer to
+// an explicit uncomposed Ark policy template with idempotency, admission
+// deadline, and existing-only replay controls.
+func (c *Client) SendAssetOORWithPolicyOptionsDetails(ctx context.Context,
+	assetRef string, assetAmount uint64, recipientPolicyTemplate []byte,
+	opts OORSendOptions) (*AssetOORSendResult, error) {
+
+	var admissionDeadlineUnixNanos int64
+	if !opts.AdmissionDeadline.IsZero() {
+		admissionDeadlineUnixNanos = opts.AdmissionDeadline.UnixNano()
+	}
+
+	resp, err := c.SendAssetOOR(ctx, &waverpc.SendAssetOORRequest{
+		AssetRef: assetRef,
+		Amount:   assetAmount,
+		Destination: &waverpc.SendAssetOORRequest_PolicyTemplate{
+			PolicyTemplate: append(
+				[]byte(nil), recipientPolicyTemplate...,
+			),
+		},
+		IdempotencyKey:             opts.IdempotencyKey,
+		AdmissionDeadlineUnixNanos: admissionDeadlineUnixNanos,
+		ExistingOnly:               opts.ExistingOnly,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &AssetOORSendResult{
+		SessionID:         resp.GetSessionId(),
+		RecipientOutpoint: resp.GetRecipientOutpoint(),
+		TaprootAssetRoot: append(
+			[]byte(nil), resp.GetTaprootAssetRoot()...,
+		),
+		RecipientPkScript: append(
+			[]byte(nil), resp.GetRecipientPkScript()...,
+		),
+		RecipientCarrierSat: resp.GetRecipientCarrierSat(),
+		SpentOutpoints: append(
+			[]string(nil), resp.GetSpentOutpoints()...,
+		),
+		Failed: resp.GetStatus() == oorStatusFailed,
+		FailedBeforePONR: resp.GetStatus() == oorStatusFailed &&
+			resp.GetFailedBeforePonr(),
+	}, nil
+}
+
+// SendAssetOORWithCustomInputs sends one Taproot Asset OOR transfer using
+// caller-specified custom inputs (such as composed vHTLC claim or timeout
+// refund paths) and a standard x-only recipient pubkey. It verifies that a
+// non-failed daemon response honored the exact requested custom_inputs and
+// surfaces replay failure status so callers can safely rotate idempotency keys
+// after a proven pre-PONR failure.
+func (c *Client) SendAssetOORWithCustomInputs(ctx context.Context,
+	assetRef string, assetAmount uint64, recipientPubKey []byte,
+	inputs []CustomOORInput, idempotencyKey string) (*AssetOORSendResult,
+	error) {
+
+	resp, err := c.SendAssetOOR(ctx, &waverpc.SendAssetOORRequest{
+		AssetRef: assetRef,
+		Amount:   assetAmount,
+		Destination: &waverpc.SendAssetOORRequest_Pubkey{
+			Pubkey: append([]byte(nil), recipientPubKey...),
+		},
+		IdempotencyKey: idempotencyKey,
+		CustomInputs:   customOORInputsToRPC(inputs),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	result := &AssetOORSendResult{
+		SessionID:         resp.GetSessionId(),
+		RecipientOutpoint: resp.GetRecipientOutpoint(),
+		TaprootAssetRoot: append(
+			[]byte(nil), resp.GetTaprootAssetRoot()...,
+		),
+		RecipientPkScript: append(
+			[]byte(nil), resp.GetRecipientPkScript()...,
+		),
+		RecipientCarrierSat: resp.GetRecipientCarrierSat(),
+		SpentOutpoints: append(
+			[]string(nil), resp.GetSpentOutpoints()...,
+		),
+		Failed: resp.GetStatus() == oorStatusFailed,
+		FailedBeforePONR: resp.GetStatus() == oorStatusFailed &&
+			resp.GetFailedBeforePonr(),
+	}
+	if !result.Failed && len(inputs) > 0 {
+		if len(result.SpentOutpoints) != len(inputs) {
+			return nil, fmt.Errorf("daemon spent outpoints %v do "+
+				"not match requested %d custom inputs",
+				result.SpentOutpoints, len(inputs))
+		}
+		for i, input := range inputs {
+			if result.SpentOutpoints[i] != input.Outpoint {
+				return nil, fmt.Errorf("daemon spent outpoint "+
+					"%q at index %d does not match "+
+					"requested custom input %q",
+					result.SpentOutpoints[i], i,
+					input.Outpoint)
+			}
+		}
+	}
+
+	return result, nil
+}
+
+// CheckInArkAssetSwapReadiness verifies that the connected daemon has Taproot
+// Assets enabled, supports the in-Ark asset swap primitives, and has a valid
+// assets.defaultexitaddress configured for assetRef.
+func (c *Client) CheckInArkAssetSwapReadiness(ctx context.Context,
+	assetRef string) error {
+
+	resp, err := c.daemon.CheckInArkAssetSwapReadiness(
+		ctx, &waverpc.CheckInArkAssetSwapReadinessRequest{
+			AssetRef: assetRef,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("check in-ark asset swap readiness: %w", err)
+	}
+	if !resp.GetReady() {
+		return fmt.Errorf("daemon is not ready for in-ark asset swaps")
+	}
+
+	return nil
+}
+
 // ArmVHTLCRecovery asks the daemon to persist one dormant vHTLC recovery job.
 // Higher-level swap FSMs call this before the cooperative path becomes risky so
 // restart recovery has a durable handle to the vHTLC context.
@@ -1516,6 +1843,14 @@ func customOORInputToRPC(input CustomOORInput) *waverpc.CustomOORInput {
 		ExternalSignatures:   signaturesToRPC(input.ExternalSignatures),
 		PreserveSourceOwners: input.PreserveSourceOwners,
 		PayoutSignatures:     signaturesToRPC(input.PayoutSignatures),
+		TaprootAssetRoot: append(
+			[]byte(nil), input.TaprootAssetRoot...,
+		),
+		TaprootAssetRef:    input.TaprootAssetRef,
+		TaprootAssetAmount: input.TaprootAssetAmount,
+		TaprootAssetSealedPackage: append(
+			[]byte(nil), input.TaprootAssetSealedPackage...,
+		),
 	}
 }
 

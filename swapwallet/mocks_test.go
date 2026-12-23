@@ -422,10 +422,13 @@ type fakeSwapService struct {
 	quotePayCalls   int
 	quotePayLastReq *swapclientrpc.QuotePayRequest
 
-	startPayResp    *swapclientrpc.StartPayResponse
-	startPayErr     error
-	startPayCalls   int
-	startPayLastReq *swapclientrpc.StartPayRequest
+	startPayResp *swapclientrpc.StartPayResponse
+	startPayErr  error
+
+	// startPayTransient holds the errors of the first calls.
+	startPayTransient []error
+	startPayCalls     int
+	startPayLastReq   *swapclientrpc.StartPayRequest
 
 	startReceiveResp  *swapclientrpc.StartReceiveResponse
 	startReceiveErr   error
@@ -476,6 +479,13 @@ func (f *fakeSwapService) StartPay(_ context.Context,
 
 	f.startPayCalls++
 	f.startPayLastReq = req
+
+	if len(f.startPayTransient) > 0 {
+		err := f.startPayTransient[0]
+		f.startPayTransient = f.startPayTransient[1:]
+
+		return nil, err
+	}
 
 	return f.startPayResp, f.startPayErr
 }

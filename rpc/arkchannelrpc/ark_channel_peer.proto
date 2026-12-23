@@ -33,6 +33,10 @@ service ArkChannelPeerService {
     rpc AbortCooperativeClose (AbortCooperativeCloseRequest)
         returns (AbortCooperativeCloseResponse);
 
+    // QuotePayment prices an outgoing public payment without reserving
+    // anything, so a wallet can show the fee before the user confirms.
+    rpc QuotePayment (QuotePaymentRequest) returns (QuotePaymentResponse);
+
     // PreparePayment prepares an outgoing public payment quote/hold or
     // registers an incoming receive route on an active private channel.
     rpc PreparePayment (PreparePaymentRequest) returns (PreparePaymentResponse);
@@ -147,6 +151,12 @@ message CooperativeCloseSign {
     uint64 commitment_height = 3;
     int64 client_balance_sat = 4;
     int64 hub_balance_sat = 5;
+
+    // hub_output_floor_sat is the smallest payout the client wants the hub to
+    // get. A smaller hub balance is topped up from the client's backing
+    // reserve, because the operator refuses VTXOs below its minimum. Zero pays
+    // the exact balance.
+    int64 hub_output_floor_sat = 6;
 }
 
 message CooperativeCloseRPCResponse {
@@ -166,6 +176,17 @@ message AbortCooperativeCloseRequest {
 
 message AbortCooperativeCloseResponse {
     ArkChannel channel = 1;
+}
+
+message QuotePaymentRequest {
+    // payment_request is the BOLT-11 invoice to price.
+    string payment_request = 1;
+}
+
+message QuotePaymentResponse {
+    // fee_sat is what the hub would add to the invoice amount now. The
+    // binding fee is the one PreparePayment returns, within the caller's cap.
+    int64 fee_sat = 1;
 }
 
 message PreparePaymentRequest {

@@ -42,7 +42,13 @@ import (
 // default Bitcoin-only daemons skip asset overlays without breaking sibling
 // Bitcoin outputs.
 func (s *Server) incomingAssetVerifier() oor.IncomingAssetVerifier {
-	if s == nil || s.assetClient == nil || s.embeddedAssets == nil {
+	if s == nil {
+		return nil
+	}
+	if s.incomingAssetVerifierOverride != nil {
+		return s.incomingAssetVerifierOverride
+	}
+	if s.assetClient == nil || s.embeddedAssets == nil {
 		return nil
 	}
 
@@ -196,6 +202,40 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		return nil, status.Errorf(codes.InvalidArgument,
 			"admission_deadline_unix_nanos must not be negative")
 	}
+	if req.GetExistingOnly() && req.GetIdempotencyKey() == "" {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"existing_only requires idempotency_key")
+	}
+	if req.GetExistingOnly() && req.GetDryRun() {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"existing_only cannot be combined with dry_run")
+	}
+
+	// Validate destination syntax and custom inputs before touching live
+	// operator terms so idempotency replays and existing_only probes still
+	// succeed when the operator is unreachable or has delisted the asset.
+	if err := validateAssetOORDestinationSyntax(req); err != nil {
+		return nil, err
+	}
+
+	customInputs := req.GetCustomInputs()
+	customOutpoints, customReplayInputs, err :=
+		parseCustomAssetReplayInputs(customInputs)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.GetIdempotencyKey() != "" && !req.GetDryRun() {
+		replay, handled, err := r.replaySendAssetOORByIdempotencyKey(
+			ctx, req, assetRef, req.GetAmount(), customReplayInputs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if handled {
+			return replay, nil
+		}
+	}
 
 	terms, err := r.server.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -221,26 +261,6 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 	recipientPolicy, err := resolveAssetOORRecipientPolicy(req, terms)
 	if err != nil {
 		return nil, err
-	}
-
-	customInputs := req.GetCustomInputs()
-	customOutpoints, customReplayInputs, err :=
-		parseCustomAssetReplayInputs(customInputs)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.GetIdempotencyKey() != "" && !req.GetDryRun() {
-		replay, handled, err := r.replaySendAssetOORByIdempotencyKey(
-			ctx, req.GetIdempotencyKey(), assetRef, req.GetAmount(),
-			recipientPolicy, customReplayInputs,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if handled {
-			return replay, nil
-		}
 	}
 
 	if deadline := req.GetAdmissionDeadlineUnixNanos(); deadline > 0 &&
@@ -536,6 +556,9 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 				RecipientPolicy:   recipientPolicy,
 				TaprootAssetRoot:  &recipientAssetRoot,
 				CustomInputs:      customReplayInputs,
+				RecipientCarrierSat: uint64(
+					matchedRecipient.Value,
+				),
 			},
 		)
 		if err != nil {
@@ -609,8 +632,7 @@ func (r *RPCServer) SendAssetOOR(ctx context.Context,
 		if req.GetIdempotencyKey() != "" {
 			replay, handled, replayErr := r.
 				replaySendAssetOORByIdempotencyKey(
-					ctx, req.GetIdempotencyKey(), assetRef,
-					req.GetAmount(), recipientPolicy,
+					ctx, req, assetRef, req.GetAmount(),
 					customReplayInputs,
 				)
 			if replayErr != nil {
@@ -704,6 +726,7 @@ func buildSendAssetOORSubmittedResponse(sessionID oor.SessionID,
 		ReclaimedCarrierSat: reclaimedCarrierSat,
 		RecipientPkScript:   bytes.Clone(recipient.PkScript),
 		SpentOutpoints:      spentOutpoints,
+		RecipientCarrierSat: uint64(recipient.Value),
 	}
 	if recipient.Asset != nil {
 		resp.TaprootAssetRoot = bytes.Clone(recipient.Asset.Root[:])
@@ -1192,14 +1215,17 @@ func (r *RPCServer) previewSendAssetOOR(ctx context.Context, assetRef string,
 }
 
 // replaySendAssetOORByIdempotencyKey returns an existing durable keyed session
-// before selecting asset VTXOs or leasing an operator carrier float, verifying
-// that the caller's asset, amount, destination policy, and custom inputs match
-// the original attempt.
-func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
-	assetRef string, amount uint64, recipientPolicy []byte,
+// before fetching operator terms, selecting asset VTXOs, or leasing an
+// operator carrier float, verifying that the caller's asset, amount,
+// destination, and custom inputs match the original attempt. When
+// existing_only is set and no durable dispatch row exists yet, it consults the
+// OOR registry and returns "pending" if an admission is still in flight.
+func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context,
+	req *waverpc.SendAssetOORRequest, assetRef string, amount uint64,
 	customInputs []oor.OutgoingAssetReplayCustomInput) (
 	*waverpc.SendAssetOORResponse, bool, error) {
 
+	key := req.GetIdempotencyKey()
 	attempt, found, err := r.findOutgoingOORSessionByIdempotencyKey(
 		ctx, key,
 	)
@@ -1207,7 +1233,38 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 		return nil, true, err
 	}
 	if !found {
-		return nil, false, nil
+		if !req.GetExistingOnly() {
+			return nil, false, nil
+		}
+
+		sessionID, regFound, pending, err :=
+			r.lookupOutgoingOORSessionByIdempotencyKey(ctx, key)
+		if err != nil {
+			return nil, true, err
+		}
+		if !regFound && !pending {
+			return nil, true, status.Errorf(codes.NotFound, "no "+
+				"active asset OOR transfer for idempotency key")
+		}
+		if !regFound {
+			return &waverpc.SendAssetOORResponse{
+				Status:    "pending",
+				SessionId: sessionID.String(),
+			}, true, nil
+		}
+
+		attempt, found, err = r.findOutgoingOORSessionByIdempotencyKey(
+			ctx, key,
+		)
+		if err != nil {
+			return nil, true, err
+		}
+		if !found {
+			return &waverpc.SendAssetOORResponse{
+				Status:    "pending",
+				SessionId: sessionID.String(),
+			}, true, nil
+		}
 	}
 
 	sessionID := oor.SessionID(attempt.SessionID)
@@ -1231,7 +1288,9 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 		}
 		if !assetRefsEquivalent(replay.AssetRef, assetRef) ||
 			replay.AssetAmount != amount ||
-			!bytes.Equal(replay.RecipientPolicy, recipientPolicy) ||
+			!assetOORReplayDestinationMatches(
+				req, replay.RecipientPolicy,
+			) ||
 			!outgoingAssetReplayCustomInputsEqual(
 				replay.CustomInputs, customInputs,
 			) {
@@ -1267,6 +1326,7 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 		resp.SelectedInputCount = replay.SelectedInputCount
 		resp.AssetChangeAmount = replay.AssetChangeAmount
 		resp.SenderBtcChangeSat = replay.SenderBtcChangeSat
+		resp.RecipientCarrierSat = replay.RecipientCarrierSat
 		if len(replay.CustomInputs) > 0 {
 			resp.SpentOutpoints = make(
 				[]string, 0, len(replay.CustomInputs),
@@ -1296,6 +1356,80 @@ func (r *RPCServer) replaySendAssetOORByIdempotencyKey(ctx context.Context, key,
 	}
 
 	return resp, true, nil
+}
+
+// validateAssetOORDestinationSyntax checks destination field structure without
+// requiring live operator terms so keyed replays can run while offline.
+func validateAssetOORDestinationSyntax(req *waverpc.SendAssetOORRequest) error {
+	switch d := req.Destination.(type) {
+	case *waverpc.SendAssetOORRequest_Pubkey:
+		if len(d.Pubkey) == 0 {
+			return status.Errorf(codes.InvalidArgument,
+				"recipient pubkey must be provided")
+		}
+		if _, err := schnorr.ParsePubKey(d.Pubkey); err != nil {
+			return status.Errorf(codes.InvalidArgument, "invalid "+
+				"recipient pubkey: %v", err)
+		}
+
+		return nil
+
+	case *waverpc.SendAssetOORRequest_PolicyTemplate:
+		if len(d.PolicyTemplate) == 0 {
+			return status.Errorf(codes.InvalidArgument,
+				"recipient policy_template must be provided")
+		}
+		template, err := arkscript.DecodePolicyTemplate(
+			d.PolicyTemplate,
+		)
+		if err != nil {
+			return status.Errorf(codes.InvalidArgument, "decode "+
+				"recipient policy_template: %v", err)
+		}
+		if _, err := template.Compile(); err != nil {
+			return status.Errorf(codes.InvalidArgument, "compile "+
+				"recipient policy_template: %v", err)
+		}
+
+		return nil
+
+	default:
+		return status.Errorf(codes.InvalidArgument, "recipient "+
+			"pubkey or policy_template must be provided")
+	}
+}
+
+// assetOORReplayDestinationMatches verifies that req's destination matches the
+// stored replay policy without depending on live operator terms.
+func assetOORReplayDestinationMatches(req *waverpc.SendAssetOORRequest,
+	storedPolicy []byte) bool {
+
+	switch d := req.Destination.(type) {
+	case *waverpc.SendAssetOORRequest_PolicyTemplate:
+		return bytes.Equal(storedPolicy, d.PolicyTemplate)
+
+	case *waverpc.SendAssetOORRequest_Pubkey:
+		reqKey, err := schnorr.ParsePubKey(d.Pubkey)
+		if err != nil {
+			return false
+		}
+		template, err := arkscript.DecodePolicyTemplate(storedPolicy)
+		if err != nil {
+			return false
+		}
+		params, err := arkscript.DecodeStandardVTXOParams(template)
+		if err != nil || params.OwnerKey == nil {
+			return false
+		}
+
+		return bytes.Equal(
+			schnorr.SerializePubKey(params.OwnerKey),
+			schnorr.SerializePubKey(reqKey),
+		)
+
+	default:
+		return false
+	}
 }
 
 // composedPolicyPkScript compiles a serialized uncomposed arkscript policy

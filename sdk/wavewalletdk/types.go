@@ -234,6 +234,19 @@ type Balance struct {
 	PendingOutSat      int64
 	CreditAvailableSat uint64
 	CreditReservedSat  uint64
+
+	// ChannelSat is the wallet's own money inside Ark channels. Add it to
+	// ConfirmedSat for a wallet total. ConfirmedSat leaves it out because
+	// swaps and on-chain sends cannot use it.
+	ChannelSat int64
+
+	// ChannelSpendableSat is the part of ChannelSat that can be sent over
+	// Lightning now. It is zero while a channel opens or closes.
+	ChannelSpendableSat int64
+
+	// ChannelIncomplete reports that ChannelSat is too low because a
+	// channel balance could not be read yet.
+	ChannelIncomplete bool
 }
 
 // DepositRequest creates a tracked boarding address.
@@ -318,6 +331,7 @@ const (
 	SendRailOnchain         SendRail = "onchain"
 	SendRailCredit          SendRail = "credit"
 	SendRailMixed           SendRail = "mixed"
+	SendRailChannel         SendRail = "channel"
 )
 
 // SendQuoteStatus describes how complete the prepare-time quote is.

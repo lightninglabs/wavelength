@@ -146,7 +146,14 @@ func TestRefreshDeliveryUsesClientPolicySource(t *testing.T) {
 		),
 		"policy is unavailable",
 	)
-	policy = &types.OperatorTerms{MaxVTXOAmount: 100_000}
+	_, err = delivery.CooperativeCloseOutputFloor()
+	require.ErrorContains(t, err, "policy is unavailable")
+	policy = &types.OperatorTerms{
+		MinVTXOAmount: 1_000, MaxVTXOAmount: 100_000,
+	}
+	floor, err := delivery.CooperativeCloseOutputFloor()
+	require.NoError(t, err)
+	require.EqualValues(t, 1_000, floor)
 	require.NoError(t, delivery.ValidateCooperativeCloseOutputs(proposal))
 	policy = &types.OperatorTerms{MaxVTXOAmount: 99_999}
 	require.ErrorContains(

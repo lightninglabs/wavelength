@@ -394,3 +394,51 @@ config validation bind the returned principal to it. Schema 3 retains this
 amount in immutable pay authorization before remote admission and reloads it on
 session reconstruction. Fixed invoices normalize to the existing zero-override
 wire contract. See [amountless invoices](../../docs/amountless-invoices.md).
+
+## In-Ark Taproot Asset Invoices
+
+Same-Ark direct vHTLC BOLT-11 Taproot Asset invoices settle inside one Ark
+instance without external Lightning routing:
+
+- Optional extension interfaces keep existing mock `DaemonConn`,
+  `SwapServerConn`, and `InvoiceCreator` implementations source-compatible:
+  `AssetDaemonConn` (implemented by `*sdk/ark.Client` and forwarded by
+  `swapclientserver`'s `liveOperatorDaemonConn`), `AssetSwapServerConn`
+  (implemented by `*GRPCSwapServerConn`), and `InArkAssetInvoiceCreator`
+  (implemented by `*InvoiceGenerator` and `*DirectInvoiceCreator`).
+- Receiver (`StartReceiveAssetInArk` / `ReceiveAssetInArk`): preflights
+  daemon readiness (`CheckInArkAssetSwapReadiness`) before registering an
+  in-Ark-only receive intent via `RequestAssetChannelID` with a receiver-signed
+  `asset_terms_signature` (`wavelength-in-ark-asset-terms-v1`), creates a
+  signed, amountless, route-hint-free BOLT-11 invoice via
+  `CreateInArkAssetInvoiceWithKey`, rejects unsafe claim recovery windows and
+  expiring batches before revealing the preimage, composes the accepted vHTLC
+  policy with `event.TaprootAssetRoot`, requires cryptographically verified
+  funding via `WaitIndexedAssetVTXO` before arming recovery or releasing the
+  preimage, never terminally fails after funding is verified on refresh lookup
+  errors, and claims via `composedPolicy.ClaimPath(preimage)` +
+  `SendAssetOORWithCustomInputs` with a persisted `claim_attempt` counter that
+  rotates only after proven pre-PONR failures.
+- Sender (`QuotePayInArkAsset` / `StartPayInArkAsset` / `PayInArkAsset`):
+  requires amountless invoices, verifies the receiver's
+  `asset_terms_signature` against the BOLT-11 destination pubkey at both quote
+  and create time, preflights daemon readiness and persists a durable asset
+  pay authorization before `CreateInSwap`, funds via
+  `SendAssetOORWithPolicyOptionsDetails`, verifies `RecipientPkScript` matches
+  `composedPolicy.PkScript()`, arms asset refund recovery immediately from
+  `RecipientCarrierSat` returned by `SendAssetOOR` without waiting on the
+  operator indexer, publishes composed metadata best-effort via
+  `PublishInArkHTLC` inside `WaitingForClaim` (never gating claim observation
+  or locktime refunds), observes claim preimages via
+  `WaitIndexedVTXOWithAssetRoot` + `GetIndexedOORSessionWithPolicy` (using a
+  standard participant `script_scope` proof), and refunds at `RefundLocktime`
+  using a verified sealed package from `WaitIndexedAssetVTXO` +
+  `composedPolicy.RefundWithoutReceiverPath()` +
+  `SendAssetOORWithCustomInputs` with a persisted `refund_attempt` counter.
+- Plain Bitcoin `QuotePayViaLightning*` / `StartPayViaLightning*` reject asset
+  server responses, and receive sessions reject cross-rail Bitcoin/asset HTLC
+  events.
+- Schema 6 adds `asset_ref`, `asset_amount`, and `taproot_asset_root` to
+  `receive_swaps` and `pay_swaps`, `claim_attempt` to `receive_swaps`,
+  `htlc_published` and `refund_attempt` to `pay_swaps`, and `asset_ref` /
+  `asset_amount` to `pay_authorizations`.

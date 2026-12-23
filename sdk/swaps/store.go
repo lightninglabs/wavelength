@@ -38,7 +38,7 @@ const (
 	defaultConnMaxLifetime = 10 * time.Minute
 
 	// LatestMigrationVersion is the latest swap-client schema migration.
-	LatestMigrationVersion uint = 5
+	LatestMigrationVersion uint = 6
 )
 
 //go:embed migrations/*.sql

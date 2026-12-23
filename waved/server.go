@@ -436,7 +436,12 @@ type Server struct {
 	// reused by every new-VTXO acceptance path. Existing persisted VTXOs
 	// are intentionally left unchanged.
 	expiryAuthenticator oor.IncomingExpiryAuthenticator
-	walletRef           fn.Option[actor.ActorRef[
+
+	// incomingAssetVerifierOverride optionally overrides
+	// incomingAssetVerifier in unit tests without wiring a live asset
+	// engine.
+	incomingAssetVerifierOverride oor.IncomingAssetVerifier
+	walletRef                     fn.Option[actor.ActorRef[
 		wallet.WalletMsg, wallet.WalletResp,
 	]]
 	// durableRoundActor owns the opt-in persistent round consumer
@@ -459,9 +464,14 @@ type Server struct {
 	arkChannelReady          chan struct{}
 	arkChannelDone           <-chan struct{}
 	arkChannelRecoveryNeeded bool
-	vhtlcRecovery            *coordinator.Service
-	vhtlcRecoveryTarget      *vhtlcRecoveryTargetMaterializer
-	vhtlcPreimages           *unrollpolicy.PreimageResolverRegistry
+	arkChannelAuto           *arkChannelAutoManager
+
+	// hostArkChannels starts channels with the first foreground session of
+	// a host that drives mailbox ingress itself.
+	hostArkChannels     sync.Once
+	vhtlcRecovery       *coordinator.Service
+	vhtlcRecoveryTarget *vhtlcRecoveryTargetMaterializer
+	vhtlcPreimages      *unrollpolicy.PreimageResolverRegistry
 
 	// ledgerStore exposes the client-side ledger DB adapter for
 	// read-only RPC handlers (GetFeeHistory). Writes go through
@@ -2022,8 +2032,8 @@ func (s *Server) startWalletReadyServices(ctx context.Context,
 // finishWalletStartup starts local recovery even when host intake is paused.
 // Ordinary daemons preserve authenticated policy/replay before subserver hooks.
 func (s *Server) finishWalletStartup(ctx context.Context) error {
-	s.armArkChannelStartup(ctx)
 	if !s.cfg.HostDrivenIngress {
+		s.startArkChannels(ctx)
 		if err := s.finishWalletOnlineStartup(ctx); err != nil {
 			return err
 		}

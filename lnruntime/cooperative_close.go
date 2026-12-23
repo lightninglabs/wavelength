@@ -332,6 +332,10 @@ type ClientCooperativeCloseConfig struct {
 	Delivery         func(context.Context, arkchannel.ID) ([]byte, error)
 	ValidateDelivery func(context.Context, arkchannel.ID, []byte) error
 	ValidateOutputs  func(arkchannel.CooperativeCloseProposal) error
+
+	// OutputFloor returns the smallest VTXO the operator accepts. The
+	// client tops the hub's payout up to it.
+	OutputFloor func() (btcutil.Amount, error)
 }
 
 // ClientCooperativeCloseProcess drives an in-Ark OOR close from the client.
@@ -341,6 +345,7 @@ type ClientCooperativeCloseProcess struct {
 	peer     ProcessCooperativeClosePeer
 	settle   func(context.Context, arkchannel.ID, arkchannel.Terms, arkchannel.VTXOBinding, arkchannel.CooperativeCloseRequest, arkchannel.CooperativeClose) error //nolint:ll
 	delivery func(context.Context, arkchannel.ID) ([]byte, error)
+	floor    func() (btcutil.Amount, error)
 
 	locks cooperativeCloseOperationLock
 }
@@ -367,6 +372,10 @@ func NewClientCooperativeCloseProcess(cfg ClientCooperativeCloseConfig) (
 		return nil, fmt.Errorf("client cooperative close delivery " +
 			"callbacks are required")
 	}
+	if cfg.OutputFloor == nil {
+		return nil, fmt.Errorf("client cooperative close output " +
+			"floor is required")
+	}
 
 	return &ClientCooperativeCloseProcess{
 		coopCloseEndpoint: coopCloseEndpoint{
@@ -379,6 +388,7 @@ func NewClientCooperativeCloseProcess(cfg ClientCooperativeCloseConfig) (
 		peer:     cfg.Peer,
 		settle:   cfg.Settle,
 		delivery: cfg.Delivery,
+		floor:    cfg.OutputFloor,
 	}, nil
 }
 
@@ -436,6 +446,13 @@ func (p *ClientCooperativeCloseProcess) recordCloseRequest(ctx context.Context,
 	if !bytes.Equal(request.ClientDeliveryScript, clientScript) {
 		return arkchannel.Record{}, fmt.Errorf("hub changed client " +
 			"cooperative close terms")
+	}
+
+	// Store the floor with the request. Every replay must rebuild the same
+	// payout, even if the operator's terms change in between.
+	request.HubOutputFloor, err = p.floor()
+	if err != nil {
+		return arkchannel.Record{}, err
 	}
 
 	return service.RecordLocalEvent(
@@ -741,6 +758,13 @@ type HubCooperativeCloseConfig struct {
 	ValidateOutputs  func(arkchannel.CooperativeCloseProposal) error
 	ObserveOOR       func(context.Context, wire.OutPoint) (bool, error)
 	DefendOOR        func(context.Context, wire.OutPoint) error
+
+	// Settled runs once the hub has its payout and before the channel is
+	// recorded as closed. An error keeps the close pending, and a retry or
+	// a restart then runs it again, so it must be idempotent. It is
+	// optional.
+	Settled func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 }
 
 // HubCooperativeCloseProcess owns the operator endpoint's local close actions.
@@ -750,6 +774,8 @@ type HubCooperativeCloseProcess struct {
 	delivery   func(context.Context, arkchannel.ID) ([]byte, error)
 	observeOOR func(context.Context, wire.OutPoint) (bool, error)
 	defendOOR  func(context.Context, wire.OutPoint) error
+	settled    func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
 
 	locks cooperativeCloseOperationLock
 }
@@ -791,6 +817,7 @@ func NewHubCooperativeCloseProcess(cfg HubCooperativeCloseConfig) (
 		delivery:   cfg.Delivery,
 		observeOOR: cfg.ObserveOOR,
 		defendOOR:  cfg.DefendOOR,
+		settled:    cfg.Settled,
 	}, nil
 }
 
@@ -1206,6 +1233,11 @@ func (p *HubCooperativeCloseProcess) finalizeCooperativeClose(
 	); err != nil {
 		return err
 	}
+	if p.settled != nil {
+		if err := p.settled(ctx, id, settlement); err != nil {
+			return fmt.Errorf("settle closed channel: %w", err)
+		}
+	}
 	service, err := p.stateSink()
 	if err != nil {
 		return err
@@ -1362,6 +1394,7 @@ func validateLocalCooperativeClose(record arkchannel.Record,
 	}
 	localRequest := snapshot.CooperativeCloseRequest
 	if localRequest == nil || localRequest.Initiator != request.Initiator ||
+		localRequest.HubOutputFloor != request.HubOutputFloor ||
 		!bytes.Equal(
 			localRequest.ClientDeliveryScript,
 			request.ClientDeliveryScript,

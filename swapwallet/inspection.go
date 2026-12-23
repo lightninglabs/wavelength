@@ -77,7 +77,10 @@ func (s *InspectionService) InspectActivity(ctx context.Context,
 	}
 
 	traceRows := correlateLedgerRows(entry, swap, ledgerRows)
-	hidden := hiddenOORLedgerRows(swaps, ledgerRows)
+	hidden, err := hiddenOORLedgerRows(ctx, s.deps, swaps, ledgerRows)
+	if err != nil {
+		return nil, err
+	}
 	ledgerTrace := ledgerTraceRows(traceRows, hidden)
 	vtxoTrace := vtxoTraceRows(swap, ledgerTrace)
 
@@ -383,12 +386,16 @@ func correlateOORPairs(swap *swapclientrpc.SwapSummary,
 
 // hiddenOORLedgerRows returns the internal OOR ledger rows hidden from the
 // friendly activity feed.
-func hiddenOORLedgerRows(swaps []*swapclientrpc.SwapSummary,
-	rows []*waverpc.TransactionHistoryEntry) map[int64]struct{} {
+func hiddenOORLedgerRows(ctx context.Context, deps *Deps,
+	swaps []*swapclientrpc.SwapSummary,
+	rows []*waverpc.TransactionHistoryEntry) (map[int64]struct{}, error) {
 
-	return internalOORLedgerEntries(
+	projection := projectOORLedgerActivity(
 		rows, swapOORCorrelationsFromSwaps(swaps),
 	)
+	err := hideChannelTransfers(ctx, deps, rows, projection)
+
+	return projection.hidden, err
 }
 
 // ledgerTraceRows projects daemon transaction rows onto the inspection RPC

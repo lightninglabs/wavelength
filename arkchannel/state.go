@@ -1343,7 +1343,8 @@ func cooperativeCloseRequestsEqual(a, b CooperativeCloseRequest) bool {
 	return a.Initiator == b.Initiator &&
 		string(a.ClientDeliveryScript) ==
 			string(b.ClientDeliveryScript) &&
-		string(a.HubDeliveryScript) == string(b.HubDeliveryScript)
+		string(a.HubDeliveryScript) == string(b.HubDeliveryScript) &&
+		a.HubOutputFloor == b.HubOutputFloor
 }
 
 // cooperativeClosesEqual checks the hub-authorized OOR close artifact.

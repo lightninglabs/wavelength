@@ -6,8 +6,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
 	lndfunding "github.com/lightningnetwork/lnd/funding"
+	"github.com/lightningnetwork/lnd/lntypes"
+	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,6 +55,128 @@ func TestHubRejectionAbortsCooperativeClose(t *testing.T) {
 	record, err := h.clientClose.RequestCooperativeClose(t.Context(), h.id)
 	require.NoError(t, err)
 	require.Equal(t, arkchannel.PhaseClosed, record.Snapshot.Phase)
+}
+
+// TestSmallHubBalanceClosesInArk proves a channel that sent only a few hundred
+// satoshis settles in Ark. The operator refuses VTXOs that small, so the client
+// tops the hub's payout up to the minimum.
+func TestSmallHubBalanceClosesInArk(t *testing.T) {
+	t.Parallel()
+
+	const (
+		paid  = btcutil.Amount(500)
+		floor = btcutil.Amount(1_000)
+	)
+	var settled arkchannel.CooperativeCloseProposal
+	settle := func(_ context.Context, _ arkchannel.ID, _ arkchannel.Terms,
+		_ arkchannel.VTXOBinding, _ arkchannel.CooperativeCloseRequest,
+		signed arkchannel.CooperativeClose) error {
+
+		settled = signed.Proposal
+
+		return nil
+	}
+	h := newInArkCloseHarness(
+		t, lndfunding.PendingChanID{7, 1, 8, 5}, settle, nil,
+	)
+	policy := outputPolicy(
+		func(p arkchannel.CooperativeCloseProposal) error {
+			if p.HubOutput > 0 && p.HubOutput < floor {
+				return errors.New("payout output below hub " +
+					"policy")
+			}
+
+			return nil
+		},
+	)
+	h.rejectOutputs.Store(&policy)
+	payRuntimeInvoice(
+		t, h.client, h.hub, lnwire.NewMSatFromSatoshis(paid),
+		lntypes.Preimage{5, 0, 0},
+	)
+
+	// Without a floor the hub refuses the payout and the channel stays
+	// open.
+	_, err := h.clientClose.RequestCooperativeClose(t.Context(), h.id)
+	require.ErrorContains(t, err, "payout output below hub policy")
+	clientPhase, hubPhase := h.phases(t)
+	require.Equal(t, arkchannel.PhaseActive, clientPhase)
+	require.Equal(t, arkchannel.PhaseActive, hubPhase)
+
+	h.outputFloor.Store(int64(floor))
+	record, err := h.clientClose.RequestCooperativeClose(t.Context(), h.id)
+	require.NoError(t, err)
+	require.Equal(t, arkchannel.PhaseClosed, record.Snapshot.Phase)
+	require.Equal(t, paid, settled.HubBalance)
+	require.Equal(t, floor, settled.HubOutput)
+	require.Equal(
+		t, record.Snapshot.Source.Amount-floor, settled.ClientOutput,
+	)
+}
+
+// TestHubSettlesBeforeRecordingClose verifies that the hub hands over what the
+// client added to its payout before it records the close. A failure leaves the
+// close pending. A retry repeats the handover, both after a restart of the hub
+// and when the client asks again, and a closed channel never does.
+func TestHubSettlesBeforeRecordingClose(t *testing.T) {
+	t.Parallel()
+
+	const (
+		paid  = btcutil.Amount(500)
+		floor = btcutil.Amount(1_000)
+	)
+	h := newInArkCloseHarness(
+		t, lndfunding.PendingChanID{7, 1, 8, 6}, func(context.Context,
+			arkchannel.ID, arkchannel.Terms, arkchannel.VTXOBinding,
+			arkchannel.CooperativeCloseRequest,
+			arkchannel.CooperativeClose) error {
+
+			return nil
+		}, nil,
+	)
+	h.outputFloor.Store(int64(floor))
+	payRuntimeInvoice(
+		t, h.client, h.hub, lnwire.NewMSatFromSatoshis(paid),
+		lntypes.Preimage{5, 0, 1},
+	)
+
+	var (
+		settled []btcutil.Amount
+		txID    chainhash.Hash
+	)
+	h.hubSettled = func(_ context.Context, id arkchannel.ID,
+		signed arkchannel.CooperativeClose) error {
+
+		require.Equal(t, h.id, id)
+		settled = append(settled, signed.Proposal.HubTopUp())
+		txID = signed.TxID
+		if len(settled) < 3 {
+			return errors.New("store unavailable")
+		}
+
+		return nil
+	}
+	_, err := h.clientClose.RequestCooperativeClose(t.Context(), h.id)
+	require.ErrorContains(t, err, "store unavailable")
+	_, hubPhase := h.phases(t)
+	require.Equal(t, arkchannel.PhaseCoopClosePublished, hubPhase)
+
+	// This is the path that a hub takes after a restart.
+	_, err = h.hubService.ResumeChannelAction(t.Context(), h.id)
+	require.ErrorContains(t, err, "store unavailable")
+	_, hubPhase = h.phases(t)
+	require.Equal(t, arkchannel.PhaseCoopClosePublished, hubPhase)
+
+	for range 2 {
+		_, err = h.hubClose.HandlePublishCooperativeClose(
+			t.Context(), h.id, txID,
+		)
+		require.NoError(t, err)
+	}
+	_, hubPhase = h.phases(t)
+	require.Equal(t, arkchannel.PhaseClosed, hubPhase)
+	topUp := floor - paid
+	require.Equal(t, []btcutil.Amount{topUp, topUp, topUp}, settled)
 }
 
 // replayAfterSignPeer loses the first hub authorization reply and counts

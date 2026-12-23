@@ -172,6 +172,14 @@ type CreditRedemption struct {
 // OORSendResult contains daemon metadata for an accepted OOR transfer.
 type OORSendResult = sdkark.OORSendResult
 
+// AssetOORSendResult contains daemon metadata for an accepted Taproot Asset
+// OOR transfer.
+type AssetOORSendResult = sdkark.AssetOORSendResult
+
+// VerifiedIndexedAssetVTXO pairs a matched indexed asset VTXO with its
+// cryptographically verified sealed Ark asset package.
+type VerifiedIndexedAssetVTXO = sdkark.VerifiedIndexedAssetVTXO
+
 // OORSendOptions controls idempotent daemon admission and reconciliation.
 type OORSendOptions = sdkark.OORSendOptions
 
@@ -280,6 +288,14 @@ type SwapSummary struct {
 
 	// RefundLocktime is the Ark block height where the refund path matures.
 	RefundLocktime uint32
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// swap. Empty for plain Bitcoin swaps.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count for an in-Ark
+	// asset swap. Zero for plain Bitcoin swaps.
+	AssetAmount uint64
 }
 
 // ReceiveResult holds the outcome of a successful
@@ -308,6 +324,14 @@ type ReceiveResult struct {
 	// SettlementType reports whether the result used a channel or ordinary
 	// vHTLC claim.
 	SettlementType SettlementType
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// receive. Empty for plain Bitcoin receives.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count received for an
+	// in-Ark asset receive. Zero for plain Bitcoin receives.
+	AssetAmount uint64
 }
 
 // ReceiveVHTLCInfo holds the script details for one prepared
@@ -340,6 +364,14 @@ type PayResult struct {
 
 	// FeeSat is the fee in satoshis charged by the swap server.
 	FeeSat uint64
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// payment. Empty for plain Bitcoin payments.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count locked in the
+	// paid vHTLC. Zero for plain Bitcoin payments.
+	AssetAmount uint64
 }
 
 // InvoiceCreator creates signed Lightning invoices for out-swaps.
@@ -369,6 +401,18 @@ type InvoiceCreator interface {
 		amountSat btcutil.Amount, memo string,
 		routeHintPaths [][]*RouteHint, expiry time.Duration,
 		authKey keychain.SingleKeyMessageSigner,
+		preimage *lntypes.Preimage) (*invoices.Invoice, lntypes.Hash,
+		error)
+}
+
+// InArkAssetInvoiceCreator optionally supplements InvoiceCreator with signed,
+// amountless, route-hint-free BOLT-11 invoices for same-Ark Taproot Asset
+// receives.
+type InArkAssetInvoiceCreator interface {
+	// CreateInArkAssetInvoiceWithKey builds one signed amountless,
+	// route-hint-free BOLT-11 invoice using the client's receive auth key.
+	CreateInArkAssetInvoiceWithKey(ctx context.Context, memo string,
+		expiry time.Duration, authKey keychain.SingleKeyMessageSigner,
 		preimage *lntypes.Preimage) (*invoices.Invoice, lntypes.Hash,
 		error)
 }
@@ -430,6 +474,14 @@ type OutSwapQuote struct {
 
 	// SettlementType identifies the receive rail selected by the server.
 	SettlementType SettlementType
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// receive intent. Empty for plain Bitcoin receives.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count requested for an
+	// in-Ark asset receive intent.
+	AssetAmount uint64
 }
 
 // VHTLCConfig holds the timelocks and keys for a vHTLC.
@@ -534,6 +586,18 @@ type InArkHtlcEvent struct {
 	// AttachedCreditSat is the reserved credit amount added to the vHTLC
 	// on top of RequestedAmountSat.
 	AttachedCreditSat uint64
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// vHTLC payment. Empty for plain Bitcoin payments.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count locked in the
+	// vHTLC when AssetRef is set.
+	AssetAmount uint64
+
+	// TaprootAssetRoot is the 32-byte Taproot Asset commitment sibling root
+	// composed beside the vHTLC policy tree.
+	TaprootAssetRoot []byte
 }
 
 // IncomingVHTLCNotification carries either a Lightning-backed out-swap event
@@ -674,6 +738,19 @@ type InSwapConfig struct {
 	// Preimage is set for credit-only pays that complete inside the server
 	// CreateInSwap call without creating a vHTLC.
 	Preimage *lntypes.Preimage
+
+	// AssetRef is the canonical Taproot Asset reference for an in-Ark asset
+	// payment. Empty for plain Bitcoin payments.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count to lock in the
+	// composed asset vHTLC when AssetRef is set.
+	AssetAmount uint64
+
+	// AssetTermsSignature is the receiver's 65-byte compact recoverable
+	// ECDSA signature binding (genesis, payment_hash, asset_ref,
+	// asset_amount, receiver_vhtlc_pubkey) under the BOLT-11 invoice key.
+	AssetTermsSignature []byte
 }
 
 // InSwapQuote previews an Ark-to-Lightning payment without creating durable
@@ -707,6 +784,24 @@ type InSwapQuote struct {
 
 	// CreditQuote describes how credits would be used for this invoice.
 	CreditQuote *CreditQuote
+
+	// AssetRef is the canonical Taproot Asset reference when the invoice
+	// targets an in-Ark asset receive intent. Empty for plain Bitcoin.
+	AssetRef string
+
+	// AssetAmount is the positive Taproot Asset unit count requested by the
+	// invoice's receive intent when AssetRef is set.
+	AssetAmount uint64
+
+	// ReceiverVHTLCPubkey is the receiver's compressed vHTLC public key
+	// returned with an in-Ark asset quote so the payer can verify
+	// AssetTermsSignature before calling CreateInSwap.
+	ReceiverVHTLCPubkey *btcec.PublicKey
+
+	// AssetTermsSignature is the receiver's 65-byte compact recoverable
+	// ECDSA signature binding (genesis, payment_hash, asset_ref,
+	// asset_amount, receiver_vhtlc_pubkey) under the BOLT-11 invoice key.
+	AssetTermsSignature []byte
 }
 
 // SwapServerConn abstracts the connection to the swap server's
@@ -771,6 +866,25 @@ type SwapServerConn interface {
 
 	// Close closes the connection.
 	Close() error
+}
+
+// AssetSwapServerConn optionally supplements SwapServerConn with in-Ark
+// Taproot Asset receive registration and post-funding HTLC publication.
+type AssetSwapServerConn interface {
+	// RequestAssetChannelID registers an in-Ark-only Taproot Asset receive
+	// intent on the swap server without allocating a Lightning route hint.
+	RequestAssetChannelID(ctx context.Context, vhtlcPubkey *btcec.PublicKey,
+		paymentHash lntypes.Hash, assetRef string, assetAmount uint64,
+		expirySeconds uint32, ownerProof *swaprpc.SwapOwnerProof,
+		preimageRecoveryParams,
+		assetTermsSignature []byte) (*OutSwapQuote, error)
+
+	// PublishInArkHTLC delivers post-funding composed asset vHTLC metadata
+	// to the receiver's mailbox after SendAssetOOR succeeds.
+	PublishInArkHTLC(ctx context.Context, paymentHash lntypes.Hash,
+		clientVhtlcPubkey *btcec.PublicKey,
+		ownerProof *swaprpc.SwapOwnerProof, vhtlcOutpoint string,
+		vhtlcAmountSat uint64, taprootAssetRoot []byte) error
 }
 
 // OORSessionWaiter optionally supplements DaemonConn with a bounded wait for
@@ -953,6 +1067,57 @@ type SingleUseReceiveScriptAllocator interface {
 		deferRegistration bool) (*ReceiveInfo, error)
 }
 
+// AssetDaemonConn optionally supplements DaemonConn with Taproot Asset OOR
+// transfers, verified asset VTXO lookups, and composed-policy indexed reads.
+type AssetDaemonConn interface {
+	// SendAssetOORWithPolicyOptionsDetails sends or reconciles a Taproot
+	// Asset OOR transfer to an explicit uncomposed Ark policy template.
+	SendAssetOORWithPolicyOptionsDetails(ctx context.Context,
+		assetRef string, assetAmount uint64,
+		recipientPolicyTemplate []byte,
+		opts OORSendOptions) (*AssetOORSendResult, error)
+
+	// SendAssetOORWithCustomInputs spends custom asset inputs (such as a
+	// composed vHTLC claim or timeout refund path) into a standard pubkey
+	// destination, returning the full send/replay metadata so callers can
+	// verify spent_outpoints and rotate keys after pre-PONR failures.
+	SendAssetOORWithCustomInputs(ctx context.Context, assetRef string,
+		assetAmount uint64, recipientPubKey []byte,
+		inputs []CustomInput,
+		idempotencyKey string) (*AssetOORSendResult, error)
+
+	// CheckInArkAssetSwapReadiness verifies that the daemon supports
+	// in-Ark asset swaps and has a configured default exit address for
+	// assetRef before any invoice is issued or funds move.
+	CheckInArkAssetSwapReadiness(ctx context.Context, assetRef string) error
+
+	// WaitIndexedAssetVTXO waits for an authenticated indexed asset VTXO
+	// matching a composed policy script and runs full incoming asset
+	// package verification against (assetRef, assetAmount,
+	// taprootAssetRoot).
+	WaitIndexedAssetVTXO(ctx context.Context, pkScript, policy,
+		taprootAssetRoot []byte, assetRef string, assetAmount uint64,
+		state waverpc.VTXOStatus, wait time.Duration) (
+		*VerifiedIndexedAssetVTXO, bool, error)
+
+	// WaitIndexedVTXOWithAssetRoot waits for an authenticated indexed row
+	// matching a composed policy script without requiring incoming asset
+	// package verification (suitable for SPENT observations or sender-side
+	// carrier amount resolution).
+	WaitIndexedVTXOWithAssetRoot(ctx context.Context, pkScript, policy,
+		taprootAssetRoot []byte, state waverpc.VTXOStatus,
+		wait time.Duration) (*VTXOInfo, bool, error)
+
+	// GetIndexedOORSessionWithPolicy looks up one indexed OOR session
+	// using a custom policy template and composed Taproot Asset root.
+	GetIndexedOORSessionWithPolicy(ctx context.Context, pkScript,
+		policyTemplate, taprootAssetRoot []byte,
+		sessionTxID string) (*OORPackageInfo, error)
+}
+
+// Ensure *sdkark.Client satisfies AssetDaemonConn.
+var _ AssetDaemonConn = (*sdkark.Client)(nil)
+
 // FindWalletPayout checks for a live indexed payout and falls back to local
 // materialization evidence when the script is retired or the indexer lags.
 func FindWalletPayout(ctx context.Context, daemon DaemonConn,
@@ -1091,11 +1256,17 @@ type SwapClient struct {
 	refundLocktimeBuffer     uint32
 	claimRetryDelay          time.Duration
 	claimMaxAttempts         int
+	publishHTLCTimeout       time.Duration
 	recoveryPolicy           RecoveryPolicy
 	decodeOutSwapOnion       outSwapOnionDecoder
 	chainParams              *chaincfg.Params
 	now                      func() time.Time
 }
+
+// defaultPublishInArkHTLCTimeout bounds a single best-effort PublishInArkHTLC
+// RPC so a stalled swap server cannot block claim preimage polling or timeout
+// refunds.
+const defaultPublishInArkHTLCTimeout = 5 * time.Second
 
 // SetArkChannelPaymentBridge wires recovery independently of whether this
 // process may admit new channel invoices.
@@ -1160,6 +1331,7 @@ func NewSwapClientWithStore(server SwapServerConn, daemon DaemonConn,
 		refundLocktimeBuffer:     defaultRefundLocktimeBuffer,
 		claimRetryDelay:          time.Second,
 		claimMaxAttempts:         10,
+		publishHTLCTimeout:       defaultPublishInArkHTLCTimeout,
 		recoveryPolicy:           DefaultRecoveryPolicy(),
 		decodeOutSwapOnion:       decodeOutSwapOnion,
 		chainParams:              invoiceCreatorChainParams(invoiceGen),

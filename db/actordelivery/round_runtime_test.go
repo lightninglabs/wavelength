@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
 	"github.com/google/uuid"
@@ -15,13 +17,17 @@ import (
 	"github.com/lightninglabs/wavelength/chainsource"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/actormsg"
+	"github.com/lightninglabs/wavelength/lib/arkscript"
+	"github.com/lightninglabs/wavelength/lib/tree"
 	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/round"
 	"github.com/lightninglabs/wavelength/serverconn"
 	"github.com/lightninglabs/wavelength/timeout"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/wallet"
 	"github.com/lightningnetwork/lnd/clock"
 	"github.com/lightningnetwork/lnd/fn/v2"
+	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -211,6 +217,234 @@ func TestDurableRoundRejectsForfeitCollection(t *testing.T) {
 	active, err := roundStore.ListActiveRounds(ctx)
 	require.NoError(t, err)
 	require.Empty(t, active, "no signature checkpoint may be written")
+}
+
+// signedBitcoinRound returns a signed round, ready to confirm, whose only
+// output is a Bitcoin VTXO owned by this wallet.
+func signedBitcoinRound(t *testing.T) (*round.Round, *round.InputSigSentState) {
+	t.Helper()
+
+	_, owner := btcec.PrivKeyFromBytes([]byte{1})
+	_, signer := btcec.PrivKeyFromBytes([]byte{2})
+	_, operator := btcec.PrivKeyFromBytes([]byte{3})
+	policy, err := arkscript.EncodeStandardVTXOTemplate(
+		owner, operator, 144,
+	)
+	require.NoError(t, err)
+	request := types.VTXORequest{
+		Amount:         50_000,
+		PolicyTemplate: policy,
+		Expiry:         144,
+		ClientKey:      owner,
+		OperatorKey:    operator,
+		OwnerKey: keychain.KeyDescriptor{
+			PubKey: owner,
+			KeyLocator: keychain.KeyLocator{
+				Family: types.VTXOOwnerKeyFamily,
+				Index:  1,
+			},
+		},
+		SigningKey: keychain.KeyDescriptor{
+			PubKey: signer,
+			KeyLocator: keychain.KeyLocator{
+				Family: types.VTXOSigningKeyFamily,
+				Index:  1,
+			},
+		},
+		Origin: types.VTXOOriginRoundBoarding,
+	}
+	request.PkScript, err = request.EffectivePkScript()
+	require.NoError(t, err)
+
+	// The commitment pays a tree whose root is the wallet's own leaf.
+	leaf := wire.NewTxOut(int64(request.Amount), request.PkScript)
+	commitment := wire.NewMsgTx(2)
+	commitment.AddTxIn(&wire.TxIn{})
+	commitment.AddTxOut(leaf)
+	packet, err := psbt.NewFromUnsignedTx(commitment)
+	require.NoError(t, err)
+	batch := wire.OutPoint{Hash: commitment.TxHash()}
+	path := &tree.Tree{
+		BatchOutpoint: batch,
+		BatchOutput:   leaf,
+		Root: &tree.Node{
+			Input: batch,
+			Outputs: []*wire.TxOut{
+				leaf,
+			},
+			CoSigners: []*btcec.PublicKey{
+				signer,
+				operator,
+			},
+			Children: make(map[uint32]*tree.Node),
+		},
+	}
+
+	id := round.RoundID(uuid.New())
+	signed := &round.Round{
+		RoundID:       id,
+		StartHeight:   100,
+		SweepDelay:    1_000,
+		CommitmentTx:  fn.Some(packet),
+		VTXOTreePaths: fn.Some(map[int]*tree.Tree{0: path}),
+		Intents: round.Intents{
+			VTXOs: []types.VTXORequest{
+				request,
+			},
+		},
+	}
+
+	return signed, &round.InputSigSentState{
+		RoundID: id,
+		ClientTrees: map[round.SignerKey]*tree.Tree{
+			round.NewSignerKey(signer): path,
+		},
+	}
+}
+
+// TestDurableRoundSpawnsVTXOActor confirms a round and delivers its output to
+// the VTXO manager through the durable outbox. The manager must save the coin
+// and start the actor that refreshes it in the same run, not after a restart.
+func TestDurableRoundSpawnsVTXOActor(t *testing.T) {
+	testDB := db.NewTestDB(t)
+	clk := clock.NewDefaultClock()
+	store, err := NewTxAwareDeliveryStoreFromDB(
+		testDB.DB, testDB.Backend(), clk, btclog.Disabled,
+	)
+	require.NoError(t, err)
+	domain := db.NewStore(
+		testDB.DB, testDB.Queries, testDB.Backend(), btclog.Disabled,
+	)
+	params := &chaincfg.RegressionNetParams
+	roundStore := domain.NewRoundStore(params, clk)
+	vtxoStore := domain.NewVTXOStore(clk)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	signed, state := signedBitcoinRound(t)
+	require.NoError(t, roundStore.CommitState(ctx, signed, state))
+	commitment, err := signed.CommitmentTx.UnwrapOrErr(
+		errors.New("missing commitment"),
+	)
+	require.NoError(t, err)
+
+	system := actor.NewActorSystem()
+	t.Cleanup(func() {
+		require.NoError(t, system.Shutdown(context.Background()))
+	})
+	type (
+		chainMsg  = chainsource.ChainSourceMsg
+		chainResp = chainsource.ChainSourceResp
+	)
+	answer := func(_ context.Context, msg chainMsg) fn.Result[chainResp] {
+		if _, ok := msg.(*chainsource.SubscribeBlocksRequest); ok {
+			return fn.Ok[chainResp](
+				&chainsource.SubscribeBlocksResponse{},
+			)
+		}
+
+		return fn.Ok[chainResp](&chainsource.BestHeightResponse{
+			Height: 100,
+		})
+	}
+	chain := actor.NewServiceKey[chainMsg, chainResp]("chain").Spawn(
+		system, "chain", actor.NewFunctionBehavior(answer),
+	)
+	manager := vtxo.NewManager(&vtxo.ManagerConfig{
+		Store:        vtxoStore,
+		ActorSystem:  system,
+		ChainSource:  chain,
+		ChainParams:  params,
+		ExpiryConfig: vtxo.DefaultExpiryConfig(),
+	})
+	managerRef := actor.RegisterWithSystem(
+		system, "vtxo-manager",
+		actor.NewServiceKey[vtxo.ManagerMsg, vtxo.ManagerResp](
+			"vtxo-manager",
+		),
+		manager,
+	)
+	require.NoError(t, manager.Start(ctx, managerRef))
+
+	cfg := &round.RoundClientConfig{
+		Name: "round-client", Logger: btclog.Disabled,
+		RoundStore: roundStore,
+		VTXOStore:  roundStore,
+		OperatorTerms: &types.OperatorTerms{
+			MinConfirmations: 1,
+		},
+		ChainParams: params,
+		WalletActor: &roundRuntimeQuery[
+			wallet.WalletMsg,
+			wallet.WalletResp,
+		]{
+			response: &wallet.RegisterConfirmationNotifierResponse{
+				Success: true,
+			},
+		},
+		ChainSource: chain,
+		ServerConn: actor.NewChannelTellOnlyRef[serverconn.ServerConnMsg](
+			"server", 10,
+		),
+		TimeoutActor: actor.NewChannelTellOnlyRef[timeout.Msg](
+			"timer", 10,
+		),
+		VTXOManager: actor.NewMapInputRef(
+			managerRef,
+			func(msg round.VTXOManagerMsg) vtxo.ManagerMsg {
+				return msg
+			},
+		),
+	}
+	runtime, err := round.NewDurableRoundClientActor(cfg, store)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(
+			context.Background(), 5*time.Second,
+		)
+		defer cancel()
+		require.NoError(t, runtime.StopAndWait(ctx))
+	})
+	require.NoError(
+		t,
+		actor.RegisterWithReceptionist(
+			system.Receptionist(),
+			actor.NewServiceKey[actor.Message, any](
+				cfg.Name,
+			),
+			runtime.OutboxRef(),
+		),
+	)
+	require.NoError(t, runtime.Start(ctx))
+
+	// Confirming the round saves its output and queues the notification
+	// for the manager in the outbox.
+	_, err = runtime.Ref().Ask(ctx, &round.ConfirmationEvent{
+		Txid:          commitment.UnsignedTx.TxHash(),
+		BlockHeight:   101,
+		Confirmations: 1,
+	}).Await(ctx).Unpack()
+	require.NoError(t, err)
+	saved, err := vtxoStore.ListLiveVTXOs(ctx)
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+
+	codec := actor.NewMessageCodec()
+	round.RegisterDurableClientMessages(codec)
+	publisher := actor.NewOutboxPublisher(
+		actor.DefaultOutboxPublisherConfig(store, codec, system),
+	)
+	t.Cleanup(publisher.Stop)
+	publisher.PublishPending()
+
+	require.Eventually(t, func() bool {
+		return len(
+			actor.FindInReceptionist(
+				system.Receptionist(),
+				vtxo.VTXOActorServiceKey(saved[0].Outpoint),
+			),
+		) == 1
+	}, 5*time.Second, 20*time.Millisecond, "coin has no VTXO actor")
 }
 
 // TestRoundRuntimeRestart restores a pre-admission round through the actual

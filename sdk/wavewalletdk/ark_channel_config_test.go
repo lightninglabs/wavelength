@@ -36,9 +36,13 @@ func TestEmbeddedArkChannelConfig(t *testing.T) {
 	require.False(t, resolved.Swap.SuppressArkChannelRuntime)
 
 	cfg.HostDrivenIngress = true
-	_, err = resolveDaemonConfig(cfg)
-	require.ErrorContains(t, err, "host_driven_ingress")
+	cfg.DurableRoundRuntime = true
+	resolved, err = resolveDaemonConfig(cfg)
+	require.NoError(t, err)
+	require.True(t, resolved.HostDrivenIngress)
+	require.True(t, resolved.Swap.ArkChannelsEnabled)
 	cfg.HostDrivenIngress = false
+	cfg.DurableRoundRuntime = false
 	for _, wallet := range []string{
 		waved.WalletTypeBtcwallet, waved.WalletTypeLnd,
 	} {

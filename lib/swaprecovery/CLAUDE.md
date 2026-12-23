@@ -9,6 +9,11 @@ seed-restorable receive preimages. It serializes no private keys or secrets.
 
 - `OwnerProofTag` is `wavelength-swap-recovery-owner-v1`, the sole recovery
   owner signing tag accepted by the daemon's public identity-signing RPC.
+- `AssetTermsTag` is `wavelength-in-ark-asset-terms-v1`. `AssetTermsMessage`
+  and `VerifyAssetTermsSignature` define the canonical length-prefixed
+  transcript and compact recoverable ECDSA verification binding
+  `(genesis_hash, payment_hash, asset_ref, asset_amount, receiver_vhtlc_pubkey)`
+  to the receiver's BOLT-11 invoice destination key.
 - `NewParams` encodes version 1, a non-hardened key index, and a fresh
   32-byte nonce. `ParseParams` rejects unsupported encodings and indices.
 - `Derive` uses HKDF-SHA256 under `wavelength-swap-preimage-v1`, binding the
