@@ -132,3 +132,19 @@ func TestNativePrimitivesReused(t *testing.T) {
 		require.Equal(t, wire.OutPoint{Hash: h, Index: 7}, gotOP)
 	})
 }
+
+func TestOutPointRecordNilPointerReturnsError(t *testing.T) {
+	t.Parallel()
+
+	var nilOp *wire.OutPoint
+	rec := OutPointRecord(0, nilOp)
+
+	_, err := EncodeRecordsToBytes(rec)
+	require.Error(t, err)
+
+	payload := make([]byte, 38)
+	payload[0] = 0
+	payload[1] = outPointSize
+	_, err = DecodeRecordsFromBytes(payload, rec)
+	require.Error(t, err)
+}
