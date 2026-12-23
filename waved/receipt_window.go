@@ -81,6 +81,10 @@ type receiptWindowController struct {
 		[]LightningReceipt, error)
 	resume   func(context.Context, LightningReceiptReference) error
 	maintain func(context.Context) (uint32, bool, bool)
+
+	// closeChannel closes a channel that cannot wait for the foreground. It
+	// needs the window's pump, so the two run side by side.
+	closeChannel func(context.Context)
 }
 
 // setForeground cancels a reserved window before joining its mode lease.
@@ -216,6 +220,14 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 	}()
 	c.modeMu.Lock()
 	defer c.modeMu.Unlock()
+
+	// Join the close below. The channel workers it starts belong to the
+	// daemon.
+	var channels sync.WaitGroup
+	defer func() {
+		cancel()
+		channels.Wait()
+	}()
 	lookup := LightningReceiptRequest{
 		References: []LightningReceiptReference{
 			request.Reference,
@@ -289,6 +301,11 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 				result.MaintenanceMore = c.maintain(stepCtx)
 			stop()
 			maintenancePending = false
+			if c.closeChannel != nil {
+				channels.Go(func() {
+					c.closeChannel(windowCtx)
+				})
+			}
 		}
 		if errors.Is(err, serverconn.ErrIngressNeedsForeground) {
 			result.NeedsForeground = true
@@ -405,6 +422,7 @@ func (s *Server) receiptController(ctx context.Context) (
 			read:            s.ReadLightningReceipts,
 			resume:          s.resumeLightningReceipt,
 			maintain:        maintenance.run,
+			closeChannel:    s.runChannelWindow,
 			afterForeground: foregroundHook,
 		}
 	}

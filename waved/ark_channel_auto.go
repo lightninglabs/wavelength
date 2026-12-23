@@ -58,6 +58,10 @@ type arkChannelAutoManager struct {
 	// the status needs it, to tell waiting apart from an empty wallet.
 	incoming func(context.Context) (btcutil.Amount, error)
 
+	// registerPayout makes sure that the operator announces the payout of a
+	// later close to this wallet.
+	registerPayout func(context.Context) error
+
 	// records lists the wallet's channels.
 	records func(context.Context) ([]arkchannel.Record, error)
 
@@ -82,8 +86,15 @@ func newArkChannelAutoManager(server *Server) *arkChannelAutoManager {
 		server:   server,
 		incoming: server.incomingFunds,
 		records:  server.arkChannelStore.ListNonTerminal,
-		wake:     make(chan struct{}, 1),
-		step:     make(chan struct{}, 1),
+		registerPayout: func(ctx context.Context) error {
+			_, err := server.registerRefreshPolicy(
+				ctx, arkChannelOpenMinLife,
+			)
+
+			return err
+		},
+		wake: make(chan struct{}, 1),
+		step: make(chan struct{}, 1),
 	}
 }
 
@@ -195,6 +206,39 @@ func (m *arkChannelAutoManager) pass(ctx context.Context) error {
 	}
 
 	return err
+}
+
+// plan reads the wallet and decides the next step without taking it.
+func (m *arkChannelAutoManager) plan(ctx context.Context) (autoChannelPlan,
+	error) {
+
+	mode, err := m.server.arkChannelStore.Mode(ctx)
+	if err != nil || mode == arkchannel.ModeManual {
+		return autoChannelPlan{state: autoOff}, err
+	}
+	view, err := m.view(ctx, mode)
+	if err != nil {
+		return autoChannelPlan{}, err
+	}
+
+	return planAutoChannel(view), nil
+}
+
+// closeInWindow takes only the step that cannot wait for the app, which is to
+// close the channel. The next one opens once the app is shown again. An
+// unfinished close continues in the next window or in the app, whichever comes
+// first, so a failure here does not delay either of them.
+func (m *arkChannelAutoManager) closeInWindow(ctx context.Context) error {
+	if err := m.beginStep(ctx); err != nil {
+		return err
+	}
+	defer m.endStep()
+	plan, err := m.plan(ctx)
+	if err != nil || plan.close == nil {
+		return err
+	}
+
+	return m.act(ctx, plan)
 }
 
 // beginStep waits until no one else opens or closes a channel. The caller ends
@@ -411,6 +455,12 @@ func (m *arkChannelAutoManager) act(ctx context.Context,
 	controller, err := m.server.channelActionController(ctx, channelOpen)
 	if err != nil {
 		return err
+	}
+
+	// The channel may have to close in a background window, which cannot
+	// wait for a registration.
+	if err := m.registerPayout(ctx); err != nil {
+		return fmt.Errorf("register payout: %w", err)
 	}
 
 	// Starting the runtime can take a while. The user may have turned the

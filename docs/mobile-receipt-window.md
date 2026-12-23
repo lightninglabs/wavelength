@@ -83,6 +83,11 @@ phases of a retained session. Empty pulls keep waiting for work until the
 window deadline or batch limit. The result's maintenance counters describe
 attempted owners, never global completion or expiry protection.
 
+After the expiry step, the window closes an automatic Ark channel whose forced
+exit is near. The close runs next to the pump until the window ends. A payment
+window does not do this. See
+[channels in a mobile app](ark-channel-lifecycle.md#channels-in-a-mobile-app).
+
 The host should attempt scheduled maintenance as well as push-triggered work:
 local expiry need not produce any server message. Push delivery, coalescing and
 host scheduling do not guarantee a second wake before a round deadline. Cold

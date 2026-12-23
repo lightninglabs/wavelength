@@ -156,7 +156,9 @@ explains the limits.
 A later version may add states. Show one that you do not know as `setting_up`.
 
 `BlocksUntilOnChain` counts down to the point where an open channel goes on
-chain. Use it to remind a user who has not opened the app for a while.
+chain. Run a background work window from time to time and the wallet closes the
+channel before that, without the user. The system decides whether an app gets a
+window, so keep a local reminder for the last hours before that point.
 
 `PromoteVTXO` returns `ChannelID`, `Phase`, and `CapacitySat`. Channel pay
 returns `PaymentHash`, `Preimage`, `ChannelID`, `PrivateAmountSat`, and

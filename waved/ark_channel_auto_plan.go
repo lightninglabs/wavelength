@@ -130,6 +130,12 @@ func (p autoChannelPlan) acts() bool {
 	return p.open > 0 || p.close != nil
 }
 
+// closes reports whether a channel has to close or is closing already.
+func (p autoChannelPlan) closes() bool {
+	return p.close != nil || p.state == autoRefreshing ||
+		p.state == autoTurningOff
+}
+
 // planAutoChannel decides the next step from the current state alone. Nothing
 // about earlier steps is stored, so a restart at any point continues with the
 // same decision.
