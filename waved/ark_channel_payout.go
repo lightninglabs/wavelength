@@ -70,9 +70,14 @@ func (m *arkChannelAutoManager) payouts(ctx context.Context) (
 
 		// Whether the channel opens or not, its money comes back. The
 		// hub has none in it yet.
-		case channelSettingUp(snapshot):
 		default:
-			continue
+			took, err := channelTookCoins(snapshot)
+			if err != nil {
+				return nil, err
+			}
+			if !took {
+				continue
+			}
 		}
 		payouts = append(payouts, payout)
 	}
@@ -115,19 +120,38 @@ func (s *Server) closeReturns(ctx context.Context, record arkchannel.Record) (
 	}, nil
 }
 
-// channelSettingUp reports whether a channel that does not work yet has already
-// taken the wallet's coins.
-func channelSettingUp(s arkchannel.Snapshot) bool {
+// channelTookCoins reports whether a channel that does not work yet has the
+// wallet's coins. Counting its payout next to coins that are still in the
+// wallet would show the same money twice.
+func channelTookCoins(s arkchannel.Snapshot) (bool, error) {
 	switch s.Phase {
-	case arkchannel.PhaseRequested:
-		return s.OORPreparationStarted
-
-	case arkchannel.PhaseNegotiating, arkchannel.PhaseBackingReady,
-		arkchannel.PhaseActivating, arkchannel.PhaseCancelling:
-		return true
+	case arkchannel.PhaseRequested, arkchannel.PhaseNegotiating,
+		arkchannel.PhaseBackingReady, arkchannel.PhaseActivating,
+		arkchannel.PhaseCancelling:
 
 	default:
-		return false
+		return false, nil
+	}
+
+	switch {
+	// The wallet has the coins back.
+	case s.OORAborted:
+		return false, nil
+
+	case s.Source != nil:
+		return true, nil
+
+	// The mark is stored before the coins are reserved, so it does not say
+	// where they are. A moment later the channel knows its source. If the
+	// attempt died in between, that takes until the channel expires.
+	case s.OORPreparationStarted:
+		return false, status.Error(
+			codes.Unavailable,
+			"an Ark channel is still taking its coins",
+		)
+
+	default:
+		return false, nil
 	}
 }
 

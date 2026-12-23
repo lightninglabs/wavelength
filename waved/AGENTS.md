@@ -436,6 +436,8 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   `autoChannelSendWait`, a send that the VTXOs cover goes on without it.
   Without a manager, `FreeWalletFunds` returns `Unavailable` unless the setting
   is manual, because the channel may hold the money.
+- `ListArkChannelPayouts` counts a channel that does not work yet only while it
+  has the wallet's coins (`channelTookCoins`), so that no money counts twice.
 - **Host-driven daemons start channels with the first foreground session.**
   `enterForeground` arms them once and asks the manager for a pass on every
   return. The manager does nothing while `serverConnected` is false, because
