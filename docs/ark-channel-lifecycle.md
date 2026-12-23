@@ -143,6 +143,16 @@ the wallet has received its new VTXO, usually a moment later.
    authenticated client report. Each endpoint archives its own lnd record.
    No subsequent acknowledgment of local archival is needed.
 
+The operator refuses VTXOs below its minimum. A channel that sent only a few
+hundred satoshis leaves the hub with less than that, so the client tops the hub's
+payout up to the minimum. The money comes from the backing reserve, the part of
+the source VTXO above the Lightning capacity, and never from the client's channel
+balance. This costs the client less than one minimum VTXO, far less than taking
+the channel on chain. The client stores the minimum with the request, so a replay
+builds the same payout even if the operator's terms have changed. If the reserve
+cannot cover the difference, both sides refuse the close and the channel stays
+open. The reported balance does not deduct the difference in advance.
+
 This close unrolls nothing. The wallets retain their replacement VTXOs and
 ancestry watches. On a force close, Ark instead materializes the pre-agreed
 funding outpoint. lnd's chain arbitrator and sweeper resolve the channel.

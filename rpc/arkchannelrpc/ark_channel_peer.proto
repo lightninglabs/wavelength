@@ -151,6 +151,12 @@ message CooperativeCloseSign {
     uint64 commitment_height = 3;
     int64 client_balance_sat = 4;
     int64 hub_balance_sat = 5;
+
+    // hub_output_floor_sat is the smallest payout the client wants the hub to
+    // get. A smaller hub balance is topped up from the client's backing
+    // reserve, because the operator refuses VTXOs below its minimum. Zero pays
+    // the exact balance.
+    int64 hub_output_floor_sat = 6;
 }
 
 message CooperativeCloseRPCResponse {

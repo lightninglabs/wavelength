@@ -239,6 +239,7 @@ func testArkChannelCloseRoundTrip(t *testing.T, rotated bool) {
 		HubDeliveryScript:    hubKey.PubKey().SerializeCompressed(),
 	}
 	if rotated {
+		request.HubOutputFloor = 1_000
 		next, err := btcec.NewPrivateKey()
 		require.NoError(t, err)
 		encode := arkscript.EncodeStandardVTXOTemplate
