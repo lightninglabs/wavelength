@@ -47,7 +47,71 @@ func newChannelCmd() *cobra.Command {
 		newChannelCreateCmd(), newChannelGetCmd(), newChannelListCmd(),
 		newChannelPayCmd(), newChannelReceiveCmd(),
 		newChannelRefreshCmd(), newChannelForceCloseCmd(),
+		newChannelAutoCmd(),
 	)
+
+	return cmd
+}
+
+// newChannelAutoCmd shows or changes the automatic channel setting.
+func newChannelAutoCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "auto [on|off]",
+		Short: "Show or change the automatic channel setting",
+		Args: cobra.MatchAll(
+			cobra.MaximumNArgs(1), cobra.OnlyValidArgs,
+		),
+		ValidArgs: []string{
+			"on",
+			"off",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				action := "let the wallet move up to half " +
+					"its balance into a channel " +
+					"and manage all its channels"
+				if args[0] == "off" {
+					action = "close the wallet's channels"
+				}
+				err := confirmMoneyMovement(cmd, action)
+				if err != nil {
+					return err
+				}
+			}
+			client, conn, err := getArkChannelClient(cmd)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			ctx, cancel := rpcContext(cmd)
+			defer cancel()
+
+			if len(args) == 0 {
+				req := &arkchannelrpc.
+					GetAutomaticChannelRequest{}
+				resp, err := client.GetAutomaticChannel(
+					ctx, req,
+				)
+				if err != nil {
+					return err
+				}
+
+				return printJSON(resp.GetStatus())
+			}
+
+			resp, err := client.SetAutomaticChannel(
+				ctx, &arkchannelrpc.SetAutomaticChannelRequest{
+					Enabled: args[0] == "on",
+				},
+			)
+			if err != nil {
+				return err
+			}
+
+			return printJSON(resp.GetStatus())
+		},
+	}
+	cmd.Flags().Bool("yes", false, "approve the change")
 
 	return cmd
 }
