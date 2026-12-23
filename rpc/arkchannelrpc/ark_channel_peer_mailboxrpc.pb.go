@@ -34,6 +34,8 @@ type ArkChannelPeerServiceMailboxServer interface {
 	CooperativeClose(ctx context.Context, req *CooperativeCloseRPCRequest) (*CooperativeCloseRPCResponse, error)
 	// AbortCooperativeClose handles AbortCooperativeClose.
 	AbortCooperativeClose(ctx context.Context, req *AbortCooperativeCloseRequest) (*AbortCooperativeCloseResponse, error)
+	// QuotePayment handles QuotePayment.
+	QuotePayment(ctx context.Context, req *QuotePaymentRequest) (*QuotePaymentResponse, error)
 	// PreparePayment handles PreparePayment.
 	PreparePayment(ctx context.Context, req *PreparePaymentRequest) (*PreparePaymentResponse, error)
 	// CancelPayment handles CancelPayment.
@@ -91,6 +93,16 @@ func RegisterArkChannelPeerServiceMailboxServer(r rpc.Router, impl ArkChannelPee
 		}
 
 		return impl.AbortCooperativeClose(ctx, req)
+	})
+	r.Handle("arkchannelrpc.ArkChannelPeerService", "QuotePayment", func() proto.Message {
+		return &QuotePaymentRequest{}
+	}, func(ctx context.Context, msg proto.Message) (proto.Message, error) {
+		req, ok := msg.(*QuotePaymentRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type: %T", msg)
+		}
+
+		return impl.QuotePayment(ctx, req)
 	})
 	r.Handle("arkchannelrpc.ArkChannelPeerService", "PreparePayment", func() proto.Message {
 		return &PreparePaymentRequest{}
@@ -222,6 +234,29 @@ func (c *ArkChannelPeerServiceMailboxClient) AbortCooperativeClose(ctx context.C
 	}
 
 	resp := new(AbortCooperativeCloseResponse)
+	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// QuotePayment calls the QuotePayment RPC.
+func (c *ArkChannelPeerServiceMailboxClient) QuotePayment(ctx context.Context, req *QuotePaymentRequest, opts ...rpc.RPCOptions) (*QuotePaymentResponse, error) {
+	var opt rpc.RPCOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	result, err := c.C.SendRPC(ctx, rpc.ServiceMethod{
+		Service: "arkchannelrpc.ArkChannelPeerService",
+		Method:  "QuotePayment",
+	}, req, opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := new(QuotePaymentResponse)
 	if err := c.C.AwaitRPC(ctx, result.CorrelationID, resp); err != nil {
 		return nil, err
 	}

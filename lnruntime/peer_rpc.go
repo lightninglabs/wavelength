@@ -32,6 +32,7 @@ var peerControlMethods = map[string]struct{}{
 	"SyncFunding":           {},
 	"CooperativeClose":      {},
 	"AbortCooperativeClose": {},
+	"QuotePayment":          {},
 	"PreparePayment":        {},
 	"CancelPayment":         {},
 }
@@ -57,7 +58,8 @@ func PeerControlOwnsReplay(service, method string) bool {
 	}
 
 	switch method {
-	case "GetPeerInfo", "GetChannelState", "CooperativeClose":
+	case "GetPeerInfo", "GetChannelState", "CooperativeClose",
+		"QuotePayment":
 		return true
 
 	default:
@@ -78,6 +80,11 @@ type OutgoingPaymentPreparation struct {
 // PaymentBridgeCoordinator is the narrow swap-server-owned public Lightning
 // boundary exposed to one authenticated private channel endpoint.
 type PaymentBridgeCoordinator interface {
+	// QuoteOutgoingPayment returns the hub's fee for an invoice. It must
+	// not store anything or reserve liquidity.
+	QuoteOutgoingPayment(context.Context, [33]byte,
+		string) (btcutil.Amount, error)
+
 	PrepareOutgoingPayment(context.Context, [33]byte, string,
 		btcutil.Amount) (OutgoingPaymentPreparation, error)
 
@@ -150,6 +157,8 @@ type ProcessFundingPeer interface {
 // ProcessPaymentPeer is the private-channel payment surface exposed by the
 // authenticated hub endpoint.
 type ProcessPaymentPeer interface {
+	QuoteOutgoingPayment(context.Context, string) (btcutil.Amount, error)
+
 	PrepareOutgoingPayment(context.Context, string,
 		btcutil.Amount) (OutgoingPaymentPreparation, error)
 
@@ -161,7 +170,7 @@ type ProcessPaymentPeer interface {
 	CancelIncomingPayment(context.Context, lntypes.Hash, string) error
 }
 
-// MailboxPeerClient adapts the unified 7-RPC ArkChannelPeerService mailbox
+// MailboxPeerClient adapts the ArkChannelPeerService mailbox
 // client to funding, recovery, cooperative close, and payment bridge callers.
 type MailboxPeerClient struct {
 	client *arkchannelrpc.ArkChannelPeerServiceMailboxClient
@@ -544,6 +553,27 @@ func (p *MailboxPeerClient) AbortCooperativeClose(ctx context.Context,
 	return err
 }
 
+// QuoteOutgoingPayment asks the hub for its current fee on an invoice. It
+// reserves nothing on either side. A hub without the method refuses the route.
+func (p *MailboxPeerClient) QuoteOutgoingPayment(ctx context.Context,
+	paymentRequest string) (btcutil.Amount, error) {
+
+	resp, err := p.client.QuotePayment(
+		ctx, &arkchannelrpc.QuotePaymentRequest{
+			PaymentRequest: paymentRequest,
+		},
+	)
+	if err != nil {
+		return 0, err
+	}
+	fee := btcutil.Amount(resp.GetFeeSat())
+	if fee < 0 || fee > btcutil.MaxSatoshi {
+		return 0, fmt.Errorf("payment fee %d sat is out of range", fee)
+	}
+
+	return fee, nil
+}
+
 // PrepareOutgoingPayment asks the hub to quote and install a private hold leg.
 func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
 	paymentRequest string, maxFee btcutil.Amount) (
@@ -686,7 +716,7 @@ type PeerRPCServerConfig struct {
 	Bridge     PaymentBridgeCoordinator
 }
 
-// PeerRPCServer serves the unified 7-RPC ArkChannelPeerService for one
+// PeerRPCServer serves the ArkChannelPeerService for one
 // authenticated client.
 type PeerRPCServer struct {
 	cfg PeerRPCServerConfig
@@ -1227,6 +1257,27 @@ func (s *PeerRPCServer) AbortCooperativeClose(ctx context.Context,
 	return &arkchannelrpc.AbortCooperativeCloseResponse{
 		Channel: ArkChannelRecordToRPC(record),
 	}, nil
+}
+
+// QuotePayment prices an outgoing payment without changing any state.
+func (s *PeerRPCServer) QuotePayment(ctx context.Context,
+	req *arkchannelrpc.QuotePaymentRequest) (
+	*arkchannelrpc.QuotePaymentResponse, error) {
+
+	if s.cfg.Bridge == nil {
+		return nil, fmt.Errorf("public Lightning bridge is unavailable")
+	}
+	if req.GetPaymentRequest() == "" {
+		return nil, fmt.Errorf("payment request is required")
+	}
+	fee, err := s.cfg.Bridge.QuoteOutgoingPayment(
+		ctx, s.cfg.RemoteNode, req.GetPaymentRequest(),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &arkchannelrpc.QuotePaymentResponse{FeeSat: int64(fee)}, nil
 }
 
 // PreparePayment delegates outgoing quote/hold or incoming receive registration

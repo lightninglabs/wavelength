@@ -44,11 +44,11 @@ func TestChannelTransportSurface(t *testing.T) {
 		"ArkChannelPeerService",
 	)
 	require.NotNil(t, peer)
-	require.Equal(t, 7, peer.Methods().Len())
+	require.Equal(t, 8, peer.Methods().Len())
 	for _, method := range []protoreflect.Name{
 		"GetPeerInfo", "GetChannelState", "SyncFunding",
 		"CooperativeClose", "AbortCooperativeClose",
-		"PreparePayment", "CancelPayment",
+		"QuotePayment", "PreparePayment", "CancelPayment",
 	} {
 		require.NotNil(t, peer.Methods().ByName(method))
 	}

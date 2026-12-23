@@ -50,6 +50,17 @@ Channel HTLCs carry whole satoshis, so a sub-satoshi invoice amount rounds up.
 An amountless invoice cannot be paid on a channel, because the hub protocol has
 no field for an amount chosen by the payer.
 
+### Quoting before the user confirms
+
+`QuotePayment` returns the hub's current fee for an invoice. It creates no hold
+invoice, holds no liquidity, and writes nothing, so a wallet can call it for
+every preview. The client checks its own channel first and asks the hub only if
+the channel can carry the invoice amount.
+
+The quote is not a commitment. `PreparePayment` prices the payment again, and
+the client accepts that price only within the fee cap the user confirmed. A hub
+that does not know the method refuses the route. The wallet then uses a swap.
+
 ## Channel money in the wallet balance
 
 `GetBalance` reports channel money in its own fields, next to the VTXO balance.
