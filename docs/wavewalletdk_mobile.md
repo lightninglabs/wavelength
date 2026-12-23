@@ -77,8 +77,11 @@ request types onto this wire shape.
 ## Ark channel operations
 
 Set `"ark_channels_enabled": true` in the startup config (nested `config`
-for `StartExternalSeedWallet`). Use `"wallet_type": "lwwallet"` and leave
-`host_driven_ingress` off. In WASM set both `server_transport` and
+for `StartExternalSeedWallet`). Use `"wallet_type": "lwwallet"`. With
+`host_driven_ingress`, which also needs `durable_round_runtime`, channels start
+at the first `SetHostForeground(true)`;
+see [channels in a mobile app](ark-channel-lifecycle.md#channels-in-a-mobile-app).
+In WASM set both `server_transport` and
 `swap_server_transport` to `"rest"` and use browser-trusted HTTPS endpoints
 in production; the browser cannot pin PEM files. Keep the wallet running
 while serving invoices.

@@ -417,6 +417,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   them, and do not store progress. In manual mode, the default, the manager
   must not act: channels opened by hand belong to whoever opened them. Turning
   the setting on hands all of the wallet's channels to the manager.
+- **Host-driven daemons start channels with the first foreground session.**
+  `enterForeground` arms them once and asks the manager for a pass on every
+  return. The manager does nothing while `serverConnected` is false, because
+  opens and closes wait for operator answers that paused intake cannot deliver.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

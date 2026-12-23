@@ -261,8 +261,8 @@ fmt.Println("actual outflow:", send.ActualAmountSat)
 ## Payments on an existing Ark channel
 
 Set `cfg.ArkChannelsEnabled = true` **before** `Start`. This mode needs
-`lwwallet`, continuous mailbox ingress (not `HostDrivenIngress`), and a
-channel-capable swap hub. For runtime builds, see the
+`lwwallet` and a channel-capable swap hub. With `HostDrivenIngress`, channels
+start at the first foreground session. For runtime builds, see the
 [downstream dependency gate](wavewalletdk_mobile.md#ark-channel-operations).
 Create or unlock the wallet and wait for
 readiness. The daemon authenticates its operator and swap mailbox requests

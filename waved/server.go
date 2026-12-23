@@ -465,9 +465,13 @@ type Server struct {
 	arkChannelDone           <-chan struct{}
 	arkChannelRecoveryNeeded bool
 	arkChannelAuto           *arkChannelAutoManager
-	vhtlcRecovery            *coordinator.Service
-	vhtlcRecoveryTarget      *vhtlcRecoveryTargetMaterializer
-	vhtlcPreimages           *unrollpolicy.PreimageResolverRegistry
+
+	// hostArkChannels starts channels with the first foreground session of
+	// a host that drives mailbox ingress itself.
+	hostArkChannels     sync.Once
+	vhtlcRecovery       *coordinator.Service
+	vhtlcRecoveryTarget *vhtlcRecoveryTargetMaterializer
+	vhtlcPreimages      *unrollpolicy.PreimageResolverRegistry
 
 	// ledgerStore exposes the client-side ledger DB adapter for
 	// read-only RPC handlers (GetFeeHistory). Writes go through
@@ -2028,9 +2032,8 @@ func (s *Server) startWalletReadyServices(ctx context.Context,
 // finishWalletStartup starts local recovery even when host intake is paused.
 // Ordinary daemons preserve authenticated policy/replay before subserver hooks.
 func (s *Server) finishWalletStartup(ctx context.Context) error {
-	s.armArkChannelStartup(ctx)
-	s.startArkChannelAutoManager(ctx)
 	if !s.cfg.HostDrivenIngress {
+		s.startArkChannels(ctx)
 		if err := s.finishWalletOnlineStartup(ctx); err != nil {
 			return err
 		}

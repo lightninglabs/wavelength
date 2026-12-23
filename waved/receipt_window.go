@@ -420,7 +420,14 @@ func (s *Server) SetHostForeground(ctx context.Context, foreground bool) error {
 		return err
 	}
 
-	return controller.setForeground(ctx, foreground)
+	if err := controller.setForeground(ctx, foreground); err != nil {
+		return err
+	}
+	if foreground {
+		s.enterForeground()
+	}
+
+	return nil
 }
 
 // RunReceiptWindow attempts one enrolled source until host cancellation or a
