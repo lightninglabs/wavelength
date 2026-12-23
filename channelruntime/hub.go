@@ -26,6 +26,12 @@ type HubConfig struct {
 	Info          lnruntime.FundingPeerInfo
 	CloseObserver func(context.Context, wire.OutPoint) (bool, error)
 	CloseDefender func(context.Context, wire.OutPoint) error
+
+	// CloseSettled is optional. The hub gives back here what the client
+	// added to its payout, see lnruntime.HubCooperativeCloseConfig.Settled.
+	CloseSettled func(context.Context, arkchannel.ID,
+		arkchannel.CooperativeClose) error
+
 	PaymentBridge lnruntime.PaymentBridgeCoordinator
 
 	// NodeFactory attaches this peer to a process-owned native engine.
@@ -170,6 +176,7 @@ func (c *HubController) prepare(ctx context.Context, cfg HubConfig) error {
 			ValidateOutputs:  delivery.ValidateCooperativeCloseOutputs,  //nolint:ll
 			ObserveOOR:       cfg.CloseObserver,
 			DefendOOR:        cfg.CloseDefender,
+			Settled:          cfg.CloseSettled,
 		},
 	)
 	if err != nil {
