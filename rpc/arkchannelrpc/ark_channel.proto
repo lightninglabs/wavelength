@@ -63,7 +63,17 @@ message PayLightningInvoiceResponse {
     bytes preimage = 2;
     int64 private_amount_sat = 3;
     int64 fee_sat = 4;
+    // The first funding channel for a split payment.
     bytes channel_id = 5;
+    // Empty for a single-channel payment. Otherwise includes every part.
+    repeated PaymentPart parts = 6;
+}
+
+// PaymentPart binds an amount to a private channel and its routing alias.
+message PaymentPart {
+    bytes channel_id = 1;
+    uint64 reserved_scid = 2;
+    int64 amount_sat = 3;
 }
 
 message MaterializeAndForceCloseRequest {

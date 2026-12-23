@@ -199,6 +199,14 @@ message PreparePaymentRequest {
 message PrepareOutgoingPayment {
     string payment_request = 1;
     uint64 max_fee_sat = 2;
+    // Absent for legacy senders. An empty set can resume a prepared
+    // payment but cannot fund a new one.
+    PaymentLiquidity liquidity = 3;
+}
+
+message PaymentLiquidity {
+    // Each amount is an upper bound from the sender's live link.
+    repeated PaymentPart available = 1;
 }
 
 message RegisterIncomingPayment {
@@ -213,6 +221,10 @@ message PreparePaymentResponse {
     int64 fee_sat = 3;
     bytes channel_id = 4;
     uint64 reserved_scid = 5;
+    // Only populated for a split outgoing payment. All parts pay the same
+    // private hold invoice using this payment address and private_amount_sat.
+    repeated PaymentPart parts = 6;
+    bytes payment_addr = 7;
 }
 
 message CancelPaymentRequest {
