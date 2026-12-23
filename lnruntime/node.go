@@ -40,6 +40,11 @@ const (
 	// arkChannelPaymentCLTVMarginBlocks is the ordinary Lightning reaction
 	// margin added after the complete Ark source-recovery delay.
 	arkChannelPaymentCLTVMarginBlocks = uint32(40)
+
+	// channelPhaseInterval is how often a payment that waits for its link
+	// checks that the channel is still open. The link itself is looked up
+	// in memory, but the phase is a database read.
+	channelPhaseInterval = time.Second
 )
 
 var (
@@ -1363,7 +1368,9 @@ func (n *NativeNode) paymentLockTime(record arkchannel.Record,
 
 // WaitChannelActive waits for lnd's actual link reestablishment, not merely
 // the durable Ark active phase. Admission waits before a payment attempt is
-// created, so a local restart cannot terminally fail a never-sent payment.
+// created, so a local restart cannot terminally fail a never-sent payment. The
+// wait ends with an error if the channel starts to close, because its link does
+// not come back.
 func (n *NativeNode) WaitChannelActive(ctx context.Context,
 	record arkchannel.Record) error {
 
@@ -1377,6 +1384,7 @@ func (n *NativeNode) WaitChannelActive(ctx context.Context,
 	scid := lnwire.NewShortChanIDFromInt(record.Snapshot.Terms.ReservedSCID)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	var nextPhaseCheck time.Time
 	for {
 		link, err := n.runtime.GetLink(scid)
 		if err != nil &&
@@ -1390,6 +1398,21 @@ func (n *NativeNode) WaitChannelActive(ctx context.Context,
 			}
 			if link.EligibleToForward() {
 				return nil
+			}
+		}
+
+		// A missing link looks the same whether the peer is offline or
+		// the channel closed after the caller read its record.
+		if now := time.Now(); !now.Before(nextPhaseCheck) {
+			nextPhaseCheck = now.Add(channelPhaseInterval)
+			current, err := n.cfg.Intents.FindByPendingChannelID(
+				ctx, record.Snapshot.Terms.PendingChannelID,
+			)
+			if err != nil {
+				return fmt.Errorf("read channel phase: %w", err)
+			}
+			if current.Snapshot.Phase != arkchannel.PhaseActive {
+				return fmt.Errorf("Ark channel is not active")
 			}
 		}
 		select {

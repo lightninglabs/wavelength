@@ -83,8 +83,9 @@ type receiptWindowController struct {
 	maintain func(context.Context) (uint32, bool, bool)
 
 	// closeChannel closes a channel that cannot wait for the foreground. It
-	// needs the window's pump, so the two run side by side.
-	closeChannel func(context.Context)
+	// needs the window's pump, so the two run side by side. It reports
+	// whether the close has to wait for the foreground after all.
+	closeChannel func(context.Context) bool
 }
 
 // setForeground cancels a reserved window before joining its mode lease.
@@ -193,7 +194,6 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 	request ReceiptWindowRequest, payment bool,
 	references []LightningReceiptReference) (ReceiptWindowResult, error) {
 
-	result := ReceiptWindowResult{Receipts: []LightningReceipt{}}
 	// The host's expiry cancellation and deadline take precedence. This
 	// ceiling only bounds a caller that fails to cancel its opportunity;
 	// it must not truncate the host's usable mobile execution window.
@@ -204,9 +204,11 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 	c.stateMu.Lock()
 	if c.foreground || c.transitions != 0 || c.activeID != "" {
 		c.stateMu.Unlock()
-		result.NeedsForeground = true
 
-		return result, nil
+		return ReceiptWindowResult{
+			Receipts:        []LightningReceipt{},
+			NeedsForeground: true,
+		}, nil
 	}
 	if c.lastCanceledID == request.WindowID {
 		cancel()
@@ -221,13 +223,39 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 	c.modeMu.Lock()
 	defer c.modeMu.Unlock()
 
-	// Join the close below. The channel workers it starts belong to the
-	// daemon.
-	var channels sync.WaitGroup
-	defer func() {
-		cancel()
-		channels.Wait()
-	}()
+	// Join the close before reading its answer. The channel workers it
+	// starts belong to the daemon.
+	var (
+		channels       sync.WaitGroup
+		channelBlocked bool
+	)
+	result, err := c.pumpWindow(
+		windowCtx, request, payment, references, func() {
+			if c.closeChannel == nil {
+				return
+			}
+			channels.Go(func() {
+				channelBlocked = c.closeChannel(windowCtx)
+			})
+		},
+	)
+	cancel()
+	channels.Wait()
+	if channelBlocked {
+		result.NeedsForeground = true
+	}
+
+	return result, err
+}
+
+// pumpWindow takes in mailbox messages until the window ends or its work is
+// done. It calls startClose once, after the maintenance scan.
+func (c *receiptWindowController) pumpWindow(windowCtx context.Context,
+	request ReceiptWindowRequest, payment bool,
+	references []LightningReceiptReference, startClose func()) (
+	ReceiptWindowResult, error) {
+
+	result := ReceiptWindowResult{Receipts: []LightningReceipt{}}
 	lookup := LightningReceiptRequest{
 		References: []LightningReceiptReference{
 			request.Reference,
@@ -244,6 +272,7 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 		if windowCtx.Err() != nil {
 			result.Interrupted = true
 
+			//nolint:nilerr // The end of a window is a result.
 			return result, nil
 		}
 		if payment {
@@ -254,6 +283,7 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 				if windowCtx.Err() != nil {
 					result.Interrupted = true
 
+					//nolint:nilerr // The window ended.
 					return result, nil
 				}
 
@@ -301,11 +331,7 @@ func (c *receiptWindowController) runWindowWithWork(ctx context.Context,
 				result.MaintenanceMore = c.maintain(stepCtx)
 			stop()
 			maintenancePending = false
-			if c.closeChannel != nil {
-				channels.Go(func() {
-					c.closeChannel(windowCtx)
-				})
-			}
+			startClose()
 		}
 		if errors.Is(err, serverconn.ErrIngressNeedsForeground) {
 			result.NeedsForeground = true

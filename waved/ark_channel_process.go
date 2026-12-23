@@ -31,6 +31,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// errChannelNeedsForeground means that a channel cannot close before mailbox
+// intake runs without the limits of a background window. It is Unavailable, so
+// that a send that waits for the channel's money tries again.
+var errChannelNeedsForeground = status.Error(
+	codes.Unavailable, "registering the channel payout requires foreground",
+)
+
 const arkChannelPeerIngressPrefix = "arkchannel-peer-ingress-"
 
 const arkChannelControllerPollInterval = 25 * time.Millisecond
@@ -263,6 +270,10 @@ func (s *arkChannelRPCServer) RefreshChannel(ctx context.Context,
 		)
 	}
 	record, err := controller.RefreshChannel(ctx, id)
+	if status.Code(err) == codes.Unavailable {
+		return nil, status.Errorf(codes.Unavailable, "refresh channel "+
+			"in Ark: %v", err)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "refresh "+
 			"channel in Ark: %v", err)
@@ -591,14 +602,16 @@ func (s *Server) startHostArkChannels() {
 }
 
 // runChannelWindow gives the automatic channel its share of a background
-// window.
-func (s *Server) runChannelWindow(ctx context.Context) {
+// window. It reports whether the channel can close only once the app is shown.
+func (s *Server) runChannelWindow(ctx context.Context) bool {
 	err := s.closeChannelInWindow(ctx)
 	if err != nil && ctx.Err() == nil {
 		s.log.InfoS(ctx, "Ark channel stays open in this window",
 			"err", err,
 		)
 	}
+
+	return errors.Is(err, errChannelNeedsForeground)
 }
 
 // closeChannelInWindow closes the automatic channel while the app is in the
@@ -891,18 +904,11 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 	return controller, nil
 }
 
-// closePayoutPolicy registers the payout of a channel that closes now.
+// closePayoutPolicy registers the payout of a close. It returns exactly the
+// operator policy used for registration, not the policy that originally funded
+// the channel.
 func (s *Server) closePayoutPolicy(ctx context.Context) (*types.OperatorTerms,
 	error) {
-
-	return s.registerRefreshPolicy(ctx, arkChannelRefreshMinLife)
-}
-
-// registerRefreshPolicy returns exactly the operator policy used
-// for registration, not the policy that originally funded the channel. The
-// registration holds for at least minLife.
-func (s *Server) registerRefreshPolicy(ctx context.Context,
-	minLife time.Duration) (*types.OperatorTerms, error) {
 
 	operatorTerms, err := s.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -911,7 +917,7 @@ func (s *Server) registerRefreshPolicy(ctx context.Context,
 	}
 
 	if err := s.ensureArkChannelRefreshDelivery(
-		ctx, operatorTerms, minLife,
+		ctx, operatorTerms, arkChannelRefreshMinLife,
 	); err != nil {
 		return nil, err
 	}
@@ -919,12 +925,26 @@ func (s *Server) registerRefreshPolicy(ctx context.Context,
 	return operatorTerms, nil
 }
 
+// registerOpenPayout registers the payout of a channel before it opens. It also
+// caches the operator's current terms, so that the channel is planned under the
+// operator's current key.
+func (s *Server) registerOpenPayout(ctx context.Context) error {
+	operatorTerms, err := s.refreshOperatorTerms(ctx)
+	if err != nil {
+		return err
+	}
+
+	return s.ensureArkChannelRefreshDelivery(
+		ctx, operatorTerms, arkChannelOpenMinLife,
+	)
+}
+
 // ensureArkChannelRefreshDelivery registers the durable identity-backed VTXO
 // script before a refresh request can advertise it. The ordinary incoming OOR
 // actor then owns materialization and fraud recovery for the replacement. A
 // registration that still holds for minLife is used again, so that a close in a
 // background window needs no answer from the operator that the window would
-// refuse.
+// refuse. Without one, a close there fails with errChannelNeedsForeground.
 func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	operatorTerms *types.OperatorTerms, minLife time.Duration) error {
 
@@ -950,6 +970,13 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	)
 	if err != nil || registered {
 		return err
+	}
+
+	// A background window refuses the answer to a registration and leaves
+	// it in the mailbox, where it would block every later window too. So do
+	// not ask before the app is shown.
+	if !s.serverConnected.Load() {
+		return errChannelNeedsForeground
 	}
 	_, err = RegisterOwnedOORReceiveScript(
 		ctx, s.indexer, store, identityDesc, signerFactory,

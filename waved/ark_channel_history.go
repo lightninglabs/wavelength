@@ -44,7 +44,8 @@ func (s *Server) channelCoins(ctx context.Context, withHistory bool) (
 		}
 		coin := autoCoin{
 			outpoint: desc.Outpoint, amount: desc.Amount,
-			expiry: desc.BatchExpiry,
+			expiry:   desc.BatchExpiry,
+			operator: newOperatorID(desc.OperatorKey),
 		}
 		if withHistory {
 			// A coin that cannot tell its history waits for a

@@ -281,7 +281,7 @@ func TestChannelOperatorKeyAcceptsOppositeParity(t *testing.T) {
 			},
 		},
 	} {
-		operatorKey, err := channelOperatorKey(
+		operatorKey, err := ChannelOperatorKey(
 			terms.VTXO.ArkOperatorKey, roots,
 		)
 		require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestChannelOperatorKeyRejectsDifferentKey(t *testing.T) {
 		operatorKey.PubKey().SerializeCompressed(),
 	)
 
-	_, err = channelOperatorKey(
+	_, err = ChannelOperatorKey(
 		terms.VTXO.ArkOperatorKey, []*vtxo.Descriptor{
 			{OperatorKey: rootKey.PubKey()},
 		},

@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
@@ -59,11 +61,26 @@ const (
 	autoRetrying       = arkchannelrpc.AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_RETRYING
 )
 
+// operatorID is an operator key without its parity. A VTXO from a round and one
+// from a transfer store the same key with different parity.
+type operatorID [schnorr.PubKeyBytesLen]byte
+
+// newOperatorID returns the identity of an operator key. A VTXO with a custom
+// policy may have no such key, and its zero identity never equals a real key.
+func newOperatorID(key *btcec.PublicKey) operatorID {
+	if key == nil {
+		return operatorID{}
+	}
+
+	return operatorID(schnorr.SerializePubKey(key))
+}
+
 // autoCoin is a wallet VTXO that could fund a channel.
 type autoCoin struct {
 	outpoint wire.OutPoint
 	amount   btcutil.Amount
 	expiry   int32
+	operator operatorID
 
 	// history is nil if it could not be read.
 	history coinHistory
@@ -88,6 +105,9 @@ type autoChannelView struct {
 	height   int32
 	channels []autoChannel
 	coins    []autoCoin
+
+	// operator is the key that a new channel would be under.
+	operator operatorID
 
 	// incoming is money that will become a coin without the user's help.
 	incoming btcutil.Amount
@@ -244,7 +264,7 @@ func planNewChannel(v autoChannelView) autoChannelPlan {
 	)
 	for _, coin := range v.coins {
 		balance += coin.amount
-		if coin.fundsChannel(v.height, v.exitDelay) &&
+		if coin.fundsChannel(v) &&
 			leavesRoomToClose([]autoCoin{coin}, v.maxHistory) {
 
 			usable += coin.amount
@@ -287,15 +307,17 @@ func planNewChannel(v autoChannelView) autoChannelPlan {
 	return autoChannelPlan{state: autoSettingUp, open: capacity}
 }
 
-// fundsChannel reports whether a channel funded by the coin would be usable for
-// a while before it has to close again.
-func (c autoCoin) fundsChannel(height int32, exitDelay uint32) bool {
+// fundsChannel reports whether a channel funded by the coin could be recovered
+// on chain, and would be usable for a while before it has to close again.
+// Recovery needs every coin to be under the channel's operator key, and a coin
+// keeps its old key until a refresh.
+func (c autoCoin) fundsChannel(v autoChannelView) bool {
 	exit, err := arkchannel.SourceMaterializationHeight(
-		c.expiry, exitDelay,
+		c.expiry, v.exitDelay,
 	)
 
-	return err == nil &&
-		height+autoChannelMinUse <= exit-autoChannelCloseLead
+	return err == nil && c.operator == v.operator &&
+		v.height+autoChannelMinUse <= exit-autoChannelCloseLead
 }
 
 // selectChannelCoins picks the coins that fund a channel. A channel lives only
