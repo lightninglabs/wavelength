@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -97,9 +96,7 @@ func (h *autoHarness) saveCoin(t *testing.T, outpoint wire.OutPoint,
 	amount btcutil.Amount, coinStatus vtxo.VTXOStatus) *vtxo.Descriptor {
 
 	t.Helper()
-	operator, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
-	desc, _ := newSendOORTestVTXO(t, operator.PubKey(), 0x92, amount)
+	desc, _ := newSendOORTestVTXO(t, h.operator, 0x92, amount)
 	desc.Outpoint = outpoint
 	desc.BatchExpiry = autoTestHeight + 2_016
 

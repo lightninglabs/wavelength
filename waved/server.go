@@ -946,6 +946,18 @@ func (s *Server) vtxoExpiryConfig() *vtxo.ExpiryConfig {
 func (s *Server) fetchCurrentOperatorPubKey(ctx context.Context) (
 	*btcec.PublicKey, error) {
 
+	terms, err := s.refreshOperatorTerms(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return terms.PubKey, nil
+}
+
+// refreshOperatorTerms fetches the operator's current terms and caches them.
+func (s *Server) refreshOperatorTerms(ctx context.Context) (
+	*types.OperatorTerms, error) {
+
 	s.operatorTermsUpdateMu.Lock()
 	defer s.operatorTermsUpdateMu.Unlock()
 
@@ -970,7 +982,7 @@ func (s *Server) fetchCurrentOperatorPubKey(ctx context.Context) (
 	// of truth in the first place.
 	s.storeOperatorTerms(terms)
 
-	return terms.PubKey, nil
+	return terms, nil
 }
 
 // oorCompleteSpend routes OOR spend completion through the VTXO manager

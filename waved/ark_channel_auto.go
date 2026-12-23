@@ -83,18 +83,12 @@ type arkChannelAutoManager struct {
 // newArkChannelAutoManager returns a manager that is not running yet.
 func newArkChannelAutoManager(server *Server) *arkChannelAutoManager {
 	return &arkChannelAutoManager{
-		server:   server,
-		incoming: server.incomingFunds,
-		records:  server.arkChannelStore.ListNonTerminal,
-		registerPayout: func(ctx context.Context) error {
-			_, err := server.registerRefreshPolicy(
-				ctx, arkChannelOpenMinLife,
-			)
-
-			return err
-		},
-		wake: make(chan struct{}, 1),
-		step: make(chan struct{}, 1),
+		server:         server,
+		incoming:       server.incomingFunds,
+		records:        server.arkChannelStore.ListNonTerminal,
+		registerPayout: server.registerOpenPayout,
+		wake:           make(chan struct{}, 1),
+		step:           make(chan struct{}, 1),
 	}
 }
 
@@ -449,9 +443,6 @@ func (m *arkChannelAutoManager) act(ctx context.Context,
 		return nil
 	}
 
-	if err := m.checkCloseFloor(); err != nil {
-		return err
-	}
 	controller, err := m.server.channelActionController(ctx, channelOpen)
 	if err != nil {
 		return err
@@ -462,11 +453,17 @@ func (m *arkChannelAutoManager) act(ctx context.Context,
 	if err := m.registerPayout(ctx); err != nil {
 		return fmt.Errorf("register payout: %w", err)
 	}
+	if err := m.checkCloseFloor(); err != nil {
+		return err
+	}
 
 	// Starting the runtime can take a while. The user may have turned the
-	// setting off since the plan was made.
-	mode, err := m.server.arkChannelStore.Mode(ctx)
-	if err != nil || mode != arkchannel.ModeAutomatic {
+	// setting off since the plan was made, and the registration may have
+	// found a new operator key, which leaves today's coins out. An open
+	// without coins would only fail after it was stored. A send that did
+	// not wait for this step holds its coins with a delay.
+	plan, err = m.plan(ctx)
+	if err != nil || plan.open == 0 || m.backingOff() {
 		return err
 	}
 	m.server.log.InfoS(ctx, "Opening Ark channel automatically")
@@ -504,6 +501,7 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		exitDelay: terms.VTXOExitDelay +
 			arkscript.DefaultChannelReactionWindow,
 		maxHistory: int64(terms.MaxOORLineageVBytes),
+		operator:   newOperatorID(terms.PubKey),
 	}
 
 	records, err := m.records(ctx)

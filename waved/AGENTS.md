@@ -422,6 +422,13 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   them, and do not store progress. In manual mode, the default, the manager
   must not act: channels opened by hand belong to whoever opened them. Turning
   the setting on hands all of the wallet's channels to the manager.
+- **A channel is funded only by coins under its own operator key.** Its recovery
+  rejects any other key, and that check runs after the coins are spent. The
+  planner and `selectArkChannelCoins` leave coins from before an operator key
+  rotation out until their refresh, and `channelSourceAdmissionHeight` makes
+  recovery's own check before the funding commits. Compare x-only keys: a round
+  and a transfer store the same key with different parity. The planner uses the
+  cached terms, so `act` plans again after `registerPayout` refreshed them.
 - **Opening and closing the automatic channel take turns with sends.** A pass
   and `FreeWalletFunds` each hold `arkChannelAutoManager.step`, taken before
   they read the wallet, so they never work on the same coins. A freed amount

@@ -33,6 +33,9 @@ type autoHarness struct {
 	rpc     *arkChannelRPCServer
 	coins   *db.VTXOPersistenceStore
 
+	// operator is the key of the current operator terms.
+	operator *btcec.PublicKey
+
 	// refused is what the swap server says about new channels.
 	refused error
 
@@ -45,8 +48,11 @@ func newAutoHarness(t *testing.T) *autoHarness {
 
 	coins, _, _, _, _ := newSendOORTestStores(t)
 	channels := db.NewTestDB(t)
+	operator, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
 	h := &autoHarness{
-		channel: &arkChannelControllerStub{},
+		operator: operator.PubKey(),
+		channel:  &arkChannelControllerStub{},
 		backend: &sourceLifetimeBackend{
 			height: autoTestHeight,
 		},
@@ -76,7 +82,7 @@ func newAutoHarness(t *testing.T) *autoHarness {
 	}
 	h.server.setServerConnected(true)
 	h.server.storeOperatorTerms(&types.OperatorTerms{
-		MinVTXOAmount: 1_000, VTXOExitDelay: 144,
+		PubKey: h.operator, MinVTXOAmount: 1_000, VTXOExitDelay: 144,
 		MaxOORLineageVBytes: 25_000,
 	})
 	h.restart()
@@ -101,9 +107,7 @@ func (h *autoHarness) restart() {
 func (h *autoHarness) fund(t *testing.T, amount btcutil.Amount) {
 	t.Helper()
 
-	operator, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
-	desc, _ := newSendOORTestVTXO(t, operator.PubKey(), 0x91, amount)
+	desc, _ := newSendOORTestVTXO(t, h.operator, 0x91, amount)
 	desc.BatchExpiry = autoTestHeight + 2_016
 	require.NoError(t, h.coins.SaveVTXO(t.Context(), desc))
 }
@@ -233,6 +237,61 @@ func TestAutoChannelOpensOnce(t *testing.T) {
 	require.NoError(t, h.manager.pass(t.Context()))
 	require.Len(t, h.channel.opened, 1)
 	require.True(t, h.status(t).GetEnabled())
+}
+
+// TestAutoChannelChecksAgainBeforeOpen verifies that an open stops before it
+// stores anything if things changed while it registered the payout.
+func TestAutoChannelChecksAgainBeforeOpen(t *testing.T) {
+	t.Parallel()
+
+	rotated, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+	change := func(h *autoHarness, edit func(*types.OperatorTerms)) {
+		terms := *h.server.loadOperatorTerms()
+		edit(&terms)
+		h.server.storeOperatorTerms(&terms)
+	}
+	for name, test := range map[string]struct {
+		during  func(*autoHarness)
+		refused bool
+	}{
+		"no coin is under the new operator key": {
+			during: func(h *autoHarness) {
+				change(h, func(terms *types.OperatorTerms) {
+					terms.PubKey = rotated.PubKey()
+				})
+			},
+		},
+		"the new minimum is too high to close": {
+			during: func(h *autoHarness) {
+				change(h, func(terms *types.OperatorTerms) {
+					terms.MinVTXOAmount = 3_000
+				})
+			},
+			refused: true,
+		},
+		"a send is about to take the coins": {
+			during: func(h *autoHarness) {
+				h.manager.hold(autoChannelSendHold)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newAutoHarness(t)
+			h.fund(t, 100_000)
+			h.set(t, true)
+			h.manager.registerPayout = func(context.Context) error {
+				test.during(h)
+
+				return nil
+			}
+			err := h.manager.pass(t.Context())
+			require.Equal(t, test.refused, err != nil)
+			require.Empty(t, h.channel.opened)
+		})
+	}
 }
 
 // TestAutoChannelIgnoresDeadRequest verifies that a request without coins, left

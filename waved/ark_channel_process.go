@@ -891,18 +891,11 @@ func (s *Server) newClientArkChannelController(ctx context.Context,
 	return controller, nil
 }
 
-// closePayoutPolicy registers the payout of a channel that closes now.
+// closePayoutPolicy registers the payout of a close. It returns exactly the
+// operator policy used for registration, not the policy that originally funded
+// the channel.
 func (s *Server) closePayoutPolicy(ctx context.Context) (*types.OperatorTerms,
 	error) {
-
-	return s.registerRefreshPolicy(ctx, arkChannelRefreshMinLife)
-}
-
-// registerRefreshPolicy returns exactly the operator policy used
-// for registration, not the policy that originally funded the channel. The
-// registration holds for at least minLife.
-func (s *Server) registerRefreshPolicy(ctx context.Context,
-	minLife time.Duration) (*types.OperatorTerms, error) {
 
 	operatorTerms, err := s.fetchOperatorTerms(ctx)
 	if err != nil {
@@ -911,12 +904,26 @@ func (s *Server) registerRefreshPolicy(ctx context.Context,
 	}
 
 	if err := s.ensureArkChannelRefreshDelivery(
-		ctx, operatorTerms, minLife,
+		ctx, operatorTerms, arkChannelRefreshMinLife,
 	); err != nil {
 		return nil, err
 	}
 
 	return operatorTerms, nil
+}
+
+// registerOpenPayout registers the payout of a channel before it opens. It also
+// caches the operator's current terms, so that the channel is planned under the
+// operator's current key.
+func (s *Server) registerOpenPayout(ctx context.Context) error {
+	operatorTerms, err := s.refreshOperatorTerms(ctx)
+	if err != nil {
+		return err
+	}
+
+	return s.ensureArkChannelRefreshDelivery(
+		ctx, operatorTerms, arkChannelOpenMinLife,
+	)
 }
 
 // ensureArkChannelRefreshDelivery registers the durable identity-backed VTXO

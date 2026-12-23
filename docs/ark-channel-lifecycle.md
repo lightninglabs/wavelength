@@ -196,6 +196,7 @@ stateDiagram-v2
 | Close | 144 blocks before the forced exit | A phone runs in the background only now and then. |
 | Life left when opening | 144 blocks before that close | A channel should not close right after it opens. Older VTXOs stay out until they are refreshed. |
 | History when opening | room for the opening and the closing transfer | The operator refuses a transfer whose history is too long. |
+| Operator key when opening | every VTXO under the channel's own key | Recovery accepts one operator key per channel. After a key rotation, older VTXOs stay out until they are refreshed. |
 | Replace a used-up channel | less than a tenth is spendable | Only when the wallet can fund the next one. |
 | Retry after a failure | 10 minutes | A hub that refuses is not asked at every pass. |
 

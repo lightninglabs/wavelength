@@ -11,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btclog/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/db"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/lib/types"
@@ -152,11 +153,10 @@ func TestSelectArkChannelCoinsHistory(t *testing.T) {
 
 	h := newAutoHarness(t)
 	h.fund(t, 100_000)
-	operator, err := btcec.NewPrivateKey()
-	require.NoError(t, err)
+	channel := h.channelTerms(t)
 	save := func(tag byte, expiry int32, depth int) wire.OutPoint {
 		coin, _ := newSendOORTestVTXO(
-			t, operator.PubKey(), tag, 100_000,
+			t, h.operator, tag, 100_000,
 		)
 		coin.BatchExpiry = expiry
 		coin.ChainDepth = depth
@@ -169,14 +169,14 @@ func TestSelectArkChannelCoinsHistory(t *testing.T) {
 	// Its history is unknown here, and its expiry puts it first.
 	terms := &types.OperatorTerms{MinVTXOAmount: 1_000}
 	selected, err := h.server.selectArkChannelCoins(
-		t.Context(), 100_000, terms,
+		t.Context(), 100_000, channel, terms,
 	)
 	require.NoError(t, err)
 	require.Equal(t, []wire.OutPoint{late}, selected)
 
 	terms.MaxOORLineageVBytes = 25_000
 	selected, err = h.server.selectArkChannelCoins(
-		t.Context(), 100_000, terms,
+		t.Context(), 100_000, channel, terms,
 	)
 	require.NoError(t, err)
 	require.Len(t, selected, 1)
@@ -185,12 +185,135 @@ func TestSelectArkChannelCoinsHistory(t *testing.T) {
 	// One coin adds 520 vbytes for the two transfers, and two add 670.
 	save(0x94, autoTestHeight+2_016, 0)
 	terms.MaxOORLineageVBytes = 669
-	_, err = h.server.selectArkChannelCoins(t.Context(), 200_000, terms)
+	_, err = h.server.selectArkChannelCoins(
+		t.Context(), 200_000, channel, terms,
+	)
 	require.ErrorContains(t, err, "leaves no room to close")
 	terms.MaxOORLineageVBytes = 670
 	selected, err = h.server.selectArkChannelCoins(
-		t.Context(), 200_000, terms,
+		t.Context(), 200_000, channel, terms,
 	)
 	require.NoError(t, err)
 	require.Len(t, selected, 2)
+}
+
+// channelTerms returns the terms of a new channel under the current operator.
+func (h *autoHarness) channelTerms(t *testing.T) arkchannel.Terms {
+	t.Helper()
+
+	terms := testPrePONRTerms(t)
+	copy(
+		terms.VTXO.ArkOperatorKey[:], h.operator.SerializeCompressed(),
+	)
+
+	return terms
+}
+
+// TestAutoChannelOperatorKeys verifies that a coin from before an operator key
+// rotation stays out of a channel, because the channel could not be recovered,
+// and that the parity of the key makes no difference.
+func TestAutoChannelOperatorKeys(t *testing.T) {
+	t.Parallel()
+
+	const (
+		current = iota
+		opposite
+		rotated
+	)
+	tests := []struct {
+		name  string
+		keys  []int
+		state autoChannelState
+		open  btcutil.Amount
+	}{
+		{
+			name: "one old coin", keys: []int{
+				rotated,
+				current,
+			},
+			state: autoSettingUp, open: 99_000,
+		},
+		{
+			name: "only old coins", keys: []int{
+				rotated,
+				rotated,
+			},
+			state: autoWaitingRefresh,
+		},
+		{
+			name: "both parities", keys: []int{
+				opposite,
+				current,
+			},
+			state: autoSettingUp, open: 199_000,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newAutoHarness(t)
+			old, err := btcec.NewPrivateKey()
+			require.NoError(t, err)
+			keys := map[int]*btcec.PublicKey{
+				current:  h.operator,
+				opposite: oppositeParity(t, h.operator),
+				rotated:  old.PubKey(),
+			}
+
+			// The old coin would come first by its expiry.
+			var want []wire.OutPoint
+			for i, key := range test.keys {
+				coin, _ := newSendOORTestVTXO(
+					t, keys[key], byte(0xa0+i), 100_000,
+				)
+				coin.BatchExpiry = autoTestHeight + 3_000 -
+					int32(i)
+				require.NoError(
+					t,
+					h.coins.SaveVTXO(
+						t.Context(), coin,
+					),
+				)
+				if key != rotated {
+					want = append(want, coin.Outpoint)
+				}
+			}
+			h.set(t, true)
+			plan, err := h.manager.plan(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, test.state, plan.state)
+			require.Equal(t, test.open, plan.open)
+
+			// The hub may name another key than the plan expected,
+			// so the reservation decides by the channel's own key.
+			funding := max(
+				plan.open+arkchannel.DefaultBackingFee,
+				autoChannelMinBalance,
+			)
+			selected, err := h.server.selectArkChannelCoins(
+				t.Context(), funding, h.channelTerms(t),
+				h.server.loadOperatorTerms(),
+			)
+			if len(want) == 0 {
+				require.ErrorContains(t, err, "cannot fund")
+
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, want, selected)
+		})
+	}
+}
+
+// oppositeParity returns the other key with the same x coordinate.
+func oppositeParity(t *testing.T, key *btcec.PublicKey) *btcec.PublicKey {
+	t.Helper()
+
+	raw := key.SerializeCompressed()
+	raw[0] ^= 0x01
+	opposite, err := btcec.ParsePubKey(raw)
+	require.NoError(t, err)
+
+	return opposite
 }
