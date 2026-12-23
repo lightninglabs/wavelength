@@ -318,8 +318,10 @@ the system started the app in the background.
   background maintenance refreshes, until the app is shown again.
 - The wallet registers the payout address before it opens a channel, for 30
   days. It registers again for the next channel, but at most once a day. A
-  window refuses the operator's answer to a new registration, so without this
-  the close would wait for the app.
+  window refuses the operator's answer to a new registration, so it never asks
+  for one. If the registration is missing, for example because the operator
+  changed its key, the close waits for the app and the window returns
+  `needs_foreground`.
 
 The system decides when an app gets a window, so this is not a guarantee. If no
 window and no session comes in that day, the money goes on chain and stays the

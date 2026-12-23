@@ -31,6 +31,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// errChannelNeedsForeground means that a channel cannot close before mailbox
+// intake runs without the limits of a background window. It is Unavailable, so
+// that a send that waits for the channel's money tries again.
+var errChannelNeedsForeground = status.Error(
+	codes.Unavailable, "registering the channel payout requires foreground",
+)
+
 const arkChannelPeerIngressPrefix = "arkchannel-peer-ingress-"
 
 const arkChannelControllerPollInterval = 25 * time.Millisecond
@@ -263,6 +270,10 @@ func (s *arkChannelRPCServer) RefreshChannel(ctx context.Context,
 		)
 	}
 	record, err := controller.RefreshChannel(ctx, id)
+	if status.Code(err) == codes.Unavailable {
+		return nil, status.Errorf(codes.Unavailable, "refresh channel "+
+			"in Ark: %v", err)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "refresh "+
 			"channel in Ark: %v", err)
@@ -591,14 +602,16 @@ func (s *Server) startHostArkChannels() {
 }
 
 // runChannelWindow gives the automatic channel its share of a background
-// window.
-func (s *Server) runChannelWindow(ctx context.Context) {
+// window. It reports whether the channel can close only once the app is shown.
+func (s *Server) runChannelWindow(ctx context.Context) bool {
 	err := s.closeChannelInWindow(ctx)
 	if err != nil && ctx.Err() == nil {
 		s.log.InfoS(ctx, "Ark channel stays open in this window",
 			"err", err,
 		)
 	}
+
+	return errors.Is(err, errChannelNeedsForeground)
 }
 
 // closeChannelInWindow closes the automatic channel while the app is in the
@@ -931,7 +944,7 @@ func (s *Server) registerOpenPayout(ctx context.Context) error {
 // actor then owns materialization and fraud recovery for the replacement. A
 // registration that still holds for minLife is used again, so that a close in a
 // background window needs no answer from the operator that the window would
-// refuse.
+// refuse. Without one, a close there fails with errChannelNeedsForeground.
 func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	operatorTerms *types.OperatorTerms, minLife time.Duration) error {
 
@@ -957,6 +970,13 @@ func (s *Server) ensureArkChannelRefreshDelivery(ctx context.Context,
 	)
 	if err != nil || registered {
 		return err
+	}
+
+	// A background window refuses the answer to a registration and leaves
+	// it in the mailbox, where it would block every later window too. So do
+	// not ask before the app is shown.
+	if !s.serverConnected.Load() {
+		return errChannelNeedsForeground
 	}
 	_, err = RegisterOwnedOORReceiveScript(
 		ctx, s.indexer, store, identityDesc, signerFactory,

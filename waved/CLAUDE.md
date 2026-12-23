@@ -447,7 +447,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   before the window ends. The channel workers that it starts belong to the
   daemon. It may use only operator answers that `receiptIngressPolicy` admits,
   so the payout address is registered when the channel opens
-  (`registerPayout`), for longer than the channel can live.
+  (`registerPayout`), for longer than the channel can live. Never send a request
+  whose answer that policy refuses: it stays in the mailbox and blocks later
+  windows. Return `errChannelNeedsForeground` instead.
 - `NewReceiveScript(identity_key=true)` registers `clientKeyDesc` as a
   restart-stable destination and rejects an accompanying `idempotency_key`.
   Channel startup uses this form for cooperative-close replacement VTXOs so

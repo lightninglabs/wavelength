@@ -3,6 +3,7 @@ package waved
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -206,6 +207,15 @@ func TestArkChannelRPCRefreshChannel(t *testing.T) {
 	require.Equal(t, id, controller.id)
 	require.Equal(t, id[:], response.GetChannel().GetChannelId())
 	require.Equal(t, uint64(4), response.GetChannel().GetRevision())
+
+	// The caller can try again once the app is shown.
+	controller.err = fmt.Errorf("close: %w", errChannelNeedsForeground)
+	_, err = rpcServer.RefreshChannel(
+		t.Context(), &arkchannelrpc.RefreshChannelRequest{
+			ChannelId: id[:],
+		},
+	)
+	require.Equal(t, codes.Unavailable, status.Code(err))
 
 	_, err = rpcServer.RefreshChannel(
 		t.Context(), &arkchannelrpc.RefreshChannelRequest{
