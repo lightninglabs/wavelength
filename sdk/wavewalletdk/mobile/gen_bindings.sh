@@ -31,8 +31,26 @@ ANDROID_API=21
 # size so the .so loads on them. Mirrors lnd-mobile's ANDROID_EXTLDFLAGS.
 ANDROID_MAX_PAGE_SIZE=16384
 
+# Single-architecture iOS targets built sequentially to avoid launching three
+# concurrent `go build` trees on memory-constrained macOS runners (which causes
+# heavy swap thrashing once the embedded daemon graph outgrows 7 GB RAM).
+IOS_DEVICE_TARGET="ios/arm64"
+IOS_SIM_TARGETS=(
+	"iossimulator/arm64"
+	"iossimulator/amd64"
+)
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="${SCRIPT_DIR}/build"
+BUILD_DIR="${BUILD_DIR:-${SCRIPT_DIR}/build}"
+
+TMP_DIRS=()
+cleanup_tmp_dirs() {
+	local dir
+	for dir in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
+		rm -rf "${dir}"
+	done
+}
+trap cleanup_tmp_dirs EXIT
 
 # Resolve the Android SDK. The android CLI defaults to ~/Library/Android/sdk on
 # macOS; honor an explicit ANDROID_HOME / ANDROID_SDK_ROOT if set.
@@ -68,15 +86,76 @@ build_android() {
 		"${MOBILE_PKG}"
 }
 
-build_ios() {
-	echo "==> building iOS .xcframework -> ${BUILD_DIR}/ios/Wavewalletdk.xcframework"
-	mkdir -p "${BUILD_DIR}/ios"
+find_xcframework_slice() {
+	local xcf="$1"
+	local matches=()
+	local path
+	for path in "${xcf}"/*/Wavewalletdk.framework; do
+		if [[ -d "${path}" ]]; then
+			matches+=("${path}")
+		fi
+	done
+	if [[ "${#matches[@]}" -ne 1 ]]; then
+		echo "expected 1 Wavewalletdk.framework in ${xcf}, found ${#matches[@]}" >&2
+		return 1
+	fi
+	printf '%s\n' "${matches[0]}"
+}
+
+bind_ios_target() {
+	local target="$1"
+	local out_dir="$2"
+	echo "==> building iOS slice (${target})"
+	mkdir -p "${out_dir}"
 	gomobile bind \
-		-target=ios,iossimulator \
+		-target="${target}" \
 		-tags="${MOBILE_TAGS}" \
 		-v \
-		-o "${BUILD_DIR}/ios/Wavewalletdk.xcframework" \
+		-o "${out_dir}/Wavewalletdk.xcframework" \
 		"${MOBILE_PKG}"
+}
+
+build_ios() {
+	mkdir -p "${BUILD_DIR}/ios"
+	local out_dir
+	out_dir="$(cd "${BUILD_DIR}/ios" && pwd -P)"
+	local out_xcf="${out_dir}/Wavewalletdk.xcframework"
+
+	echo "==> building iOS .xcframework -> ${out_xcf}"
+
+	# Resolve symlinks (such as /var -> /private/var on macOS) before
+	# passing paths to xcodebuild -create-xcframework.
+	local work_dir
+	work_dir="$(mktemp -d "${TMPDIR:-/tmp}/wavewalletdk-ios.XXXXXX")"
+	work_dir="$(cd "${work_dir}" && pwd -P)"
+	TMP_DIRS+=("${work_dir}")
+
+	bind_ios_target "${IOS_DEVICE_TARGET}" "${work_dir}/ios-arm64"
+	local ios_fw
+	ios_fw="$(find_xcframework_slice "${work_dir}/ios-arm64/Wavewalletdk.xcframework")"
+
+	local sim_fws=()
+	local sim_bins=()
+	local target slug fw
+	for target in "${IOS_SIM_TARGETS[@]}"; do
+		slug="${target//\//-}"
+		bind_ios_target "${target}" "${work_dir}/${slug}"
+		fw="$(find_xcframework_slice "${work_dir}/${slug}/Wavewalletdk.xcframework")"
+		sim_fws+=("${fw}")
+		sim_bins+=("${fw}/Wavewalletdk")
+	done
+
+	local sim_fw="${work_dir}/simulator/Wavewalletdk.framework"
+	mkdir -p "${work_dir}/simulator"
+	cp -R "${sim_fws[0]}" "${sim_fw}"
+	rm -f "${sim_fw}/Wavewalletdk"
+	xcrun lipo -create "${sim_bins[@]}" -output "${sim_fw}/Wavewalletdk"
+
+	rm -rf "${out_xcf}"
+	xcodebuild -create-xcframework \
+		-framework "${ios_fw}" \
+		-framework "${sim_fw}" \
+		-output "${out_xcf}"
 }
 
 target="${1:-android}"
