@@ -71,6 +71,9 @@ type ArkChannelPaymentController interface {
 	PayLightningInvoice(context.Context, string,
 		btcutil.Amount) (LightningPaymentResult, error)
 
+	ResolveLightningPayment(context.Context,
+		string) (LightningPaymentResult, error)
+
 	PrepareIncomingPayment(context.Context, lntypes.Preimage,
 		btcutil.Amount) error
 
@@ -576,18 +579,27 @@ const (
 	channelReceive
 )
 
+// checkArkChannelConfig reports whether this daemon admits new channel work.
+func (s *Server) checkArkChannelConfig() error {
+	if s.cfg == nil || s.cfg.Swap == nil ||
+		!s.cfg.Swap.ArkChannelsEnabled ||
+		s.cfg.Swap.SuppressArkChannelRuntime {
+		return status.Error(
+			codes.FailedPrecondition,
+			"explicit Ark channel operations are disabled",
+		)
+	}
+
+	return nil
+}
+
 // channelActionController checks admission independently of recovery. Only
 // an open may start the process, after the server confirms support.
 func (s *Server) channelActionController(ctx context.Context,
 	action channelAction) (ArkChannelController, error) {
 
-	if s.cfg == nil || s.cfg.Swap == nil ||
-		!s.cfg.Swap.ArkChannelsEnabled ||
-		s.cfg.Swap.SuppressArkChannelRuntime {
-		return nil, status.Error(
-			codes.FailedPrecondition,
-			"explicit Ark channel operations are disabled",
-		)
+	if err := s.checkArkChannelConfig(); err != nil {
+		return nil, err
 	}
 
 	// Keep the network round trip outside the controller lock. Receive
@@ -965,6 +977,52 @@ func (r *RPCServer) CancelArkChannelIncomingPayment(ctx context.Context,
 	}
 
 	return controller.CancelIncomingPayment(ctx, hash, reason)
+}
+
+// QuoteArkChannelPayment prices an invoice over a channel. It neither starts
+// the channel runtime nor waits for it, so a wallet can try it on every send.
+func (r *RPCServer) QuoteArkChannelPayment(ctx context.Context,
+	paymentRequest string) (LightningPaymentQuote, error) {
+
+	// Recovery can run a channel in a daemon that admits no new payments.
+	if err := r.server.checkArkChannelConfig(); err != nil {
+		return LightningPaymentQuote{}, err
+	}
+	controller := r.server.getArkChannelController()
+	if controller == nil {
+		return LightningPaymentQuote{}, status.Error(
+			codes.Unavailable, "Ark channel runtime is not ready",
+		)
+	}
+
+	return controller.QuoteLightningInvoice(ctx, paymentRequest)
+}
+
+// PayArkChannelInvoice pays an invoice over a channel. After an error the
+// caller must use ResolveArkChannelPayment to learn whether money moved.
+func (r *RPCServer) PayArkChannelInvoice(ctx context.Context,
+	paymentRequest string, maxFee btcutil.Amount) (LightningPaymentResult,
+	error) {
+
+	controller, err := r.server.channelActionController(ctx, channelPay)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+
+	return controller.PayLightningInvoice(ctx, paymentRequest, maxFee)
+}
+
+// ResolveArkChannelPayment waits for the outcome of an earlier channel payment.
+// This is recovery, so it skips the admission checks for new payments.
+func (r *RPCServer) ResolveArkChannelPayment(ctx context.Context,
+	paymentRequest string) (LightningPaymentResult, error) {
+
+	controller, err := r.waitArkChannelController(ctx)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
+
+	return controller.ResolveLightningPayment(ctx, paymentRequest)
 }
 
 // waitArkChannelController bridges optional subserver construction, which

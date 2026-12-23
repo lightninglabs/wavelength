@@ -84,6 +84,13 @@ func (s *arkChannelControllerStub) PayLightningInvoice(context.Context, string,
 	return LightningPaymentResult{}, s.err
 }
 
+// ResolveLightningPayment is not used by close RPC tests.
+func (s *arkChannelControllerStub) ResolveLightningPayment(context.Context,
+	string) (LightningPaymentResult, error) {
+
+	return LightningPaymentResult{}, s.err
+}
+
 // PrepareIncomingPayment is not used by close RPC tests.
 func (s *arkChannelControllerStub) PrepareIncomingPayment(context.Context,
 	lntypes.Preimage, btcutil.Amount) error {

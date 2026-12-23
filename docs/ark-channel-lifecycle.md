@@ -61,6 +61,40 @@ The quote is not a commitment. `PreparePayment` prices the payment again, and
 the client accepts that price only within the fee cap the user confirmed. A hub
 that does not know the method refuses the route. The wallet then uses a swap.
 
+### Sending from the wallet
+
+`WalletService` uses a channel on its own. `PrepareSend` asks for a channel
+quote first and previews a swap when the channel cannot pay. There is no
+separate send call.
+
+`Send` stores a pending activity row before it pays. The row is keyed by payment
+hash and marks the channel rail, so a restart finds the payment again.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: Send stores the row
+    Pending --> Complete: preimage returned
+    Pending --> Asking: error or restart
+    Asking --> Asking: HTLC still in flight
+    Asking --> Complete: lnd says settled
+    Asking --> Swap: lnd says no money moved
+    Swap --> Complete: swap runtime owns the row
+    Swap --> Failed: refused, or the swap failed
+```
+
+An error from the payment call decides nothing, because the HTLC may still be
+in flight. Only lnd's payment record does. The wallet starts a swap after that
+record shows that no money left the channel, so an invoice is never paid from
+both.
+
+The swap can take over only while the hub has not registered the payment, for
+example because the price moved or the channel is short of money. A hub that has
+registered it keeps the payment hash and refuses a swap. The row then fails, no
+money has moved, and the sender needs a new invoice.
+
+Without an explicit cap, the fee the user confirmed is the most the channel
+payment may cost.
+
 ## Channel money in the wallet balance
 
 `GetBalance` reports channel money in its own fields, next to the VTXO balance.

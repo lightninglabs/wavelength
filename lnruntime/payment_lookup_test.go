@@ -206,4 +206,25 @@ func TestLookupChannelPayment(t *testing.T) {
 	p, err := node.PayInvoiceResult(ctx, record, success.Hash(), amount)
 	require.NoError(t, err)
 	require.Equal(t, success, p)
+
+	// Waiting for an earlier payment needs only its hash.
+	p, paid, err := node.WaitPayment(ctx, success.Hash())
+	require.NoError(t, err)
+	require.Equal(t, success, p)
+	require.Equal(t, amount, paid)
+	_, _, err = node.WaitPayment(ctx, failed)
+	require.ErrorAs(t, err, &terminal)
+
+	// Neither an unknown hash nor a payment without an HTLC moved money.
+	var notStarted *PaymentNotStartedError
+	for _, hash := range []lntypes.Hash{noRoute, {9}} {
+		_, _, err = node.WaitPayment(ctx, hash)
+		require.ErrorAs(t, err, &notStarted)
+	}
+
+	// An HTLC in flight has no outcome yet, so the wait must not end.
+	short, cancelShort := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancelShort()
+	_, _, err = node.WaitPayment(short, ongoing)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

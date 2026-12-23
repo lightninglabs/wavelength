@@ -74,6 +74,19 @@ type Runtime struct {
 	// cursor would advance past it and drop it silently.
 	projectMu sync.Mutex
 
+	// channelSendMu guards channelSends and the rows of new channel sends.
+	channelSendMu sync.Mutex
+
+	// channelSends holds the payment hashes that have a worker in this run.
+	// The startup scan must not start a second one for a payment that Send
+	// has just begun: it would find no HTLC yet and pay with a swap. An
+	// invoice gets one channel payment ever, so entries are never removed.
+	channelSends map[string]struct{}
+
+	// channelRetry is the pause between tries to finish a channel payment.
+	// Tests shorten it.
+	channelRetry time.Duration
+
 	// creditOwnerMu guards creditOwnedSwaps.
 	creditOwnerMu sync.RWMutex
 
@@ -156,6 +169,8 @@ func newRuntime(parent context.Context, deps *Deps) *Runtime {
 		),
 		pending:             make(map[string]pendingEntry),
 		overlay:             make(map[string]overlayStatus),
+		channelSends:        make(map[string]struct{}),
+		channelRetry:        defaultChannelRetry,
 		creditOwnedSwaps:    make(map[string]struct{}),
 		creditLookupFails:   make(map[string]int),
 		creditLookupTimeout: defaultCreditReadTimeout,
@@ -217,6 +232,10 @@ func (r *Runtime) resumeAll(ctx context.Context) {
 	// wallet-level resume responsibilities (deadline re-arming, future
 	// wallet-managed pending tables) layer on top in subsequent phases.
 	r.deps.SwapBackend.ResumePending(ctx)
+
+	// A channel payment that ends without paying continues as a swap, so
+	// its resume needs the swap backend as well.
+	r.resumeChannelSends(ctx)
 
 	// Seed the canonical activity log (issue #774) from the current derived
 	// state so the store reflects every existing operation before the first

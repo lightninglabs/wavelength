@@ -33,6 +33,10 @@ type router struct {
 	deps    *Deps
 	runtime *Runtime
 	intents *preparedSendStore
+
+	// invoiceSends holds one lock per payment hash while a Send decides who
+	// pays the invoice.
+	invoiceSends requestLocks
 }
 
 // newRouter constructs a router bound to the shared wallet runtime.
@@ -101,6 +105,9 @@ func (r *router) Send(ctx context.Context, req *wavewalletrpc.SendRequest) (
 	case preparedSendOnchain:
 		return r.sendOnchainIntent(ctx, intent)
 
+	case preparedSendChannel:
+		return r.sendChannelIntent(ctx, intent)
+
 	default:
 		return nil, ErrInvalidSendIntent
 	}
@@ -143,6 +150,20 @@ func (r *router) prepareInvoice(ctx context.Context, invoice string,
 		return nil, ErrSwapBackendUnavailable
 	}
 
+	// A channel payment needs no VTXO and no credit, so prefer it. It is
+	// optional: whenever the channel cannot pay, the swap below does.
+	channelQuote, err := r.quoteChannel(
+		ctx, invoice, paymentHash, req.GetMaxFeeSat(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if channelQuote != nil {
+		return r.prepareChannelInvoice(
+			invoice, description, *channelQuote, req,
+		)
+	}
+
 	quote, err := r.deps.SwapService.QuotePay(
 		ctx, &swapclientrpc.QuotePayRequest{
 			Invoice:      invoice,
@@ -160,6 +181,7 @@ func (r *router) prepareInvoice(ctx context.Context, invoice string,
 	intent := &preparedSendIntent{
 		kind:              preparedSendInvoice,
 		invoice:           invoice,
+		paymentHash:       paymentHash,
 		amountSat:         amountSat,
 		callerAmountSat:   req.GetAmtSat(),
 		note:              req.GetNote(),
@@ -298,6 +320,12 @@ func (r *router) sendInvoiceIntent(ctx context.Context,
 	if r.deps.SwapService == nil {
 		return nil, ErrSwapBackendUnavailable
 	}
+
+	unlock, err := r.lockInvoice(ctx, intent.paymentHash)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	if intentUsesCredit(intent) {
 		return r.sendCreditInvoiceIntent(ctx, intent)
