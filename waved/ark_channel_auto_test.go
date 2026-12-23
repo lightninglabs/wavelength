@@ -74,6 +74,7 @@ func newAutoHarness(t *testing.T) *autoHarness {
 	h.server.setServerConnected(true)
 	h.server.storeOperatorTerms(&types.OperatorTerms{
 		MinVTXOAmount: 1_000, VTXOExitDelay: 144,
+		MaxOORLineageVBytes: 25_000,
 	})
 	h.restart()
 	h.rpc = &arkChannelRPCServer{server: h.server}
@@ -196,7 +197,7 @@ func TestAutoChannelIsOptIn(t *testing.T) {
 	require.True(t, got.GetAvailable())
 	require.False(t, got.GetEnabled())
 	require.Equal(t, autoOff, got.GetState())
-	require.Equal(t, int64(42_000), got.GetRequiredBalanceSat())
+	require.Equal(t, int64(21_000), got.GetRequiredBalanceSat())
 
 	h.addChannel(t)
 	require.Equal(t, autoOff, h.set(t, false).GetState())
@@ -206,7 +207,7 @@ func TestAutoChannelIsOptIn(t *testing.T) {
 }
 
 // TestAutoChannelOpensOnce verifies that turning the setting on opens a channel
-// from half the balance and that a stored attempt blocks a second one, also
+// from the whole balance and that a stored attempt blocks a second one, also
 // across a restart.
 func TestAutoChannelOpensOnce(t *testing.T) {
 	t.Parallel()
@@ -219,7 +220,7 @@ func TestAutoChannelOpensOnce(t *testing.T) {
 	require.Len(t, h.manager.wake, 1)
 
 	require.NoError(t, h.manager.pass(t.Context()))
-	require.Equal(t, []btcutil.Amount{49_000}, h.channel.opened)
+	require.Equal(t, []btcutil.Amount{99_000}, h.channel.opened)
 
 	h.addChannel(t)
 	h.restart()
@@ -441,6 +442,24 @@ func TestAutoChannelReadsActiveChannel(t *testing.T) {
 		),
 	)
 	require.Equal(t, []arkchannel.ID{terms.ID}, h.channel.closed)
+}
+
+// TestAutoChannelKnowsNextCoins verifies that a wallet with a channel still
+// reads what the next one could be funded with. Replacing a used-up channel
+// depends on it.
+func TestAutoChannelKnowsNextCoins(t *testing.T) {
+	t.Parallel()
+
+	h := newAutoHarness(t)
+	h.fund(t, 100_000)
+	h.addChannel(t)
+	view, err := h.manager.view(t.Context(), arkchannel.ModeAutomatic)
+	require.NoError(t, err)
+	require.Len(t, view.channels, 1)
+	require.Len(t, view.coins, 1)
+	require.Equal(
+		t, btcutil.Amount(99_000), planNewChannel(view).open,
+	)
 }
 
 // TestAutoChannelUnavailable verifies what an app sees when channels cannot

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -13,6 +14,7 @@ import (
 	"github.com/lightninglabs/wavelength/arkchannel/oorbridge"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	oortx "github.com/lightninglabs/wavelength/lib/tx/oor"
+	"github.com/lightninglabs/wavelength/lib/types"
 	"github.com/lightninglabs/wavelength/oor"
 	"github.com/lightninglabs/wavelength/wallet"
 )
@@ -87,14 +89,20 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 		return arkchannel.VTXOBinding{}, err
 	}
 	target := terms.Capacity + backingFee
+	selected, err := s.selectArkChannelCoins(ctx, target, operatorTerms)
+	if err != nil {
+		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
+			"channel VTXOs: %w", err)
+	}
 	walletRef := s.walletRef.UnsafeFromSome()
 	result := walletRef.Ask(ctx, &wallet.SelectAndLockVTXOsRequest{
 		TargetAmount:    target,
 		MinChangeAmount: operatorTerms.MinVTXOAmountFloor(),
+		Outpoints:       selected,
 	}).Await(ctx)
 	response, err := result.Unpack()
 	if err != nil {
-		return arkchannel.VTXOBinding{}, fmt.Errorf("select Ark "+
+		return arkchannel.VTXOBinding{}, fmt.Errorf("reserve Ark "+
 			"channel VTXOs: %w", err)
 	}
 	locked, ok := response.(*wallet.SelectAndLockVTXOsResponse)
@@ -241,6 +249,39 @@ func (s *Server) prepareArkChannelOOR(ctx context.Context,
 	}
 
 	return prepared.Binding, nil
+}
+
+// selectArkChannelCoins picks the wallet's coins for a new channel. The caller
+// still has to reserve them. A coin can have arrived since the channel was
+// planned, so this checks again that the operator would accept the close.
+func (s *Server) selectArkChannelCoins(ctx context.Context,
+	funding btcutil.Amount, terms *types.OperatorTerms) ([]wire.OutPoint,
+	error) {
+
+	coins, err := s.channelCoins(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	maxHistory := int64(terms.MaxOORLineageVBytes)
+	coins = slices.DeleteFunc(coins, func(coin autoCoin) bool {
+		return !leavesRoomToClose([]autoCoin{coin}, maxHistory)
+	})
+	selected, err := selectChannelCoins(
+		coins, funding, terms.MinVTXOAmountFloor(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if !leavesRoomToClose(selected, maxHistory) {
+		return nil, fmt.Errorf("history of the VTXOs leaves no room " +
+			"to close the channel")
+	}
+	outpoints := make([]wire.OutPoint, 0, len(selected))
+	for _, coin := range selected {
+		outpoints = append(outpoints, coin.outpoint)
+	}
+
+	return outpoints, nil
 }
 
 // validateArkChannelSourceLifetime admits only inputs whose earliest batch

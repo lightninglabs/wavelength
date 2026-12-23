@@ -1,9 +1,14 @@
 package waved
 
 import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/wavelength/arkchannel"
-	"github.com/lightninglabs/wavelength/coinselect"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
 )
 
@@ -14,10 +19,8 @@ const (
 	autoChannelMinCapacity = btcutil.Amount(20_000)
 
 	// autoChannelMinBalance is the smallest balance that opens a channel.
-	// At most half of it moves, so swaps still work while the channel is
-	// refreshed.
-	autoChannelMinBalance = 2 * (autoChannelMinCapacity +
-		arkchannel.DefaultBackingFee)
+	autoChannelMinBalance = autoChannelMinCapacity +
+		arkchannel.DefaultBackingFee
 
 	// autoChannelCloseLead is how many blocks before the forced exit the
 	// channel closes inside Ark. A phone runs in the background only now
@@ -31,6 +34,13 @@ const (
 	// autoChannelLowFraction refreshes a channel whose spendable balance is
 	// below one part in this many of its capacity.
 	autoChannelLowFraction = 10
+
+	// autoTransferInputVBytes and autoTransferVBytes are what one more
+	// off-chain transfer adds to a coin's history: a checkpoint and an
+	// input for each coin it spends, and two outputs with an anchor. The
+	// operator sizes these transactions without their witnesses.
+	autoTransferInputVBytes = 150
+	autoTransferVBytes      = 110
 )
 
 type autoChannelState = arkchannelrpc.AutomaticChannelState
@@ -51,8 +61,12 @@ const (
 
 // autoCoin is a wallet VTXO that could fund a channel.
 type autoCoin struct {
-	amount btcutil.Amount
-	expiry int32
+	outpoint wire.OutPoint
+	amount   btcutil.Amount
+	expiry   int32
+
+	// history is nil if it could not be read.
+	history coinHistory
 }
 
 // autoChannel is one of the wallet's channels.
@@ -86,6 +100,10 @@ type autoChannelView struct {
 	// exitDelay is how many blocks before its batch expires a new channel
 	// is forced on chain. The hub derives it from the same operator terms.
 	exitDelay uint32
+
+	// maxHistory is the longest history, in virtual bytes, that the
+	// operator accepts for a coin. Zero means that there is no limit.
+	maxHistory int64
 }
 
 // autoChannelPlan is what to show the user and the one thing to do next. At
@@ -194,10 +212,7 @@ func planActiveChannel(v autoChannelView, active autoChannel) autoChannelPlan {
 
 	// Replacing a used-up channel helps only if the wallet can fund another
 	// one now. Otherwise the last sats in it stay useful.
-	low := active.spendable != nil &&
-		*active.spendable < active.capacity/autoChannelLowFraction &&
-		planNewChannel(v).open > 0
-	if due || low {
+	if due || active.usedUp() && planNewChannel(v).open > 0 {
 		plan.state = autoRefreshing
 		plan.close = &active.id
 	}
@@ -205,49 +220,62 @@ func planActiveChannel(v autoChannelView, active autoChannel) autoChannelPlan {
 	return plan
 }
 
-// planNewChannel sizes a channel from the wallet's VTXOs, or says what the
-// wallet is waiting for.
+// usedUp reports whether little is left to send. It is false while lnd cannot
+// say.
+func (c autoChannel) usedUp() bool {
+	return c.spendable != nil &&
+		*c.spendable < c.capacity/autoChannelLowFraction
+}
+
+// planNewChannel puts the whole balance into a channel, up to the operator's
+// limit, or says what the wallet is waiting for. Coins that would end the
+// channel early, or keep it from closing in Ark, stay out until they are
+// refreshed.
 func planNewChannel(v autoChannelView) autoChannelPlan {
-	var balance btcutil.Amount
+	var (
+		balance, usable btcutil.Amount
+		coins           []autoCoin
+	)
 	for _, coin := range v.coins {
 		balance += coin.amount
-	}
-	if balance < autoChannelMinBalance {
-		if balance+v.incoming >= autoChannelMinBalance {
-			return autoChannelPlan{state: autoWaitingFunds}
+		if coin.fundsChannel(v.height, v.exitDelay) &&
+			leavesRoomToClose([]autoCoin{coin}, v.maxHistory) {
+
+			usable += coin.amount
+			coins = append(coins, coin)
 		}
-
+	}
+	switch {
+	case balance+v.incoming < autoChannelMinBalance:
 		return autoChannelPlan{state: autoNeedsBalance}
+
+	case balance < autoChannelMinBalance:
+		return autoChannelPlan{state: autoWaitingFunds}
+
+	case usable < autoChannelMinBalance:
+		return autoChannelPlan{state: autoWaitingRefresh}
 	}
 
-	// The channel's VTXO also holds the backing fee, so both the operator's
-	// limit and the half share apply to the two together.
-	funding := balance / 2
-	if v.maxVTXO > 0 {
-		funding = min(funding, v.maxVTXO)
+	// The channel's VTXO also holds the backing fee, so the operator's
+	// limit applies to the two together. What does not fit has to be large
+	// enough for a VTXO of its own.
+	funding := usable
+	if v.maxVTXO > 0 && funding > v.maxVTXO {
+		funding = min(v.maxVTXO, usable-v.minVTXO)
 	}
 	capacity := funding - arkchannel.DefaultBackingFee
 	if capacity < autoChannelMinCapacity {
 		return autoChannelPlan{state: autoNeedsBalance}
 	}
-
-	// Run the wallet's own selection first. A channel lives only as long as
-	// its oldest input, so starting with one that is about to expire would
-	// reserve coins just to be refused.
-	selected, err := coinselect.LargestFirst(
-		v.coins, func(c autoCoin) btcutil.Amount {
-			return c.amount
-		}, coinselect.Request{
-			Target: funding, MinChange: v.minVTXO,
-		},
-	)
+	selected, err := selectChannelCoins(coins, funding, v.minVTXO)
 	if err != nil {
 		return autoChannelPlan{state: autoNeedsBalance}
 	}
-	for _, coin := range selected.Selected {
-		if !coin.fundsChannel(v.height, v.exitDelay) {
-			return autoChannelPlan{state: autoWaitingRefresh}
-		}
+
+	// If the operator refuses to close a channel in Ark, the whole balance
+	// goes on chain. Do not open one that it could not close.
+	if !leavesRoomToClose(selected, v.maxHistory) {
+		return autoChannelPlan{state: autoWaitingRefresh}
 	}
 
 	return autoChannelPlan{state: autoSettingUp, open: capacity}
@@ -262,4 +290,52 @@ func (c autoCoin) fundsChannel(height int32, exitDelay uint32) bool {
 
 	return err == nil &&
 		height+autoChannelMinUse <= exit-autoChannelCloseLead
+}
+
+// selectChannelCoins picks the coins that fund a channel. A channel lives only
+// as long as its oldest coin, so the ones with the most time left come first.
+// Any change is at least minChange.
+func selectChannelCoins(coins []autoCoin, funding, minChange btcutil.Amount) (
+	[]autoCoin, error) {
+
+	sorted := slices.Clone(coins)
+	slices.SortStableFunc(sorted, func(a, b autoCoin) int {
+		return cmp.Or(
+			cmp.Compare(b.expiry, a.expiry),
+			cmp.Compare(b.amount, a.amount),
+		)
+	})
+	var total btcutil.Amount
+	for i, coin := range sorted {
+		total += coin.amount
+		if total == funding || total >= funding+minChange {
+			return sorted[:i+1], nil
+		}
+	}
+
+	return nil, fmt.Errorf("VTXOs of %v cannot fund %v", total, funding)
+}
+
+// leavesRoomToClose reports whether the operator would still accept the close
+// of a channel funded by the coins. Its history is theirs, the transfer that
+// opens it, and the one that closes it. A zero maxHistory means that there is
+// no limit.
+func leavesRoomToClose(coins []autoCoin, maxHistory int64) bool {
+	if maxHistory == 0 {
+		return true
+	}
+	merged := make(coinHistory)
+	for _, coin := range coins {
+		if coin.history == nil {
+			return false
+		}
+		maps.Copy(merged, coin.history)
+	}
+	inputs := int64(len(coins)) + 1
+	size := inputs*autoTransferInputVBytes + 2*autoTransferVBytes
+	for _, vbytes := range merged {
+		size += vbytes
+	}
+
+	return size <= maxHistory
 }

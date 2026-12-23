@@ -264,13 +264,29 @@ func TestChannelOperatorKeyAcceptsOppositeParity(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, privKey.PubKey().IsEqual(oppositeKey))
 
-	operatorKey, err := channelOperatorKey(
-		terms.VTXO.ArkOperatorKey, []*vtxo.Descriptor{
-			{OperatorKey: oppositeKey},
+	// The second case funds a channel with a VTXO from a round and one from
+	// a transfer.
+	for _, roots := range [][]*vtxo.Descriptor{
+		{
+			{
+				OperatorKey: oppositeKey,
+			},
 		},
-	)
-	require.NoError(t, err)
-	require.True(t, operatorKey.IsEqual(privKey.PubKey()))
+		{
+			{
+				OperatorKey: oppositeKey,
+			},
+			{
+				OperatorKey: privKey.PubKey(),
+			},
+		},
+	} {
+		operatorKey, err := channelOperatorKey(
+			terms.VTXO.ArkOperatorKey, roots,
+		)
+		require.NoError(t, err)
+		require.True(t, operatorKey.IsEqual(privKey.PubKey()))
+	}
 }
 
 // TestChannelOperatorKeyRejectsDifferentKey verifies that unrelated Ark

@@ -3,6 +3,7 @@ package waved
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/lib/arkscript"
 	"github.com/lightninglabs/wavelength/rpc/arkchannelrpc"
-	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -264,6 +264,7 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		maxVTXO: terms.MaxVTXOAmount,
 		exitDelay: terms.VTXOExitDelay +
 			arkscript.DefaultChannelReactionWindow,
+		maxHistory: int64(terms.MaxOORLineageVBytes),
 	}
 
 	records, err := s.arkChannelStore.ListNonTerminal(ctx)
@@ -288,17 +289,18 @@ func (m *arkChannelAutoManager) view(ctx context.Context,
 		view.channels = append(view.channels, channel)
 	}
 
-	coins, err := s.vtxoStore.ListVTXOsByStatus(ctx, vtxo.VTXOStatusLive)
+	// Only a new channel needs the histories, also one that replaces a
+	// used-up channel. A phone should not read them at every pass.
+	active := slices.DeleteFunc(
+		slices.Clone(view.channels), func(c autoChannel) bool {
+			return c.phase != arkchannel.PhaseActive
+		},
+	)
+	mayOpen := mode == arkchannel.ModeAutomatic && (len(active) == 0 ||
+		slices.ContainsFunc(active, autoChannel.usedUp))
+	view.coins, err = s.channelCoins(ctx, mayOpen)
 	if err != nil {
 		return autoChannelView{}, err
-	}
-	for _, coin := range coins {
-		if coin.TaprootAssetRoot != nil {
-			continue
-		}
-		view.coins = append(view.coins, autoCoin{
-			amount: coin.Amount, expiry: coin.BatchExpiry,
-		})
 	}
 
 	return view, nil

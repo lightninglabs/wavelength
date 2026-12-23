@@ -51,13 +51,13 @@ func TestArkChannelBindingDispatch(t *testing.T) {
 	preimage := sha256.Sum256([]byte("preimage"))
 	hash := sha256.Sum256(preimage[:])
 	automatic := arkchannelrpc.AutomaticChannelStatus{
-		Available: true, Enabled: true, RequiredBalanceSat: 42_000,
+		Available: true, Enabled: true, RequiredBalanceSat: 21_000,
 		State: arkchannelrpc.
 			AutomaticChannelState_AUTOMATIC_CHANNEL_STATE_SETTING_UP,
 	}
 	wantAutomatic := map[string]any{
 		"Available": true, "Enabled": true, "State": "setting_up",
-		"RequiredBalanceSat": 42000.0,
+		"RequiredBalanceSat": 21000.0,
 	}
 	cfg.DaemonConfig.UnaryServerInterceptors = []grpc.UnaryServerInterceptor{
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
