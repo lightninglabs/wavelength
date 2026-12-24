@@ -187,6 +187,7 @@ const (
 	incomingMetadataMatchOperatorKeyRecordType    tlv.Type = 19
 	incomingMetadataMatchExpiryAuthRecordType     tlv.Type = 21
 	incomingMetadataMatchAssetVerifiedRecordType  tlv.Type = 23
+	incomingMetadataMatchStatusRecordType         tlv.Type = 25
 )
 
 type startTransferPayload struct {
@@ -993,6 +994,17 @@ func encodeIncomingMetadataMatch(match IncomingMetadataMatch) ([]byte, error) {
 		)
 	}
 
+	// Live is the zero value, so only a terminal status needs a record.
+	// Messages written before the record existed decode as live.
+	status := uint32(match.Metadata.Status)
+	if match.Metadata.Status != vtxo.VTXOStatusLive {
+		records = append(
+			records, tlv.MakePrimitiveRecord(
+				incomingMetadataMatchStatusRecordType, &status,
+			),
+		)
+	}
+
 	return tlvutil.EncodeRecordsToBytes(records...)
 }
 
@@ -1012,6 +1024,7 @@ func decodeIncomingMetadataMatchWithLimits(raw []byte,
 		operatorKey    []byte
 		expiryAuth     uint8
 		assetVerified  uint8
+		status         uint32
 	)
 
 	records := []tlv.Record{
@@ -1052,6 +1065,9 @@ func decodeIncomingMetadataMatchWithLimits(raw []byte,
 			incomingMetadataMatchAssetVerifiedRecordType,
 			&assetVerified,
 		),
+		tlv.MakePrimitiveRecord(
+			incomingMetadataMatchStatusRecordType, &status,
+		),
 	}
 
 	if _, err := decodeBoundedRecords(
@@ -1071,6 +1087,11 @@ func decodeIncomingMetadataMatchWithLimits(raw []byte,
 	if assetVerified > 1 {
 		return IncomingMetadataMatch{}, fmt.Errorf("incoming " +
 			"metadata asset verification flag must be 0 or 1")
+	}
+	vtxoStatus := vtxo.VTXOStatus(status)
+	if vtxoStatus != vtxo.VTXOStatusLive && !vtxoStatus.IsTerminal() {
+		return IncomingMetadataMatch{}, fmt.Errorf("incoming metadata "+
+			"has unexpected status %d", status)
 	}
 
 	decodedBatchExpiry, err := uint32ToInt32(
@@ -1119,6 +1140,7 @@ func decodeIncomingMetadataMatchWithLimits(raw []byte,
 			AssetVerified:       assetVerified == 1,
 			ChainDepth:          int(decodedChainDepth),
 			CreatedHeight:       decodedCreatedHeight,
+			Status:              vtxoStatus,
 			OperatorKey:         decodedOperatorKey,
 			Ancestry:            ancestry,
 		},

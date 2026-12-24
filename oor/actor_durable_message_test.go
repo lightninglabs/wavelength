@@ -585,6 +585,7 @@ func TestDriveEventRequestRoundTripIncomingMetadataResolvedEvent(t *testing.T) {
 		CommitmentSweepKey:   sweepPubKey,
 	}}
 
+	spent := vtxo.VTXOStatusSpent
 	msg := &DriveEventRequest{
 		SessionID: sessionID,
 		Event: &IncomingMetadataResolvedEvent{
@@ -598,6 +599,7 @@ func TestDriveEventRequestRoundTripIncomingMetadataResolvedEvent(t *testing.T) {
 					ExpiryAuthenticated: true,
 					ChainDepth:          2,
 					CreatedHeight:       42,
+					Status:              spent,
 					OperatorKey:         operatorPubKey,
 					Ancestry:            ancestry,
 				},
@@ -626,6 +628,7 @@ func TestDriveEventRequestRoundTripIncomingMetadataResolvedEvent(t *testing.T) {
 	require.True(t, match.Metadata.ExpiryAuthenticated)
 	require.EqualValues(t, 2, match.Metadata.ChainDepth)
 	require.EqualValues(t, 42, match.Metadata.CreatedHeight)
+	require.Equal(t, vtxo.VTXOStatusSpent, match.Metadata.Status)
 	require.True(
 		t,
 		match.Metadata.OperatorKey.IsEqual(

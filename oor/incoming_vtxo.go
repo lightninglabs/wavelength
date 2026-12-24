@@ -65,6 +65,12 @@ type IncomingVTXOMetadata struct {
 	// authentication. It is a conservative watch floor for merged ancestry.
 	CreatedHeight int32
 
+	// Status is the lifecycle state the operator reports for the output.
+	// A receipt only proves that the wallet once received the output, so
+	// a terminal status here must survive into the stored descriptor. The
+	// zero value is live.
+	Status vtxo.VTXOStatus
+
 	// OperatorKey is the operator public key committed to the VTXO's
 	// collaborative spend path. Older indexers may omit this, in which case
 	// materialization falls back to the handler's configured operator key.
@@ -224,7 +230,7 @@ func BuildIncomingVTXODescriptor(ark *psbt.Packet,
 		RelativeExpiry: relativeExpiry,
 		ChainDepth:     cfg.Metadata.ChainDepth,
 		CreatedHeight:  cfg.Metadata.CreatedHeight,
-		Status:         vtxo.VTXOStatusLive,
+		Status:         cfg.Metadata.Status,
 	}
 	if cfg.Asset != nil {
 		root := cfg.Asset.Root
