@@ -159,7 +159,7 @@ func TestMultipartPaymentLifecycle(t *testing.T) {
 		require.Equal(t, preimage.Hash(), *h.Hash)
 	}
 
-	checkMultipartResults(t, key, payment, preimage)
+	checkMultipartResults(t, node, key, payment, preimage)
 
 	// Even when the launch clock fires immediately, a complete set
 	// waits for settlement until the caller detaches.
@@ -186,6 +186,13 @@ func TestMultipartPaymentLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, preimage, p)
 	require.Empty(t, sent)
+
+	// Wallet recovery has only the invoice hash and needs the full
+	// private debit to recover the fee after a restart.
+	p, paid, err := node.WaitPayment(ctx, preimage.Hash())
+	require.NoError(t, err)
+	require.Equal(t, preimage, p)
+	require.EqualValues(t, 100, paid)
 
 	_, err = replay([32]byte{52})
 	require.Error(t, err)
@@ -244,11 +251,15 @@ func TestMultipartPaymentLifecycle(t *testing.T) {
 	payment, err = tower.FetchPayment(ctx, key.hash)
 	require.NoError(t, err)
 	require.Equal(t, paymentsdb.StatusInitiated, payment.GetStatus())
+	waitCtx, detach = context.WithTimeout(ctx, 10*time.Millisecond)
+	_, _, err = node.WaitPayment(waitCtx, key.hash)
+	detach()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // checkMultipartResults verifies that partial and duplicate attempts cannot
 // prove full payment even when lnd has recorded the payment as successful.
-func checkMultipartResults(t *testing.T, key privatePayment,
+func checkMultipartResults(t *testing.T, node *NativeNode, key privatePayment,
 	payment paymentsdb.DBMPPayment, preimage lntypes.Preimage) {
 
 	t.Helper()
@@ -280,7 +291,11 @@ func checkMultipartResults(t *testing.T, key privatePayment,
 	}
 	_, _, err = key.result(incomplete)
 	require.ErrorContains(t, err, "inconsistent private payment")
+	_, err = node.settledPaymentAmount(key.hash, incomplete)
+	require.Error(t, err)
 	incomplete.HTLCs = append(incomplete.HTLCs, attempt)
 	_, _, err = key.result(incomplete)
 	require.ErrorContains(t, err, "duplicate private payment shard")
+	_, err = node.settledPaymentAmount(key.hash, incomplete)
+	require.Error(t, err)
 }
