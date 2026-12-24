@@ -3560,6 +3560,29 @@ func oorSessionResolveKey(msg oor.OORDurableMsg) (
 	return oor.SessionServiceKey(drive.SessionID), true
 }
 
+// logIncomingQueryError records an operator error answer to one of the durable
+// indexer queries that drive an incoming OOR session. The caller then acks the
+// envelope without driving the session.
+//
+// An error answer says nothing about the VTXO itself: the operator may be
+// shedding load, restarting, or rejecting a proof that expired in transit. The
+// transfer is already final by the time these queries run, so failing the
+// session here would hide a coin the wallet owns, including its own change,
+// until a seed restore. Both wait states armed a retry timer when they issued
+// the query, so leaving the session untouched makes an error equivalent to
+// silence: the timer re-issues the query with backoff, and its persisted
+// attempt bound still fails the session if the operator never answers.
+func (s *Server) logIncomingQueryError(sessionID oor.SessionID, method string,
+	rpcErr error) {
+
+	s.log.InfoS(context.Background(), "Incoming OOR query failed, "+
+		"waiting for retry timer",
+		slog.String("session_id", sessionID.String()),
+		slog.String("method", method),
+		slog.String("reason", rpcErr.Error()),
+	)
+}
+
 // registerOOREventRoutes registers OOR mailbox service event routes with the
 // EventRouter. When the server pushes SubmitPackage or FinalizePackage
 // response events, the router decodes the oorpb proto, adapts it into a
@@ -3744,16 +3767,12 @@ func (s *Server) registerOOREventRoutes(router *serverconn.EventRouter) { //noli
 			if rpcErr := mailboxrpc.DecodeErrorHeaders(
 				env.Headers,
 			); rpcErr != nil {
-				return &oor.DriveEventRequest{
-					SessionID: sessionID,
-					Event: &oor.FailEvent{
-						Reason: fmt.Sprintf(
-							"query incoming "+
-								"metadata: %v", //nolint:ll
-							rpcErr,
-						),
-					},
-				}, nil
+
+				s.logIncomingQueryError(
+					sessionID, env.Rpc.Method, rpcErr,
+				)
+
+				return nil, serverconn.ErrEnvelopeHandled
 			}
 
 			resp, ok := p.(*arkrpc.ListVTXOsByScriptsResponse)
@@ -3833,16 +3852,12 @@ func (s *Server) registerOOREventRoutes(router *serverconn.EventRouter) { //noli
 			if rpcErr := mailboxrpc.DecodeErrorHeaders(
 				env.Headers,
 			); rpcErr != nil {
-				return &oor.DriveEventRequest{
-					SessionID: sessionID,
-					Event: &oor.FailEvent{
-						Reason: fmt.Sprintf(
-							"resolve incoming "+
-								"transfer: %v", //nolint:ll
-							rpcErr,
-						),
-					},
-				}, nil
+
+				s.logIncomingQueryError(
+					sessionID, env.Rpc.Method, rpcErr,
+				)
+
+				return nil, serverconn.ErrEnvelopeHandled
 			}
 
 			resp, ok := p.(*arkrpc.ListOORRecipientEventsByScriptResponse) //nolint:ll
