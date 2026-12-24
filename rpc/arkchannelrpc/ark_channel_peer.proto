@@ -181,6 +181,8 @@ message AbortCooperativeCloseResponse {
 message QuotePaymentRequest {
     // payment_request is the BOLT-11 invoice to price.
     string payment_request = 1;
+    // Apply the same spendable limits as preparation without reserving them.
+    PaymentLiquidity liquidity = 2;
 }
 
 message QuotePaymentResponse {
