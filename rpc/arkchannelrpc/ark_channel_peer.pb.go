@@ -1292,8 +1292,10 @@ type QuotePaymentRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// payment_request is the BOLT-11 invoice to price.
 	PaymentRequest string `protobuf:"bytes,1,opt,name=payment_request,json=paymentRequest,proto3" json:"payment_request,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Apply the same spendable limits as preparation without reserving them.
+	Liquidity     *PaymentLiquidity `protobuf:"bytes,2,opt,name=liquidity,proto3" json:"liquidity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QuotePaymentRequest) Reset() {
@@ -1331,6 +1333,13 @@ func (x *QuotePaymentRequest) GetPaymentRequest() string {
 		return x.PaymentRequest
 	}
 	return ""
+}
+
+func (x *QuotePaymentRequest) GetLiquidity() *PaymentLiquidity {
+	if x != nil {
+		return x.Liquidity
+	}
+	return nil
 }
 
 type QuotePaymentResponse struct {
@@ -1990,9 +1999,10 @@ const file_ark_channel_peer_proto_rawDesc = "" +
 	"\n" +
 	"channel_id\x18\x01 \x01(\fR\tchannelId\"T\n" +
 	"\x1dAbortCooperativeCloseResponse\x123\n" +
-	"\achannel\x18\x01 \x01(\v2\x19.arkchannelrpc.ArkChannelR\achannel\">\n" +
+	"\achannel\x18\x01 \x01(\v2\x19.arkchannelrpc.ArkChannelR\achannel\"}\n" +
 	"\x13QuotePaymentRequest\x12'\n" +
-	"\x0fpayment_request\x18\x01 \x01(\tR\x0epaymentRequest\"/\n" +
+	"\x0fpayment_request\x18\x01 \x01(\tR\x0epaymentRequest\x12=\n" +
+	"\tliquidity\x18\x02 \x01(\v2\x1f.arkchannelrpc.PaymentLiquidityR\tliquidity\"/\n" +
 	"\x14QuotePaymentResponse\x12\x17\n" +
 	"\afee_sat\x18\x01 \x01(\x03R\x06feeSat\"\xaf\x01\n" +
 	"\x15PreparePaymentRequest\x12C\n" +
@@ -2099,32 +2109,33 @@ var file_ark_channel_peer_proto_depIdxs = []int32{
 	0,  // 6: arkchannelrpc.ChannelEvent.event_type:type_name -> arkchannelrpc.ChannelEventType
 	12, // 7: arkchannelrpc.CooperativeCloseRPCRequest.sign:type_name -> arkchannelrpc.CooperativeCloseSign
 	27, // 8: arkchannelrpc.AbortCooperativeCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	19, // 9: arkchannelrpc.PreparePaymentRequest.outgoing:type_name -> arkchannelrpc.PrepareOutgoingPayment
-	21, // 10: arkchannelrpc.PreparePaymentRequest.incoming:type_name -> arkchannelrpc.RegisterIncomingPayment
-	20, // 11: arkchannelrpc.PrepareOutgoingPayment.liquidity:type_name -> arkchannelrpc.PaymentLiquidity
-	28, // 12: arkchannelrpc.PaymentLiquidity.available:type_name -> arkchannelrpc.PaymentPart
-	28, // 13: arkchannelrpc.PreparePaymentResponse.parts:type_name -> arkchannelrpc.PaymentPart
-	1,  // 14: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:input_type -> arkchannelrpc.GetPeerInfoRequest
-	3,  // 15: arkchannelrpc.ArkChannelPeerService.GetChannelState:input_type -> arkchannelrpc.GetChannelStateRequest
-	5,  // 16: arkchannelrpc.ArkChannelPeerService.SyncFunding:input_type -> arkchannelrpc.SyncFundingRequest
-	11, // 17: arkchannelrpc.ArkChannelPeerService.CooperativeClose:input_type -> arkchannelrpc.CooperativeCloseRPCRequest
-	14, // 18: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:input_type -> arkchannelrpc.AbortCooperativeCloseRequest
-	16, // 19: arkchannelrpc.ArkChannelPeerService.QuotePayment:input_type -> arkchannelrpc.QuotePaymentRequest
-	18, // 20: arkchannelrpc.ArkChannelPeerService.PreparePayment:input_type -> arkchannelrpc.PreparePaymentRequest
-	23, // 21: arkchannelrpc.ArkChannelPeerService.CancelPayment:input_type -> arkchannelrpc.CancelPaymentRequest
-	2,  // 22: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:output_type -> arkchannelrpc.GetPeerInfoResponse
-	4,  // 23: arkchannelrpc.ArkChannelPeerService.GetChannelState:output_type -> arkchannelrpc.GetChannelStateResponse
-	6,  // 24: arkchannelrpc.ArkChannelPeerService.SyncFunding:output_type -> arkchannelrpc.SyncFundingResponse
-	13, // 25: arkchannelrpc.ArkChannelPeerService.CooperativeClose:output_type -> arkchannelrpc.CooperativeCloseRPCResponse
-	15, // 26: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:output_type -> arkchannelrpc.AbortCooperativeCloseResponse
-	17, // 27: arkchannelrpc.ArkChannelPeerService.QuotePayment:output_type -> arkchannelrpc.QuotePaymentResponse
-	22, // 28: arkchannelrpc.ArkChannelPeerService.PreparePayment:output_type -> arkchannelrpc.PreparePaymentResponse
-	24, // 29: arkchannelrpc.ArkChannelPeerService.CancelPayment:output_type -> arkchannelrpc.CancelPaymentResponse
-	22, // [22:30] is the sub-list for method output_type
-	14, // [14:22] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	20, // 9: arkchannelrpc.QuotePaymentRequest.liquidity:type_name -> arkchannelrpc.PaymentLiquidity
+	19, // 10: arkchannelrpc.PreparePaymentRequest.outgoing:type_name -> arkchannelrpc.PrepareOutgoingPayment
+	21, // 11: arkchannelrpc.PreparePaymentRequest.incoming:type_name -> arkchannelrpc.RegisterIncomingPayment
+	20, // 12: arkchannelrpc.PrepareOutgoingPayment.liquidity:type_name -> arkchannelrpc.PaymentLiquidity
+	28, // 13: arkchannelrpc.PaymentLiquidity.available:type_name -> arkchannelrpc.PaymentPart
+	28, // 14: arkchannelrpc.PreparePaymentResponse.parts:type_name -> arkchannelrpc.PaymentPart
+	1,  // 15: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:input_type -> arkchannelrpc.GetPeerInfoRequest
+	3,  // 16: arkchannelrpc.ArkChannelPeerService.GetChannelState:input_type -> arkchannelrpc.GetChannelStateRequest
+	5,  // 17: arkchannelrpc.ArkChannelPeerService.SyncFunding:input_type -> arkchannelrpc.SyncFundingRequest
+	11, // 18: arkchannelrpc.ArkChannelPeerService.CooperativeClose:input_type -> arkchannelrpc.CooperativeCloseRPCRequest
+	14, // 19: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:input_type -> arkchannelrpc.AbortCooperativeCloseRequest
+	16, // 20: arkchannelrpc.ArkChannelPeerService.QuotePayment:input_type -> arkchannelrpc.QuotePaymentRequest
+	18, // 21: arkchannelrpc.ArkChannelPeerService.PreparePayment:input_type -> arkchannelrpc.PreparePaymentRequest
+	23, // 22: arkchannelrpc.ArkChannelPeerService.CancelPayment:input_type -> arkchannelrpc.CancelPaymentRequest
+	2,  // 23: arkchannelrpc.ArkChannelPeerService.GetPeerInfo:output_type -> arkchannelrpc.GetPeerInfoResponse
+	4,  // 24: arkchannelrpc.ArkChannelPeerService.GetChannelState:output_type -> arkchannelrpc.GetChannelStateResponse
+	6,  // 25: arkchannelrpc.ArkChannelPeerService.SyncFunding:output_type -> arkchannelrpc.SyncFundingResponse
+	13, // 26: arkchannelrpc.ArkChannelPeerService.CooperativeClose:output_type -> arkchannelrpc.CooperativeCloseRPCResponse
+	15, // 27: arkchannelrpc.ArkChannelPeerService.AbortCooperativeClose:output_type -> arkchannelrpc.AbortCooperativeCloseResponse
+	17, // 28: arkchannelrpc.ArkChannelPeerService.QuotePayment:output_type -> arkchannelrpc.QuotePaymentResponse
+	22, // 29: arkchannelrpc.ArkChannelPeerService.PreparePayment:output_type -> arkchannelrpc.PreparePaymentResponse
+	24, // 30: arkchannelrpc.ArkChannelPeerService.CancelPayment:output_type -> arkchannelrpc.CancelPaymentResponse
+	23, // [23:31] is the sub-list for method output_type
+	15, // [15:23] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_ark_channel_peer_proto_init() }
