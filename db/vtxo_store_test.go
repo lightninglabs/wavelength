@@ -1306,6 +1306,53 @@ func TestVTXOPersistenceStoreSaveVTXOCreatesMissingRound(t *testing.T) {
 	require.Equal(t, desc.RoundID, fetched.RoundID)
 }
 
+// TestVTXOPersistenceStoreSaveVTXOTerminalStatus verifies that an output the
+// wallet learns about after it was consumed is stored as terminal, and that a
+// later save never changes the status of an existing row in either direction.
+func TestVTXOPersistenceStoreSaveVTXOTerminalStatus(t *testing.T) {
+	t.Parallel()
+
+	statuses := []vtxo.VTXOStatus{
+		vtxo.VTXOStatusSpent, vtxo.VTXOStatusForfeited,
+		vtxo.VTXOStatusFailed,
+	}
+	for _, status := range statuses {
+		t.Run(status.String(), func(t *testing.T) {
+			t.Parallel()
+
+			vtxoStore, _, _ := newVTXOStoreForTest(t)
+			ctx := t.Context()
+			roundID := testRoundIDDB("test-round-terminal")
+
+			consumed := createTestVTXODescriptor(t, roundID, 80)
+			consumed.Status = status
+			require.NoError(t, vtxoStore.SaveVTXO(ctx, consumed))
+
+			live, err := vtxoStore.ListLiveVTXOs(ctx)
+			require.NoError(t, err)
+			require.Empty(t, live)
+
+			// A replay that claims the output is live must not
+			// revive it.
+			consumed.Status = vtxo.VTXOStatusLive
+			require.NoError(t, vtxoStore.SaveVTXO(ctx, consumed))
+			stored, err := vtxoStore.GetVTXO(ctx, consumed.Outpoint)
+			require.NoError(t, err)
+			require.Equal(t, status, stored.Status)
+
+			// Nor may a remote claim retire an output the wallet
+			// already tracks as live.
+			held := createTestVTXODescriptor(t, roundID, 81)
+			require.NoError(t, vtxoStore.SaveVTXO(ctx, held))
+			held.Status = status
+			require.NoError(t, vtxoStore.SaveVTXO(ctx, held))
+			stored, err = vtxoStore.GetVTXO(ctx, held.Outpoint)
+			require.NoError(t, err)
+			require.Equal(t, vtxo.VTXOStatusLive, stored.Status)
+		})
+	}
+}
+
 // TestVTXOPersistenceStoreSaveVTXOKeepsExistingRound verifies that SaveVTXO
 // does not overwrite richer round state when the round row already exists.
 func TestVTXOPersistenceStoreSaveVTXOKeepsExistingRound(t *testing.T) {
