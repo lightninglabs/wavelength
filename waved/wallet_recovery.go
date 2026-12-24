@@ -912,6 +912,12 @@ func (r *RPCServer) materializeRecoveredOOREvent(ctx context.Context,
 		}
 	}
 
+	// One transfer can pay several of our scripts, but the event only
+	// proves ownership of a single output. Each other output has its own
+	// event under its own script, so hand the materializer just this one.
+	// Passing the rest would make it demand metadata this scan step cannot
+	// resolve.
+	var eventRecipients []oor.ArkRecipientOutput
 	metadataMatches := make(
 		[]oor.IncomingMetadataMatch, 0, len(recipients),
 	)
@@ -960,6 +966,7 @@ func (r *RPCServer) materializeRecoveredOOREvent(ctx context.Context,
 		metadata.CreatedHeight = evidence.EarliestCommitmentHeight
 		metadata.ExpiryAuthenticated = true
 
+		eventRecipients = append(eventRecipients, recipient)
 		metadataMatches = append(metadataMatches,
 			oor.IncomingMetadataMatch{
 				OutputIndex: recipient.OutputIndex,
@@ -968,12 +975,17 @@ func (r *RPCServer) materializeRecoveredOOREvent(ctx context.Context,
 		)
 	}
 
+	if len(eventRecipients) == 0 {
+		return fmt.Errorf("incoming event output %d does not match "+
+			"the transfer's recipients", event.GetOutputIndex())
+	}
+
 	_, err = handler.Handle(
 		ctx, sessionID, &oor.MaterializeIncomingVTXOsRequest{
 			SessionID:            sessionID,
 			ArkPSBT:              incoming.ArkPSBT,
 			FinalCheckpointPSBTs: incoming.FinalCheckpointPSBTs,
-			Recipients:           recipients,
+			Recipients:           eventRecipients,
 			MetadataMatches:      metadataMatches,
 			AncestorPackages:     incoming.AncestorPackages,
 			TaprootAssetTransfer: incoming.TaprootAssetTransfer,
