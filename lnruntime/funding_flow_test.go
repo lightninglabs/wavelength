@@ -1410,6 +1410,10 @@ func TestNativeFundingFlowInArkCooperativeClose(t *testing.T) {
 	default:
 	}
 
+	// Each step normally finishes within seconds. The limit only has to
+	// catch a hang, so leave room for the race detector on a busy machine.
+	const closeTimeout = time.Minute
+
 	closeResult := make(chan error, 1)
 	go func() {
 		_, closeErr := clientClose.RequestCooperativeClose(
@@ -1425,7 +1429,7 @@ func TestNativeFundingFlowInArkCooperativeClose(t *testing.T) {
 		require.NoError(t, err)
 		t.Fatal("cooperative close completed without OOR settlement")
 
-	case <-time.After(10 * time.Second):
+	case <-time.After(closeTimeout):
 		t.Fatal("timeout waiting for cooperative OOR settlement")
 	}
 	require.Equal(
@@ -1465,7 +1469,7 @@ func TestNativeFundingFlowInArkCooperativeClose(t *testing.T) {
 	case err := <-closeResult:
 		require.ErrorContains(t, err, "publish interruption")
 
-	case <-time.After(10 * time.Second):
+	case <-time.After(closeTimeout):
 		t.Fatal("timeout finalizing cooperative OOR close")
 	}
 	clientPublished, err := clientStore.Get(
