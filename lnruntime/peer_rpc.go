@@ -85,8 +85,8 @@ type OutgoingPaymentPreparation struct {
 type PaymentBridgeCoordinator interface {
 	// QuoteOutgoingPayment returns the hub's fee for an invoice. It must
 	// not store anything or reserve liquidity.
-	QuoteOutgoingPayment(context.Context, [33]byte,
-		string) (btcutil.Amount, error)
+	QuoteOutgoingPayment(context.Context, [33]byte, string,
+		...arkchannel.PaymentPart) (btcutil.Amount, error)
 
 	PrepareOutgoingPayment(context.Context, [33]byte, string,
 		btcutil.Amount,
@@ -161,7 +161,8 @@ type ProcessFundingPeer interface {
 // ProcessPaymentPeer is the private-channel payment surface exposed by the
 // authenticated hub endpoint.
 type ProcessPaymentPeer interface {
-	QuoteOutgoingPayment(context.Context, string) (btcutil.Amount, error)
+	QuoteOutgoingPayment(context.Context, string,
+		...arkchannel.PaymentPart) (btcutil.Amount, error)
 
 	PrepareOutgoingPayment(context.Context, string, btcutil.Amount,
 		...arkchannel.PaymentPart) (OutgoingPaymentPreparation, error)
@@ -561,11 +562,15 @@ func (p *MailboxPeerClient) AbortCooperativeClose(ctx context.Context,
 // QuoteOutgoingPayment asks the hub for its current fee on an invoice. It
 // reserves nothing on either side. A hub without the method refuses the route.
 func (p *MailboxPeerClient) QuoteOutgoingPayment(ctx context.Context,
-	paymentRequest string) (btcutil.Amount, error) {
+	paymentRequest string, available ...arkchannel.PaymentPart) (
+	btcutil.Amount, error) {
 
 	resp, err := p.client.QuotePayment(
 		ctx, &arkchannelrpc.QuotePaymentRequest{
 			PaymentRequest: paymentRequest,
+			Liquidity: &arkchannelrpc.PaymentLiquidity{
+				Available: PaymentPartsToRPC(available),
+			},
 		},
 	)
 	if err != nil {
@@ -616,10 +621,9 @@ func (p *MailboxPeerClient) PrepareOutgoingPayment(ctx context.Context,
 	if err != nil {
 		return OutgoingPaymentPreparation{}, err
 	}
-	if resp.GetFeeSat() < 0 || resp.GetFeeSat() >= int64(amount) ||
-		(maxFee > 0 && resp.GetFeeSat() > int64(maxFee)) {
-		return OutgoingPaymentPreparation{}, fmt.Errorf("invalid " +
-			"payment fee")
+	if resp.GetFeeSat() < 0 {
+		return OutgoingPaymentPreparation{}, fmt.Errorf("payment fee " +
+			"cannot be negative")
 	}
 	id, err := rpcChannelID(resp.GetChannelId())
 	if err != nil {
@@ -1288,8 +1292,12 @@ func (s *PeerRPCServer) QuotePayment(ctx context.Context,
 	if req.GetPaymentRequest() == "" {
 		return nil, fmt.Errorf("payment request is required")
 	}
+	offers, err := paymentOffersFromRPC(req.GetLiquidity())
+	if err != nil {
+		return nil, err
+	}
 	fee, err := s.cfg.Bridge.QuoteOutgoingPayment(
-		ctx, s.cfg.RemoteNode, req.GetPaymentRequest(),
+		ctx, s.cfg.RemoteNode, req.GetPaymentRequest(), offers...,
 	)
 	if err != nil {
 		return nil, err
@@ -1320,16 +1328,9 @@ func (s *PeerRPCServer) PreparePayment(ctx context.Context,
 			return nil, fmt.Errorf("maximum fee exceeds maximum " +
 				"money")
 		}
-		// A nil slice preserves the legacy single-channel path.
-		var offers []arkchannel.PaymentPart
-		if liquidity := dir.Outgoing.GetLiquidity(); liquidity != nil {
-			available, err := PaymentPartsFromRPC(
-				liquidity.GetAvailable(),
-			)
-			if err != nil {
-				return nil, err
-			}
-			offers = available
+		offers, err := paymentOffersFromRPC(dir.Outgoing.GetLiquidity())
+		if err != nil {
+			return nil, err
 		}
 		prep, err := s.cfg.Bridge.PrepareOutgoingPayment(
 			ctx, s.cfg.RemoteNode, dir.Outgoing.GetPaymentRequest(),

@@ -76,6 +76,18 @@ func PaymentPartsToRPC(
 	return result
 }
 
+// paymentOffersFromRPC preserves the distinction between an older sender
+// and a wallet that explicitly reports no usable channels.
+func paymentOffersFromRPC(liquidity *arkchannelrpc.PaymentLiquidity) (
+	[]arkchannel.PaymentPart, error) {
+
+	if liquidity == nil {
+		return nil, nil
+	}
+
+	return PaymentPartsFromRPC(liquidity.GetAvailable())
+}
+
 // PaymentPartsFromRPC bounds allocation before decoding peer-supplied IDs.
 func PaymentPartsFromRPC(raw []*arkchannelrpc.PaymentPart) (
 	[]arkchannel.PaymentPart, error) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightningnetwork/lnd/lntypes"
@@ -23,8 +24,8 @@ type LightningPaymentQuote struct {
 }
 
 // QuoteLightningInvoice prices an invoice without reserving anything. It fails
-// if no channel can carry the payment now, so that a caller can fall back to a
-// swap before the user confirms.
+// if the available links cannot cover the debit, so the wallet can preview
+// a swap before the user confirms.
 func (c *ClientArkChannelController) QuoteLightningInvoice(ctx context.Context,
 	paymentRequest string) (LightningPaymentQuote, error) {
 
@@ -34,47 +35,26 @@ func (c *ClientArkChannelController) QuoteLightningInvoice(ctx context.Context,
 	if err != nil {
 		return LightningPaymentQuote{}, err
 	}
-	spendable, err := c.largestSpendable(ctx)
+	offers, err := c.paymentOffers(ctx, c.Node())
 	if err != nil {
 		return LightningPaymentQuote{}, err
 	}
 
 	return quoteChannelPayment(
-		ctx, c.paymentPeer, paymentRequest, terms, spendable,
+		ctx, c.paymentPeer, paymentRequest, terms, offers,
 	)
-}
-
-// largestSpendable returns the most that any one channel can send now. Channel
-// payments have a single part, so balances do not add up. Like ClientFunds, it
-// does not start the endpoint.
-func (c *ClientArkChannelController) largestSpendable(ctx context.Context) (
-	btcutil.Amount, error) {
-
-	if c.Node() == nil {
-		return 0, nil
-	}
-	records, err := c.ListChannels(ctx)
-	if err != nil {
-		return 0, err
-	}
-	var largest btcutil.Amount
-	for _, record := range records {
-		funds, err := c.ClientFunds(record)
-		if err != nil {
-			// A channel without a backing yet cannot send.
-			continue
-		}
-		largest = max(largest, funds.Spendable)
-	}
-
-	return largest, nil
 }
 
 // quoteChannelPayment asks the hub for its fee once the local balance covers
 // the invoice, and then checks that the balance covers the fee as well.
 func quoteChannelPayment(ctx context.Context, peer lnruntime.ProcessPaymentPeer,
 	paymentRequest string, terms channelPaymentTerms,
-	spendable btcutil.Amount) (LightningPaymentQuote, error) {
+	offers []arkchannel.PaymentPart) (LightningPaymentQuote, error) {
+
+	var spendable btcutil.Amount
+	for _, offer := range offers {
+		spendable += offer.Amount
+	}
 
 	if spendable < terms.amount {
 		return LightningPaymentQuote{}, fmt.Errorf("%w: can send %d "+
@@ -82,7 +62,7 @@ func quoteChannelPayment(ctx context.Context, peer lnruntime.ProcessPaymentPeer,
 			channelruntime.ErrInsufficientLiquidity, spendable,
 			terms.amount)
 	}
-	fee, err := peer.QuoteOutgoingPayment(ctx, paymentRequest)
+	fee, err := peer.QuoteOutgoingPayment(ctx, paymentRequest, offers...)
 	if err != nil {
 		return LightningPaymentQuote{}, fmt.Errorf("quote channel "+
 			"payment: %w", err)
