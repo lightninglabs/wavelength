@@ -519,6 +519,9 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/waved.<S
   Indexed recovery skips bad
   entries so later VTXOs are examined, then returns the first authentication
   error so a partial scan is never reported as complete.
+  The OOR receipt replay that follows keeps the operator's terminal status, so
+  an old receipt never makes a consumed output spendable. It materializes only
+  the output each receipt names; sibling outputs have their own receipts.
 - `restoreUnrollSubsystem` boot ordering is policy-preserving.
   `recoverySvc.RestoreNonTerminal` (in-flight vHTLC recovery jobs, each
   carrying its durable exit policy) runs **before** the chain resolver is

@@ -8,6 +8,7 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/lightninglabs/wavelength/arkrpc"
 	"github.com/lightninglabs/wavelength/internal/expiryfixture"
+	"github.com/lightninglabs/wavelength/vtxo"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 )
@@ -125,4 +126,36 @@ func TestIncomingMetadataFromRPCRejectsZeroTreeDepth(t *testing.T) {
 		AncestryPaths:  []*arkrpc.AncestryPath{path},
 	})
 	require.ErrorContains(t, err, "tree_depth must be non-zero")
+}
+
+// TestIncomingMetadataFromRPCStatus verifies that metadata conversion keeps
+// the terminal states the indexer reports. Statuses that do not prove the
+// output was consumed stay live.
+func TestIncomingMetadataFromRPCStatus(t *testing.T) {
+	t.Parallel()
+
+	candidate, _ := expiryfixture.Merge(t, false)
+	want := map[arkrpc.VTXOStatus]vtxo.VTXOStatus{
+		arkrpc.VTXOStatus_VTXO_STATUS_SPENT: vtxo.VTXOStatusSpent,
+		arkrpc.VTXOStatus_VTXO_STATUS_FORFEITED: vtxo.
+			VTXOStatusForfeited,
+		arkrpc.VTXOStatus_VTXO_STATUS_FAILED: vtxo.VTXOStatusFailed,
+	}
+	for value, name := range arkrpc.VTXOStatus_name {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			candidate, ok := proto.Clone(candidate).(*arkrpc.VTXO)
+			require.True(t, ok)
+			candidate.Status = arkrpc.VTXOStatus(value)
+
+			metadata, err := incomingMetadataFromRPC(candidate)
+			require.NoError(t, err)
+
+			// The map's zero value is the live status.
+			require.Equal(
+				t, want[candidate.Status], metadata.Status,
+			)
+		})
+	}
 }

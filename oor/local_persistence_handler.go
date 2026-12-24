@@ -799,7 +799,9 @@ func (h *LocalPersistenceOutboxHandler) persistIncomingDescriptor(
 		return existing, !existing.Status.IsTerminal(), nil
 	}
 
-	return desc, true, nil
+	// An output the operator already reports as consumed is kept as history
+	// only. Announcing it would start an actor for it and book it as funds.
+	return desc, !desc.Status.IsTerminal(), nil
 }
 
 // verifyStoredDescriptorMatch checks immutable amount, script, and Taproot

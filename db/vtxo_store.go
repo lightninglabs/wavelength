@@ -99,6 +99,12 @@ func (s *VTXOPersistenceStore) logger(ctx context.Context) btclog.Logger {
 
 // SaveVTXO inserts or enriches a descriptor and its ancestry in one
 // transaction. Replays must preserve the existing commitment identity.
+//
+// A new row takes a terminal status from the descriptor, so an output that was
+// already consumed when the wallet learned of it is never visible as live. An
+// existing row keeps its status, because the lifecycle recorded locally owns
+// every later transition. Non-terminal statuses other than live are not
+// persisted here; their dedicated transitions store the data they depend on.
 func (s *VTXOPersistenceStore) SaveVTXO(
 	ctx context.Context, desc *vtxo.Descriptor,
 ) error {
@@ -116,8 +122,39 @@ func (s *VTXOPersistenceStore) SaveVTXO(
 			return fmt.Errorf("convert descriptor: %w", err)
 		}
 
+		isNew := false
+		if desc.Status.IsTerminal() {
+			_, err := q.GetVTXO(ctx, sqlc.GetVTXOParams{
+				OutpointHash:  desc.Outpoint.Hash[:],
+				OutpointIndex: int32(desc.Outpoint.Index),
+			})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("load existing VTXO: %w", err)
+			}
+			isNew = err != nil
+		}
+
 		if err := q.InsertVTXO(ctx, params); err != nil {
 			return fmt.Errorf("insert VTXO: %w", err)
+		}
+
+		// The insert always starts a row as live, so move it to its
+		// terminal status before the transaction becomes visible.
+		if isNew {
+			err := q.UpdateVTXOStatus(
+				ctx, sqlc.UpdateVTXOStatusParams{
+					OutpointHash: desc.Outpoint.Hash[:],
+					OutpointIndex: int32(
+						desc.Outpoint.Index,
+					),
+					Status:         int32(desc.Status),
+					LastUpdateTime: s.clock.Now().Unix(),
+				},
+			)
+			if err != nil {
+				return fmt.Errorf("set terminal VTXO "+
+					"status: %w", err)
+			}
 		}
 
 		return upsertAncestryPaths(

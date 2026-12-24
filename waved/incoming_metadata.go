@@ -280,6 +280,9 @@ func incomingMetadataFromRPC(candidate *arkrpc.VTXO) (oor.IncomingVTXOMetadata,
 		BatchExpiry:    0,
 		ChainDepth:     int(chainDepth),
 		CreatedHeight:  candidate.GetCreatedHeight(),
-		Ancestry:       ancestry,
+		Status: oor.IncomingVTXOStatusFromRPC(
+			candidate.GetStatus(),
+		),
+		Ancestry: ancestry,
 	}, nil
 }

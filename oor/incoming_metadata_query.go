@@ -186,9 +186,35 @@ func incomingMetadataFromRPC(candidate *arkrpc.VTXO) (IncomingVTXOMetadata,
 		BatchExpiry:    0,
 		ChainDepth:     int(chainDepth),
 		CreatedHeight:  candidate.GetCreatedHeight(),
-		OperatorKey:    operatorKey,
-		Ancestry:       ancestry,
+		Status: IncomingVTXOStatusFromRPC(
+			candidate.GetStatus(),
+		),
+		OperatorKey: operatorKey,
+		Ancestry:    ancestry,
 	}, nil
+}
+
+// IncomingVTXOStatusFromRPC maps the indexer's lifecycle status onto the state
+// an incoming output is stored under. Terminal states are preserved so that
+// replaying an old receipt cannot make a consumed output spendable again.
+//
+// Every other status maps to live. In-flight states describe work owned by an
+// actor that this receipt cannot reconstruct, and older indexers may omit the
+// status entirely, so neither is evidence that the output was consumed.
+func IncomingVTXOStatusFromRPC(status arkrpc.VTXOStatus) vtxo.VTXOStatus {
+	switch status {
+	case arkrpc.VTXOStatus_VTXO_STATUS_SPENT:
+		return vtxo.VTXOStatusSpent
+
+	case arkrpc.VTXOStatus_VTXO_STATUS_FORFEITED:
+		return vtxo.VTXOStatusForfeited
+
+	case arkrpc.VTXOStatus_VTXO_STATUS_FAILED:
+		return vtxo.VTXOStatusFailed
+
+	default:
+		return vtxo.VTXOStatusLive
+	}
 }
 
 // incomingOperatorKeyFromRPC parses the optional operator key carried by an

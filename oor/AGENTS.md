@@ -134,7 +134,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   already-terminal stored VTXO rows, persists `TaprootAssetRoot`/`Ref`/`Amount`/
   `TaprootAssetSealedPackage` (with canonical lowercased `Ref`) on the
   materialized `vtxo.Descriptor`, and checks asset equality on duplicate-VTXO
-  idempotency. `QueryIncomingMetadataRequest` passes each asset recipient's
+  idempotency. `IncomingVTXOMetadata.Status` carries the operator's terminal
+  status (spent, forfeited, failed) into the descriptor. Such an output is
+  stored as history with its package, but is not announced or booked as
+  received. `QueryIncomingMetadataRequest` passes each asset recipient's
   uncomposed `RoutingPkScript()` in `SignerScripts` parallel to its composed
   `PkScript`. Proof-backend and chain failures retry with bounded backoff;
   structural/malformed asset errors (`ErrInvalidIncomingAssetPackage`) and
