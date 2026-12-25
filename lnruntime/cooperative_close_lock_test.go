@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// closeLockTestTimeout bounds each wait for a close step. One close
-// re-validates the stored snapshot on every read, which costs about two
-// seconds of CPU under the race detector, so a fixed ten seconds fails on a
-// loaded runner while both goroutines are still making progress.
-const closeLockTestTimeout = time.Minute
+// cooperativeCloseTestTimeout bounds each close step. Recovery and
+// settlement revalidate the stored snapshot on every read. Under the race
+// detector a loaded runner can take over ten seconds to reach the next
+// synchronization point even while both goroutines are making progress.
+const cooperativeCloseTestTimeout = time.Minute
 
 // gatedCompletePeer holds the first hub completion until released and counts
 // every completion request.
@@ -102,7 +102,7 @@ func TestCooperativeCloseResumeWaitsForRunningClose(t *testing.T) {
 	}()
 	select {
 	case <-gate.entered:
-	case <-time.After(closeLockTestTimeout):
+	case <-time.After(cooperativeCloseTestTimeout):
 		t.Fatal("user close never reached the hub")
 	}
 
@@ -125,7 +125,7 @@ func TestCooperativeCloseResumeWaitsForRunningClose(t *testing.T) {
 		case err := <-done:
 			require.NoError(t, err)
 
-		case <-time.After(closeLockTestTimeout):
+		case <-time.After(cooperativeCloseTestTimeout):
 			t.Fatal("cooperative close did not finish")
 		}
 	}
