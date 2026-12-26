@@ -292,11 +292,11 @@ func newChannelListCmd() *cobra.Command {
 	}
 }
 
-// newChannelPayCmd bridges a private source HTLC to a public invoice.
+// newChannelPayCmd bridges private channel liquidity to a public invoice.
 func newChannelPayCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pay <bolt11>",
-		Short: "Pay a public Lightning invoice through a channel",
+		Short: "Pay a Lightning invoice from one or more channels",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			maxFee, _ := cmd.Flags().GetUint64("max-fee-sat")

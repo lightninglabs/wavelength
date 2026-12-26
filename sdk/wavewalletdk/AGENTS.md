@@ -142,6 +142,7 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/sdk/wave
 | `Balance` | Flat balance (`confirmed_sat`, `pending_in_sat`, `pending_out_sat`). |
 | `Deposit` | Allocate a fresh boarding address (`recv --onchain` from CLI). |
 | `Receive` | Open a Lightning invoice receive (`recv --offchain`). Returns `{Invoice, Entry}`. |
+| `PayOnActiveChannel` | Pay one invoice from active channels. For split sends, `Parts` lists every debit including the first channel. |
 | `PrepareSend` | Validate + quote an outbound payment; returns a single-use `SendIntentID`. |
 | `SendPrepared` | Dispatch a prepared send (consumes `SendIntentID`). Returns `{Entry, ActualAmountSat}`. |
 | `List` | Unified history view (Activity / VTXOs / Onchain) as a tagged-union `ListResult`. |

@@ -126,6 +126,34 @@ func TestQuotePayment(t *testing.T) {
 	require.Equal(t, int64(7), resp.GetFeeSat())
 	require.Equal(t, client, bridge.quoteClient)
 	require.Equal(t, "invoice", bridge.quoteInvoice)
+	require.Nil(t, bridge.quoteOffers)
+
+	offers := []arkchannel.PaymentPart{
+		{
+			ChannelID: arkchannel.ID{
+				1,
+			},
+			ReservedSCID: 1,
+			Amount:       1_000,
+		},
+		{
+			ChannelID: arkchannel.ID{
+				2,
+			},
+			ReservedSCID: 2,
+			Amount:       2_000,
+		},
+	}
+	_, err = server.QuotePayment(
+		t.Context(), &arkchannelrpc.QuotePaymentRequest{
+			PaymentRequest: "invoice",
+			Liquidity: &arkchannelrpc.PaymentLiquidity{
+				Available: PaymentPartsToRPC(offers),
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, offers, bridge.quoteOffers)
 
 	_, err = server.QuotePayment(t.Context(), nil)
 	require.ErrorContains(t, err, "payment request is required")
@@ -182,14 +210,17 @@ type recordingPaymentBridgeCoordinator struct {
 	quoteFee             btcutil.Amount
 	quoteClient          [33]byte
 	quoteInvoice         string
+	quoteOffers          []arkchannel.PaymentPart
 }
 
+// QuoteOutgoingPayment records the authenticated caller and offered links.
 func (b *recordingPaymentBridgeCoordinator) QuoteOutgoingPayment(
-	_ context.Context, client [33]byte, invoice string) (btcutil.Amount,
-	error) {
+	_ context.Context, client [33]byte, invoice string,
+	offers ...arkchannel.PaymentPart) (btcutil.Amount, error) {
 
 	b.quoteClient = client
 	b.quoteInvoice = invoice
+	b.quoteOffers = offers
 
 	return b.quoteFee, nil
 }

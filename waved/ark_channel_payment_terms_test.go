@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightninglabs/wavelength/lnruntime"
 	"github.com/lightningnetwork/lnd/lntypes"
@@ -167,7 +168,8 @@ type preparingPaymentPeer struct {
 
 // PrepareOutgoingPayment returns the configured hub reply.
 func (p *preparingPaymentPeer) PrepareOutgoingPayment(context.Context, string,
-	btcutil.Amount) (lnruntime.OutgoingPaymentPreparation, error) {
+	btcutil.Amount, ...arkchannel.PaymentPart) (
+	lnruntime.OutgoingPaymentPreparation, error) {
 
 	p.calls++
 
@@ -252,15 +254,19 @@ func TestPayLightningInvoiceDecodesBeforeHub(t *testing.T) {
 	require.Zero(t, peer.calls)
 }
 
-// newPaymentTestController returns a started controller with no channel store,
-// so any lookup past the payment checks would panic.
+// newPaymentTestController provides an empty inventory for the liquidity
+// offer. A lookup of a specific channel after a mismatched reply would panic.
 func newPaymentTestController(t *testing.T,
 	peer lnruntime.ProcessPaymentPeer) *ClientArkChannelController {
 
 	t.Helper()
 
-	endpoint := &channelruntime.Endpoint{}
-	require.NoError(t, endpoint.SetNode(&lnruntime.NativeNode{}))
+	coord, err := arkchannel.NewCoordinator(arkChannelResumeInventory{})
+	require.NoError(t, err)
+	endpoint := channelruntime.NewStubEndpoint(
+		arkchannel.PartyClient, channelruntime.EndpointConfig{},
+		channelruntime.Keys{}, coord, nil, &lnruntime.NativeNode{},
+	)
 
 	return &ClientArkChannelController{
 		Endpoint:    endpoint,

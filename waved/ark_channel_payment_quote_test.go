@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/lightninglabs/wavelength/arkchannel"
 	"github.com/lightninglabs/wavelength/channelruntime"
 	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/stretchr/testify/require"
@@ -16,22 +17,24 @@ import (
 type quotingPaymentPeer struct {
 	recordingProcessPaymentPeer
 
-	fee   btcutil.Amount
-	err   error
-	calls int
+	fee    btcutil.Amount
+	err    error
+	calls  int
+	offers []arkchannel.PaymentPart
 }
 
 // QuoteOutgoingPayment returns the configured fee.
-func (p *quotingPaymentPeer) QuoteOutgoingPayment(context.Context, string) (
-	btcutil.Amount, error) {
+func (p *quotingPaymentPeer) QuoteOutgoingPayment(_ context.Context, _ string,
+	offers ...arkchannel.PaymentPart) (btcutil.Amount, error) {
 
 	p.calls++
+	p.offers = offers
 
 	return p.fee, p.err
 }
 
-// TestQuoteChannelPayment proves that a quote is returned exactly when one
-// channel covers the invoice and its fee, and that the hub is asked only when
+// TestQuoteChannelPayment proves that a quote is returned when the offered
+// channels together cover the invoice and fee. The hub is asked only when
 // the invoice alone fits.
 func TestQuoteChannelPayment(t *testing.T) {
 	t.Parallel()
@@ -48,15 +51,26 @@ func TestQuoteChannelPayment(t *testing.T) {
 			},
 			amount: amount("invoice") + 1,
 		}
-		spendable := amount("spendable") * 2
+		offers := []arkchannel.PaymentPart{
+			{
+				Amount: amount("first") + 1,
+			},
+			{
+				Amount: amount("second") + 1,
+			},
+		}
+		spendable := offers[0].Amount + offers[1].Amount
 		peer := &quotingPaymentPeer{fee: amount("fee")}
 
 		quote, err := quoteChannelPayment(
-			t.Context(), peer, "invoice", terms, spendable,
+			t.Context(), peer, "invoice", terms, offers,
 		)
 		require.Equal(
 			rt, spendable >= terms.amount, peer.calls == 1,
 		)
+		if peer.calls > 0 {
+			require.Equal(rt, offers, peer.offers)
+		}
 		if spendable < terms.amount+peer.fee {
 			require.ErrorIs(
 				rt, err,
@@ -81,7 +95,10 @@ func TestQuoteLightningInvoiceFailures(t *testing.T) {
 
 	peer := &quotingPaymentPeer{err: errors.New("route not exposed")}
 	terms := channelPaymentTerms{amount: 1}
-	_, err := quoteChannelPayment(t.Context(), peer, "invoice", terms, 10)
+	offers := []arkchannel.PaymentPart{{Amount: 10}}
+	_, err := quoteChannelPayment(
+		t.Context(), peer, "invoice", terms, offers,
+	)
 	require.ErrorContains(t, err, "route not exposed")
 
 	// An endpoint that has not started is not started for a quote.

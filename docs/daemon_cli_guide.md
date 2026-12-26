@@ -543,6 +543,11 @@ wavecli channel refresh <channel-id>
 wavecli channel force-close <channel-id>
 ```
 
+`channel pay` uses one channel when possible and can automatically split
+a larger payment across up to 16 active channels to the same hub. The fee
+cap applies once. See [multi-part sends](ark-channel-lifecycle.md#paying-one-invoice-across-channels)
+for a worked example and the fields returned for each part.
+
 With `--swap.arkchannelsenabled`, `channel receive <amount-sat>`
 returns an invoice bound to an existing active channel. If no channel has
 enough inbound liquidity, the command fails without issuing an invoice.

@@ -283,7 +283,11 @@ retrying.
 2. **Spend from the channel.** Call
    `client.PayOnActiveChannel(ctx, wavewalletdk.PayOnActiveChannelRequest{Invoice: bolt11, MaxFeeSat: 10})`.
    Success returns the payment hash, preimage, channel ID, private amount and
-   fee. Spending shifts balance to the hub side, creating inbound capacity.
+   fee. For a larger payment the wallet can combine up to 16 active
+   channels to the same hub. The fee cap applies to the whole payment.
+   When `Parts` is present, use each part's `ChannelID` and `AmountSat`
+   for accounting. The top-level ID identifies the first part.
+   Spending shifts balance to the hub side, creating inbound capacity.
    `PrepareSend` also prefers the channel and reports rail `channel` when it
    can pay the invoice. If that payment moves no money, the wallet continues it
    as a swap. `PayOnActiveChannel` never falls back.

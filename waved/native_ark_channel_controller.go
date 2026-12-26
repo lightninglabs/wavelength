@@ -41,6 +41,7 @@ type LightningPaymentResult struct {
 	PrivateAmount btcutil.Amount
 	Fee           btcutil.Amount
 	ChannelID     arkchannel.ID
+	Parts         []arkchannel.PaymentPart
 }
 
 // ClientArkChannelControllerConfig contains the shared endpoint config plus the
@@ -661,9 +662,8 @@ func (c *ClientArkChannelController) newClientFundedTerms(id arkchannel.ID,
 }
 
 // PayLightningInvoice asks the hub to dispatch one public invoice only after
-// this endpoint's private same-hash HTLC is held. The payment hash, amount, and
-// fee cap come from the caller's invoice; the hub's reply must agree with them
-// before any HTLC is offered.
+// the complete private payment is held. Check the prepared hash, total
+// and fee against the caller's terms before offering any HTLC.
 func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 	paymentRequest string, maxFee btcutil.Amount) (LightningPaymentResult,
 	error) {
@@ -682,8 +682,12 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 	if err != nil {
 		return LightningPaymentResult{}, err
 	}
+	offers, err := c.paymentOffers(prepareCtx, node)
+	if err != nil {
+		return LightningPaymentResult{}, err
+	}
 	preparation, err := c.paymentPeer.PrepareOutgoingPayment(
-		prepareCtx, paymentRequest, maxFee,
+		prepareCtx, paymentRequest, maxFee, offers...,
 	)
 	if err != nil {
 		return LightningPaymentResult{}, err
@@ -693,22 +697,8 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 			ctx, preparation.PaymentHash, err,
 		)
 	}
-	record, err := c.GetChannel(ctx, preparation.ChannelID)
-	if err != nil {
-		return LightningPaymentResult{}, c.cancelOutgoingPayment(
-			ctx, preparation.PaymentHash, err,
-		)
-	}
-	if record.Snapshot.Terms.ReservedSCID != preparation.ReservedSCID {
-		err := fmt.Errorf("payment preparation changed channel SCID")
 
-		return LightningPaymentResult{}, c.cancelOutgoingPayment(
-			ctx, preparation.PaymentHash, err,
-		)
-	}
-	preimage, err := node.PayInvoiceResult(
-		ctx, record, preparation.PaymentHash, preparation.PrivateAmount,
-	)
+	preimage, err := c.payPrivateSource(ctx, node, preparation)
 	if err != nil {
 		return LightningPaymentResult{}, c.cancelOutgoingPayment(
 			ctx, preparation.PaymentHash, err,
@@ -728,6 +718,7 @@ func (c *ClientArkChannelController) PayLightningInvoice(ctx context.Context,
 		PrivateAmount: preparation.PrivateAmount,
 		Fee:           preparation.Fee,
 		ChannelID:     preparation.ChannelID,
+		Parts:         preparation.Parts,
 	}, nil
 }
 
@@ -777,6 +768,60 @@ func (c *ClientArkChannelController) ResolveLightningPayment(
 	}, nil
 }
 
+// paymentOffers loads the same live links for preview and preparation.
+// A quote must not start a stopped endpoint.
+func (c *ClientArkChannelController) paymentOffers(ctx context.Context,
+	node *lnruntime.NativeNode) ([]arkchannel.PaymentPart, error) {
+
+	if node == nil {
+		return nil, nil
+	}
+	records, err := c.ListChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return node.PaymentOffers(records), nil
+}
+
+// payPrivateSource loads the frozen channel bindings even on replay, when
+// the original liquidity may already be committed to this payment.
+func (c *ClientArkChannelController) payPrivateSource(ctx context.Context,
+	node *lnruntime.NativeNode, prep lnruntime.OutgoingPaymentPreparation) (
+	lntypes.Preimage, error) {
+
+	if len(prep.Parts) == 0 {
+		record, err := c.GetChannel(ctx, prep.ChannelID)
+		if err != nil {
+			return lntypes.Preimage{}, err
+		}
+		if record.Snapshot.Terms.ReservedSCID != prep.ReservedSCID {
+			return lntypes.Preimage{}, fmt.Errorf("payment " +
+				"preparation changed channel SCID")
+		}
+
+		return node.PayInvoiceResult(
+			ctx, record, prep.PaymentHash, prep.PrivateAmount,
+		)
+	}
+
+	records := make([]arkchannel.Record, len(prep.Parts))
+	for i, part := range prep.Parts {
+		record, err := c.GetChannel(ctx, part.ChannelID)
+		if err != nil {
+			return lntypes.Preimage{}, err
+		}
+		records[i] = record
+	}
+
+	return node.PayMultipartInvoice(
+		ctx, records, prep.PaymentHash, prep.PrivateAmount,
+		prep.PaymentAddr, prep.Parts,
+	)
+}
+
+// cancelOutgoingPayment gives the hub a bounded chance to release any
+// incomplete hold after the caller's context has ended.
 func (c *ClientArkChannelController) cancelOutgoingPayment(ctx context.Context,
 	hash lntypes.Hash, cause error) error {
 

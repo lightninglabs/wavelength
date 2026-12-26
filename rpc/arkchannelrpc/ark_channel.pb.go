@@ -263,9 +263,12 @@ type PayLightningInvoiceResponse struct {
 	Preimage         []byte                 `protobuf:"bytes,2,opt,name=preimage,proto3" json:"preimage,omitempty"`
 	PrivateAmountSat int64                  `protobuf:"varint,3,opt,name=private_amount_sat,json=privateAmountSat,proto3" json:"private_amount_sat,omitempty"`
 	FeeSat           int64                  `protobuf:"varint,4,opt,name=fee_sat,json=feeSat,proto3" json:"fee_sat,omitempty"`
-	ChannelId        []byte                 `protobuf:"bytes,5,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The first funding channel for a split payment.
+	ChannelId []byte `protobuf:"bytes,5,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	// Empty for a single-channel payment. Otherwise includes every part.
+	Parts         []*PaymentPart `protobuf:"bytes,6,rep,name=parts,proto3" json:"parts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PayLightningInvoiceResponse) Reset() {
@@ -333,6 +336,74 @@ func (x *PayLightningInvoiceResponse) GetChannelId() []byte {
 	return nil
 }
 
+func (x *PayLightningInvoiceResponse) GetParts() []*PaymentPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+// PaymentPart binds an amount to a private channel and its routing alias.
+type PaymentPart struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChannelId     []byte                 `protobuf:"bytes,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	ReservedScid  uint64                 `protobuf:"varint,2,opt,name=reserved_scid,json=reservedScid,proto3" json:"reserved_scid,omitempty"`
+	AmountSat     int64                  `protobuf:"varint,3,opt,name=amount_sat,json=amountSat,proto3" json:"amount_sat,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PaymentPart) Reset() {
+	*x = PaymentPart{}
+	mi := &file_ark_channel_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PaymentPart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PaymentPart) ProtoMessage() {}
+
+func (x *PaymentPart) ProtoReflect() protoreflect.Message {
+	mi := &file_ark_channel_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PaymentPart.ProtoReflect.Descriptor instead.
+func (*PaymentPart) Descriptor() ([]byte, []int) {
+	return file_ark_channel_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PaymentPart) GetChannelId() []byte {
+	if x != nil {
+		return x.ChannelId
+	}
+	return nil
+}
+
+func (x *PaymentPart) GetReservedScid() uint64 {
+	if x != nil {
+		return x.ReservedScid
+	}
+	return 0
+}
+
+func (x *PaymentPart) GetAmountSat() int64 {
+	if x != nil {
+		return x.AmountSat
+	}
+	return 0
+}
+
 type MaterializeAndForceCloseRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ChannelId     []byte                 `protobuf:"bytes,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
@@ -342,7 +413,7 @@ type MaterializeAndForceCloseRequest struct {
 
 func (x *MaterializeAndForceCloseRequest) Reset() {
 	*x = MaterializeAndForceCloseRequest{}
-	mi := &file_ark_channel_proto_msgTypes[4]
+	mi := &file_ark_channel_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -354,7 +425,7 @@ func (x *MaterializeAndForceCloseRequest) String() string {
 func (*MaterializeAndForceCloseRequest) ProtoMessage() {}
 
 func (x *MaterializeAndForceCloseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[4]
+	mi := &file_ark_channel_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -367,7 +438,7 @@ func (x *MaterializeAndForceCloseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaterializeAndForceCloseRequest.ProtoReflect.Descriptor instead.
 func (*MaterializeAndForceCloseRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{4}
+	return file_ark_channel_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *MaterializeAndForceCloseRequest) GetChannelId() []byte {
@@ -388,7 +459,7 @@ type MaterializeAndForceCloseResponse struct {
 
 func (x *MaterializeAndForceCloseResponse) Reset() {
 	*x = MaterializeAndForceCloseResponse{}
-	mi := &file_ark_channel_proto_msgTypes[5]
+	mi := &file_ark_channel_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -400,7 +471,7 @@ func (x *MaterializeAndForceCloseResponse) String() string {
 func (*MaterializeAndForceCloseResponse) ProtoMessage() {}
 
 func (x *MaterializeAndForceCloseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[5]
+	mi := &file_ark_channel_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -413,7 +484,7 @@ func (x *MaterializeAndForceCloseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MaterializeAndForceCloseResponse.ProtoReflect.Descriptor instead.
 func (*MaterializeAndForceCloseResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{5}
+	return file_ark_channel_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *MaterializeAndForceCloseResponse) GetChannel() *ArkChannel {
@@ -447,7 +518,7 @@ type RefreshChannelRequest struct {
 
 func (x *RefreshChannelRequest) Reset() {
 	*x = RefreshChannelRequest{}
-	mi := &file_ark_channel_proto_msgTypes[6]
+	mi := &file_ark_channel_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -459,7 +530,7 @@ func (x *RefreshChannelRequest) String() string {
 func (*RefreshChannelRequest) ProtoMessage() {}
 
 func (x *RefreshChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[6]
+	mi := &file_ark_channel_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -472,7 +543,7 @@ func (x *RefreshChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshChannelRequest.ProtoReflect.Descriptor instead.
 func (*RefreshChannelRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{6}
+	return file_ark_channel_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RefreshChannelRequest) GetChannelId() []byte {
@@ -491,7 +562,7 @@ type RefreshChannelResponse struct {
 
 func (x *RefreshChannelResponse) Reset() {
 	*x = RefreshChannelResponse{}
-	mi := &file_ark_channel_proto_msgTypes[7]
+	mi := &file_ark_channel_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -503,7 +574,7 @@ func (x *RefreshChannelResponse) String() string {
 func (*RefreshChannelResponse) ProtoMessage() {}
 
 func (x *RefreshChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[7]
+	mi := &file_ark_channel_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -516,7 +587,7 @@ func (x *RefreshChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshChannelResponse.ProtoReflect.Descriptor instead.
 func (*RefreshChannelResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{7}
+	return file_ark_channel_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RefreshChannelResponse) GetChannel() *ArkChannel {
@@ -535,7 +606,7 @@ type GetChannelRequest struct {
 
 func (x *GetChannelRequest) Reset() {
 	*x = GetChannelRequest{}
-	mi := &file_ark_channel_proto_msgTypes[8]
+	mi := &file_ark_channel_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -547,7 +618,7 @@ func (x *GetChannelRequest) String() string {
 func (*GetChannelRequest) ProtoMessage() {}
 
 func (x *GetChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[8]
+	mi := &file_ark_channel_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -560,7 +631,7 @@ func (x *GetChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetChannelRequest.ProtoReflect.Descriptor instead.
 func (*GetChannelRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{8}
+	return file_ark_channel_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetChannelRequest) GetChannelId() []byte {
@@ -579,7 +650,7 @@ type GetChannelResponse struct {
 
 func (x *GetChannelResponse) Reset() {
 	*x = GetChannelResponse{}
-	mi := &file_ark_channel_proto_msgTypes[9]
+	mi := &file_ark_channel_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -591,7 +662,7 @@ func (x *GetChannelResponse) String() string {
 func (*GetChannelResponse) ProtoMessage() {}
 
 func (x *GetChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[9]
+	mi := &file_ark_channel_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -604,7 +675,7 @@ func (x *GetChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetChannelResponse.ProtoReflect.Descriptor instead.
 func (*GetChannelResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{9}
+	return file_ark_channel_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetChannelResponse) GetChannel() *ArkChannel {
@@ -622,7 +693,7 @@ type ListChannelsRequest struct {
 
 func (x *ListChannelsRequest) Reset() {
 	*x = ListChannelsRequest{}
-	mi := &file_ark_channel_proto_msgTypes[10]
+	mi := &file_ark_channel_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -634,7 +705,7 @@ func (x *ListChannelsRequest) String() string {
 func (*ListChannelsRequest) ProtoMessage() {}
 
 func (x *ListChannelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[10]
+	mi := &file_ark_channel_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -647,7 +718,7 @@ func (x *ListChannelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChannelsRequest.ProtoReflect.Descriptor instead.
 func (*ListChannelsRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{10}
+	return file_ark_channel_proto_rawDescGZIP(), []int{11}
 }
 
 type ListChannelsResponse struct {
@@ -659,7 +730,7 @@ type ListChannelsResponse struct {
 
 func (x *ListChannelsResponse) Reset() {
 	*x = ListChannelsResponse{}
-	mi := &file_ark_channel_proto_msgTypes[11]
+	mi := &file_ark_channel_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +742,7 @@ func (x *ListChannelsResponse) String() string {
 func (*ListChannelsResponse) ProtoMessage() {}
 
 func (x *ListChannelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[11]
+	mi := &file_ark_channel_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +755,7 @@ func (x *ListChannelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListChannelsResponse.ProtoReflect.Descriptor instead.
 func (*ListChannelsResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{11}
+	return file_ark_channel_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListChannelsResponse) GetChannels() []*ArkChannel {
@@ -703,7 +774,7 @@ type SetAutomaticChannelRequest struct {
 
 func (x *SetAutomaticChannelRequest) Reset() {
 	*x = SetAutomaticChannelRequest{}
-	mi := &file_ark_channel_proto_msgTypes[12]
+	mi := &file_ark_channel_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -715,7 +786,7 @@ func (x *SetAutomaticChannelRequest) String() string {
 func (*SetAutomaticChannelRequest) ProtoMessage() {}
 
 func (x *SetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[12]
+	mi := &file_ark_channel_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -728,7 +799,7 @@ func (x *SetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAutomaticChannelRequest.ProtoReflect.Descriptor instead.
 func (*SetAutomaticChannelRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{12}
+	return file_ark_channel_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SetAutomaticChannelRequest) GetEnabled() bool {
@@ -747,7 +818,7 @@ type SetAutomaticChannelResponse struct {
 
 func (x *SetAutomaticChannelResponse) Reset() {
 	*x = SetAutomaticChannelResponse{}
-	mi := &file_ark_channel_proto_msgTypes[13]
+	mi := &file_ark_channel_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -759,7 +830,7 @@ func (x *SetAutomaticChannelResponse) String() string {
 func (*SetAutomaticChannelResponse) ProtoMessage() {}
 
 func (x *SetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[13]
+	mi := &file_ark_channel_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -772,7 +843,7 @@ func (x *SetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAutomaticChannelResponse.ProtoReflect.Descriptor instead.
 func (*SetAutomaticChannelResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{13}
+	return file_ark_channel_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SetAutomaticChannelResponse) GetStatus() *AutomaticChannelStatus {
@@ -790,7 +861,7 @@ type GetAutomaticChannelRequest struct {
 
 func (x *GetAutomaticChannelRequest) Reset() {
 	*x = GetAutomaticChannelRequest{}
-	mi := &file_ark_channel_proto_msgTypes[14]
+	mi := &file_ark_channel_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -802,7 +873,7 @@ func (x *GetAutomaticChannelRequest) String() string {
 func (*GetAutomaticChannelRequest) ProtoMessage() {}
 
 func (x *GetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[14]
+	mi := &file_ark_channel_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -815,7 +886,7 @@ func (x *GetAutomaticChannelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAutomaticChannelRequest.ProtoReflect.Descriptor instead.
 func (*GetAutomaticChannelRequest) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{14}
+	return file_ark_channel_proto_rawDescGZIP(), []int{15}
 }
 
 type GetAutomaticChannelResponse struct {
@@ -827,7 +898,7 @@ type GetAutomaticChannelResponse struct {
 
 func (x *GetAutomaticChannelResponse) Reset() {
 	*x = GetAutomaticChannelResponse{}
-	mi := &file_ark_channel_proto_msgTypes[15]
+	mi := &file_ark_channel_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -839,7 +910,7 @@ func (x *GetAutomaticChannelResponse) String() string {
 func (*GetAutomaticChannelResponse) ProtoMessage() {}
 
 func (x *GetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[15]
+	mi := &file_ark_channel_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -852,7 +923,7 @@ func (x *GetAutomaticChannelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAutomaticChannelResponse.ProtoReflect.Descriptor instead.
 func (*GetAutomaticChannelResponse) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{15}
+	return file_ark_channel_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetAutomaticChannelResponse) GetStatus() *AutomaticChannelStatus {
@@ -881,7 +952,7 @@ type AutomaticChannelStatus struct {
 
 func (x *AutomaticChannelStatus) Reset() {
 	*x = AutomaticChannelStatus{}
-	mi := &file_ark_channel_proto_msgTypes[16]
+	mi := &file_ark_channel_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -893,7 +964,7 @@ func (x *AutomaticChannelStatus) String() string {
 func (*AutomaticChannelStatus) ProtoMessage() {}
 
 func (x *AutomaticChannelStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[16]
+	mi := &file_ark_channel_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -906,7 +977,7 @@ func (x *AutomaticChannelStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomaticChannelStatus.ProtoReflect.Descriptor instead.
 func (*AutomaticChannelStatus) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{16}
+	return file_ark_channel_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AutomaticChannelStatus) GetAvailable() bool {
@@ -973,7 +1044,7 @@ type ArkChannel struct {
 
 func (x *ArkChannel) Reset() {
 	*x = ArkChannel{}
-	mi := &file_ark_channel_proto_msgTypes[17]
+	mi := &file_ark_channel_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -985,7 +1056,7 @@ func (x *ArkChannel) String() string {
 func (*ArkChannel) ProtoMessage() {}
 
 func (x *ArkChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[17]
+	mi := &file_ark_channel_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -998,7 +1069,7 @@ func (x *ArkChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArkChannel.ProtoReflect.Descriptor instead.
 func (*ArkChannel) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{17}
+	return file_ark_channel_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ArkChannel) GetChannelId() []byte {
@@ -1112,7 +1183,7 @@ type OORRecoverySource struct {
 
 func (x *OORRecoverySource) Reset() {
 	*x = OORRecoverySource{}
-	mi := &file_ark_channel_proto_msgTypes[18]
+	mi := &file_ark_channel_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1195,7 @@ func (x *OORRecoverySource) String() string {
 func (*OORRecoverySource) ProtoMessage() {}
 
 func (x *OORRecoverySource) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[18]
+	mi := &file_ark_channel_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1208,7 @@ func (x *OORRecoverySource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OORRecoverySource.ProtoReflect.Descriptor instead.
 func (*OORRecoverySource) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{18}
+	return file_ark_channel_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *OORRecoverySource) GetTxid() []byte {
@@ -1178,7 +1249,7 @@ type ChannelRecoveryPackage struct {
 
 func (x *ChannelRecoveryPackage) Reset() {
 	*x = ChannelRecoveryPackage{}
-	mi := &file_ark_channel_proto_msgTypes[19]
+	mi := &file_ark_channel_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1190,7 +1261,7 @@ func (x *ChannelRecoveryPackage) String() string {
 func (*ChannelRecoveryPackage) ProtoMessage() {}
 
 func (x *ChannelRecoveryPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[19]
+	mi := &file_ark_channel_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1203,7 +1274,7 @@ func (x *ChannelRecoveryPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryPackage.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryPackage) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{19}
+	return file_ark_channel_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ChannelRecoveryPackage) GetSourceDescriptor() *ChannelRecoveryDescriptor {
@@ -1235,7 +1306,7 @@ type ChannelRecoveryDescriptor struct {
 
 func (x *ChannelRecoveryDescriptor) Reset() {
 	*x = ChannelRecoveryDescriptor{}
-	mi := &file_ark_channel_proto_msgTypes[20]
+	mi := &file_ark_channel_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1247,7 +1318,7 @@ func (x *ChannelRecoveryDescriptor) String() string {
 func (*ChannelRecoveryDescriptor) ProtoMessage() {}
 
 func (x *ChannelRecoveryDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[20]
+	mi := &file_ark_channel_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1260,7 +1331,7 @@ func (x *ChannelRecoveryDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryDescriptor.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryDescriptor) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{20}
+	return file_ark_channel_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ChannelRecoveryDescriptor) GetAncestry() []*ChannelRecoveryAncestry {
@@ -1325,7 +1396,7 @@ type ChannelRecoveryAncestry struct {
 
 func (x *ChannelRecoveryAncestry) Reset() {
 	*x = ChannelRecoveryAncestry{}
-	mi := &file_ark_channel_proto_msgTypes[21]
+	mi := &file_ark_channel_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1337,7 +1408,7 @@ func (x *ChannelRecoveryAncestry) String() string {
 func (*ChannelRecoveryAncestry) ProtoMessage() {}
 
 func (x *ChannelRecoveryAncestry) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[21]
+	mi := &file_ark_channel_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1350,7 +1421,7 @@ func (x *ChannelRecoveryAncestry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryAncestry.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryAncestry) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{21}
+	return file_ark_channel_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ChannelRecoveryAncestry) GetTreePath() []byte {
@@ -1400,7 +1471,7 @@ type ChannelRecoveryOORPackage struct {
 
 func (x *ChannelRecoveryOORPackage) Reset() {
 	*x = ChannelRecoveryOORPackage{}
-	mi := &file_ark_channel_proto_msgTypes[22]
+	mi := &file_ark_channel_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1412,7 +1483,7 @@ func (x *ChannelRecoveryOORPackage) String() string {
 func (*ChannelRecoveryOORPackage) ProtoMessage() {}
 
 func (x *ChannelRecoveryOORPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_ark_channel_proto_msgTypes[22]
+	mi := &file_ark_channel_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1425,7 +1496,7 @@ func (x *ChannelRecoveryOORPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRecoveryOORPackage.ProtoReflect.Descriptor instead.
 func (*ChannelRecoveryOORPackage) Descriptor() ([]byte, []int) {
-	return file_ark_channel_proto_rawDescGZIP(), []int{22}
+	return file_ark_channel_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ChannelRecoveryOORPackage) GetSessionId() []byte {
@@ -1469,14 +1540,21 @@ const file_ark_channel_proto_rawDesc = "" +
 	"\achannel\x18\x01 \x01(\v2\x19.arkchannelrpc.ArkChannelR\achannel\"e\n" +
 	"\x1aPayLightningInvoiceRequest\x12'\n" +
 	"\x0fpayment_request\x18\x01 \x01(\tR\x0epaymentRequest\x12\x1e\n" +
-	"\vmax_fee_sat\x18\x02 \x01(\x04R\tmaxFeeSat\"\xc2\x01\n" +
+	"\vmax_fee_sat\x18\x02 \x01(\x04R\tmaxFeeSat\"\xf4\x01\n" +
 	"\x1bPayLightningInvoiceResponse\x12!\n" +
 	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\x12\x1a\n" +
 	"\bpreimage\x18\x02 \x01(\fR\bpreimage\x12,\n" +
 	"\x12private_amount_sat\x18\x03 \x01(\x03R\x10privateAmountSat\x12\x17\n" +
 	"\afee_sat\x18\x04 \x01(\x03R\x06feeSat\x12\x1d\n" +
 	"\n" +
-	"channel_id\x18\x05 \x01(\fR\tchannelId\"@\n" +
+	"channel_id\x18\x05 \x01(\fR\tchannelId\x120\n" +
+	"\x05parts\x18\x06 \x03(\v2\x1a.arkchannelrpc.PaymentPartR\x05parts\"p\n" +
+	"\vPaymentPart\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x01 \x01(\fR\tchannelId\x12#\n" +
+	"\rreserved_scid\x18\x02 \x01(\x04R\freservedScid\x12\x1d\n" +
+	"\n" +
+	"amount_sat\x18\x03 \x01(\x03R\tamountSat\"@\n" +
 	"\x1fMaterializeAndForceCloseRequest\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x01 \x01(\fR\tchannelId\"\xa3\x01\n" +
@@ -1598,66 +1676,68 @@ func file_ark_channel_proto_rawDescGZIP() []byte {
 }
 
 var file_ark_channel_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_ark_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_ark_channel_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_ark_channel_proto_goTypes = []any{
 	(AutomaticChannelState)(0),               // 0: arkchannelrpc.AutomaticChannelState
 	(*PromoteVTXORequest)(nil),               // 1: arkchannelrpc.PromoteVTXORequest
 	(*PromoteVTXOResponse)(nil),              // 2: arkchannelrpc.PromoteVTXOResponse
 	(*PayLightningInvoiceRequest)(nil),       // 3: arkchannelrpc.PayLightningInvoiceRequest
 	(*PayLightningInvoiceResponse)(nil),      // 4: arkchannelrpc.PayLightningInvoiceResponse
-	(*MaterializeAndForceCloseRequest)(nil),  // 5: arkchannelrpc.MaterializeAndForceCloseRequest
-	(*MaterializeAndForceCloseResponse)(nil), // 6: arkchannelrpc.MaterializeAndForceCloseResponse
-	(*RefreshChannelRequest)(nil),            // 7: arkchannelrpc.RefreshChannelRequest
-	(*RefreshChannelResponse)(nil),           // 8: arkchannelrpc.RefreshChannelResponse
-	(*GetChannelRequest)(nil),                // 9: arkchannelrpc.GetChannelRequest
-	(*GetChannelResponse)(nil),               // 10: arkchannelrpc.GetChannelResponse
-	(*ListChannelsRequest)(nil),              // 11: arkchannelrpc.ListChannelsRequest
-	(*ListChannelsResponse)(nil),             // 12: arkchannelrpc.ListChannelsResponse
-	(*SetAutomaticChannelRequest)(nil),       // 13: arkchannelrpc.SetAutomaticChannelRequest
-	(*SetAutomaticChannelResponse)(nil),      // 14: arkchannelrpc.SetAutomaticChannelResponse
-	(*GetAutomaticChannelRequest)(nil),       // 15: arkchannelrpc.GetAutomaticChannelRequest
-	(*GetAutomaticChannelResponse)(nil),      // 16: arkchannelrpc.GetAutomaticChannelResponse
-	(*AutomaticChannelStatus)(nil),           // 17: arkchannelrpc.AutomaticChannelStatus
-	(*ArkChannel)(nil),                       // 18: arkchannelrpc.ArkChannel
-	(*OORRecoverySource)(nil),                // 19: arkchannelrpc.OORRecoverySource
-	(*ChannelRecoveryPackage)(nil),           // 20: arkchannelrpc.ChannelRecoveryPackage
-	(*ChannelRecoveryDescriptor)(nil),        // 21: arkchannelrpc.ChannelRecoveryDescriptor
-	(*ChannelRecoveryAncestry)(nil),          // 22: arkchannelrpc.ChannelRecoveryAncestry
-	(*ChannelRecoveryOORPackage)(nil),        // 23: arkchannelrpc.ChannelRecoveryOORPackage
+	(*PaymentPart)(nil),                      // 5: arkchannelrpc.PaymentPart
+	(*MaterializeAndForceCloseRequest)(nil),  // 6: arkchannelrpc.MaterializeAndForceCloseRequest
+	(*MaterializeAndForceCloseResponse)(nil), // 7: arkchannelrpc.MaterializeAndForceCloseResponse
+	(*RefreshChannelRequest)(nil),            // 8: arkchannelrpc.RefreshChannelRequest
+	(*RefreshChannelResponse)(nil),           // 9: arkchannelrpc.RefreshChannelResponse
+	(*GetChannelRequest)(nil),                // 10: arkchannelrpc.GetChannelRequest
+	(*GetChannelResponse)(nil),               // 11: arkchannelrpc.GetChannelResponse
+	(*ListChannelsRequest)(nil),              // 12: arkchannelrpc.ListChannelsRequest
+	(*ListChannelsResponse)(nil),             // 13: arkchannelrpc.ListChannelsResponse
+	(*SetAutomaticChannelRequest)(nil),       // 14: arkchannelrpc.SetAutomaticChannelRequest
+	(*SetAutomaticChannelResponse)(nil),      // 15: arkchannelrpc.SetAutomaticChannelResponse
+	(*GetAutomaticChannelRequest)(nil),       // 16: arkchannelrpc.GetAutomaticChannelRequest
+	(*GetAutomaticChannelResponse)(nil),      // 17: arkchannelrpc.GetAutomaticChannelResponse
+	(*AutomaticChannelStatus)(nil),           // 18: arkchannelrpc.AutomaticChannelStatus
+	(*ArkChannel)(nil),                       // 19: arkchannelrpc.ArkChannel
+	(*OORRecoverySource)(nil),                // 20: arkchannelrpc.OORRecoverySource
+	(*ChannelRecoveryPackage)(nil),           // 21: arkchannelrpc.ChannelRecoveryPackage
+	(*ChannelRecoveryDescriptor)(nil),        // 22: arkchannelrpc.ChannelRecoveryDescriptor
+	(*ChannelRecoveryAncestry)(nil),          // 23: arkchannelrpc.ChannelRecoveryAncestry
+	(*ChannelRecoveryOORPackage)(nil),        // 24: arkchannelrpc.ChannelRecoveryOORPackage
 }
 var file_ark_channel_proto_depIdxs = []int32{
-	18, // 0: arkchannelrpc.PromoteVTXOResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	18, // 1: arkchannelrpc.MaterializeAndForceCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	18, // 2: arkchannelrpc.RefreshChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	18, // 3: arkchannelrpc.GetChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
-	18, // 4: arkchannelrpc.ListChannelsResponse.channels:type_name -> arkchannelrpc.ArkChannel
-	17, // 5: arkchannelrpc.SetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
-	17, // 6: arkchannelrpc.GetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
-	0,  // 7: arkchannelrpc.AutomaticChannelStatus.state:type_name -> arkchannelrpc.AutomaticChannelState
-	21, // 8: arkchannelrpc.ChannelRecoveryPackage.source_descriptor:type_name -> arkchannelrpc.ChannelRecoveryDescriptor
-	23, // 9: arkchannelrpc.ChannelRecoveryPackage.oor_packages:type_name -> arkchannelrpc.ChannelRecoveryOORPackage
-	22, // 10: arkchannelrpc.ChannelRecoveryDescriptor.ancestry:type_name -> arkchannelrpc.ChannelRecoveryAncestry
-	1,  // 11: arkchannelrpc.ArkChannelService.PromoteVTXO:input_type -> arkchannelrpc.PromoteVTXORequest
-	3,  // 12: arkchannelrpc.ArkChannelService.PayLightningInvoice:input_type -> arkchannelrpc.PayLightningInvoiceRequest
-	5,  // 13: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:input_type -> arkchannelrpc.MaterializeAndForceCloseRequest
-	7,  // 14: arkchannelrpc.ArkChannelService.RefreshChannel:input_type -> arkchannelrpc.RefreshChannelRequest
-	9,  // 15: arkchannelrpc.ArkChannelService.GetChannel:input_type -> arkchannelrpc.GetChannelRequest
-	11, // 16: arkchannelrpc.ArkChannelService.ListChannels:input_type -> arkchannelrpc.ListChannelsRequest
-	13, // 17: arkchannelrpc.ArkChannelService.SetAutomaticChannel:input_type -> arkchannelrpc.SetAutomaticChannelRequest
-	15, // 18: arkchannelrpc.ArkChannelService.GetAutomaticChannel:input_type -> arkchannelrpc.GetAutomaticChannelRequest
-	2,  // 19: arkchannelrpc.ArkChannelService.PromoteVTXO:output_type -> arkchannelrpc.PromoteVTXOResponse
-	4,  // 20: arkchannelrpc.ArkChannelService.PayLightningInvoice:output_type -> arkchannelrpc.PayLightningInvoiceResponse
-	6,  // 21: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:output_type -> arkchannelrpc.MaterializeAndForceCloseResponse
-	8,  // 22: arkchannelrpc.ArkChannelService.RefreshChannel:output_type -> arkchannelrpc.RefreshChannelResponse
-	10, // 23: arkchannelrpc.ArkChannelService.GetChannel:output_type -> arkchannelrpc.GetChannelResponse
-	12, // 24: arkchannelrpc.ArkChannelService.ListChannels:output_type -> arkchannelrpc.ListChannelsResponse
-	14, // 25: arkchannelrpc.ArkChannelService.SetAutomaticChannel:output_type -> arkchannelrpc.SetAutomaticChannelResponse
-	16, // 26: arkchannelrpc.ArkChannelService.GetAutomaticChannel:output_type -> arkchannelrpc.GetAutomaticChannelResponse
-	19, // [19:27] is the sub-list for method output_type
-	11, // [11:19] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	19, // 0: arkchannelrpc.PromoteVTXOResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	5,  // 1: arkchannelrpc.PayLightningInvoiceResponse.parts:type_name -> arkchannelrpc.PaymentPart
+	19, // 2: arkchannelrpc.MaterializeAndForceCloseResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	19, // 3: arkchannelrpc.RefreshChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	19, // 4: arkchannelrpc.GetChannelResponse.channel:type_name -> arkchannelrpc.ArkChannel
+	19, // 5: arkchannelrpc.ListChannelsResponse.channels:type_name -> arkchannelrpc.ArkChannel
+	18, // 6: arkchannelrpc.SetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
+	18, // 7: arkchannelrpc.GetAutomaticChannelResponse.status:type_name -> arkchannelrpc.AutomaticChannelStatus
+	0,  // 8: arkchannelrpc.AutomaticChannelStatus.state:type_name -> arkchannelrpc.AutomaticChannelState
+	22, // 9: arkchannelrpc.ChannelRecoveryPackage.source_descriptor:type_name -> arkchannelrpc.ChannelRecoveryDescriptor
+	24, // 10: arkchannelrpc.ChannelRecoveryPackage.oor_packages:type_name -> arkchannelrpc.ChannelRecoveryOORPackage
+	23, // 11: arkchannelrpc.ChannelRecoveryDescriptor.ancestry:type_name -> arkchannelrpc.ChannelRecoveryAncestry
+	1,  // 12: arkchannelrpc.ArkChannelService.PromoteVTXO:input_type -> arkchannelrpc.PromoteVTXORequest
+	3,  // 13: arkchannelrpc.ArkChannelService.PayLightningInvoice:input_type -> arkchannelrpc.PayLightningInvoiceRequest
+	6,  // 14: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:input_type -> arkchannelrpc.MaterializeAndForceCloseRequest
+	8,  // 15: arkchannelrpc.ArkChannelService.RefreshChannel:input_type -> arkchannelrpc.RefreshChannelRequest
+	10, // 16: arkchannelrpc.ArkChannelService.GetChannel:input_type -> arkchannelrpc.GetChannelRequest
+	12, // 17: arkchannelrpc.ArkChannelService.ListChannels:input_type -> arkchannelrpc.ListChannelsRequest
+	14, // 18: arkchannelrpc.ArkChannelService.SetAutomaticChannel:input_type -> arkchannelrpc.SetAutomaticChannelRequest
+	16, // 19: arkchannelrpc.ArkChannelService.GetAutomaticChannel:input_type -> arkchannelrpc.GetAutomaticChannelRequest
+	2,  // 20: arkchannelrpc.ArkChannelService.PromoteVTXO:output_type -> arkchannelrpc.PromoteVTXOResponse
+	4,  // 21: arkchannelrpc.ArkChannelService.PayLightningInvoice:output_type -> arkchannelrpc.PayLightningInvoiceResponse
+	7,  // 22: arkchannelrpc.ArkChannelService.MaterializeAndForceClose:output_type -> arkchannelrpc.MaterializeAndForceCloseResponse
+	9,  // 23: arkchannelrpc.ArkChannelService.RefreshChannel:output_type -> arkchannelrpc.RefreshChannelResponse
+	11, // 24: arkchannelrpc.ArkChannelService.GetChannel:output_type -> arkchannelrpc.GetChannelResponse
+	13, // 25: arkchannelrpc.ArkChannelService.ListChannels:output_type -> arkchannelrpc.ListChannelsResponse
+	15, // 26: arkchannelrpc.ArkChannelService.SetAutomaticChannel:output_type -> arkchannelrpc.SetAutomaticChannelResponse
+	17, // 27: arkchannelrpc.ArkChannelService.GetAutomaticChannel:output_type -> arkchannelrpc.GetAutomaticChannelResponse
+	20, // [20:28] is the sub-list for method output_type
+	12, // [12:20] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_ark_channel_proto_init() }
@@ -1671,7 +1751,7 @@ func file_ark_channel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ark_channel_proto_rawDesc), len(file_ark_channel_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
