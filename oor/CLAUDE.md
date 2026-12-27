@@ -289,6 +289,10 @@ For field-level detail, use `go doc github.com/lightninglabs/wavelength/oor.<Sym
   attempt counts reach `maxResolveRetries` / `maxMetadataRetries` (20),
   freeing the session's concurrency slot instead of pinning a child forever
   on operator silence.
+- An RPC error answer to either incoming query never fails the session. The
+  `waved` route logs and acks it, so the already armed retry timer re-issues
+  the query under the same bound as silence. The transfer is final by then, so
+  a terminal failure would hide a wallet-owned VTXO until a seed restore.
 - Incoming ancestor packages are capped at `maxAncestorPackages = 64`
   checkpoints, and indexer-supplied `tree_depth` is cross-checked against the
   reconstructed path via `arkrpc.ValidateAncestryPathDepth`.
