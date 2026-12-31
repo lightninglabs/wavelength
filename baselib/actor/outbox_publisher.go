@@ -180,6 +180,17 @@ func (p *OutboxPublisher) publishBatch() {
 		},
 	)
 	if err != nil {
+		// Stop cancels p.ctx, so an in-flight claim during teardown
+		// returns context.Canceled. That is expected and must not
+		// alert, matching the durable mailbox lease loop. Real claim
+		// failures during normal operation still warn.
+		if isExpectedShutdownErr(err) {
+			logger(p.ctx).DebugS(p.ctx, "Outbox claim aborted on "+
+				"shutdown", "err", err)
+
+			return
+		}
+
 		logger(p.ctx).WarnS(p.ctx, "Failed to claim outbox batch", err)
 
 		return
