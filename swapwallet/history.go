@@ -644,6 +644,14 @@ func (h *history) listOnchain(ctx context.Context,
 
 	txs := make([]*wavewalletrpc.OnchainTx, 0, len(resp.GetTransactions()))
 	for _, t := range resp.GetTransactions() {
+		// Internal sweep fee legs are not on-chain transactions of
+		// their own. Listing them would show a phantom outflow for
+		// a cost already reported in fee_sat of the real exit or
+		// sweep row.
+		if isInternalSweepFeeLeg(t) {
+			continue
+		}
+
 		txs = append(txs, onchainTxFromLedgerRow(t))
 	}
 
@@ -2305,6 +2313,32 @@ func progressFromLedgerRow(
 	}
 }
 
+// isInternalSweepFeeLeg reports whether a ledger history row is one of the
+// sweep-typed pure fee accounting legs: the unilateral exit cost
+// (onchain_fee_paid) or the boarding-sweep chain cost
+// (boarding_sweep_fee_paid). These legs are not transactions of their own:
+// the real exit or sweep row already reports their cost in fee_sat, so
+// surfacing them would show the fee a second time as a separate outflow.
+// Both the activity and the onchain-history projections use this predicate
+// so they cannot drift.
+//
+// The match is deliberately on the subtype rather than on the sweep type
+// alone: a vtxo_sent row with a chain txid and no round or session is also
+// typed sweep, and that row is the user-visible exit itself.
+func isInternalSweepFeeLeg(t *waverpc.TransactionHistoryEntry) bool {
+	if t.GetType() != "sweep" {
+		return false
+	}
+
+	switch t.GetSubtype() {
+	case ledger.EventOnchainFeePaid, ledger.EventBoardingSweepFeePaid:
+		return true
+
+	default:
+		return false
+	}
+}
+
 // classifyLedgerRow maps a ledger row's type+subtype+account triple onto
 // a WalletEntry kind and an amount-sign direction (+1 incoming, -1
 // outgoing). Returns ok=false for rows that don't map onto a user-facing
@@ -2329,14 +2363,10 @@ func classifyLedgerRow(t *waverpc.TransactionHistoryEntry) (
 
 	case "sweep":
 		// The sweep type covers tracked boarding-sweep transactions AND
-		// two pure fee accounting legs (the unilateral exit cost and
-		// the boarding-sweep chain cost). The fee legs carry no chain
-		// txid, key as ledger-N, and would surface as permanently
-		// PENDING phantom EXIT rows for the fee amount — while the
-		// real EXIT/DEPOSIT rows already carry those costs in fee_sat.
-		switch t.GetSubtype() {
-		case ledger.EventOnchainFeePaid,
-			ledger.EventBoardingSweepFeePaid:
+		// two pure fee accounting legs. The legs would surface as
+		// permanently PENDING phantom EXIT rows for the fee amount, so
+		// hide them; see isInternalSweepFeeLeg.
+		if isInternalSweepFeeLeg(t) {
 			return wavewalletrpc.EntryKind_ENTRY_KIND_UNSPECIFIED,
 				0, false
 		}

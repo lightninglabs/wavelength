@@ -5,6 +5,7 @@ package swapwallet
 import (
 	"testing"
 
+	"github.com/lightninglabs/wavelength/ledger"
 	"github.com/lightninglabs/wavelength/rpc/wavewalletrpc"
 	"github.com/lightninglabs/wavelength/waverpc"
 	"github.com/stretchr/testify/require"
@@ -184,6 +185,76 @@ func TestListViewOnchainFlattensLedgerRows(t *testing.T) {
 	second := hist.GetTxs()[1]
 	require.Equal(t, "sweep-txid", second.GetTxid())
 	require.Equal(t, int64(1_000), second.GetFeeSat())
+}
+
+// TestListViewOnchainHidesSweepFeeLegs confirms LIST_VIEW_ONCHAIN drops the
+// internal sweep fee legs a unilateral exit and a boarding sweep book, while
+// keeping the real exit and sweep rows that already carry those costs in
+// fee_sat.
+func TestListViewOnchainHidesSweepFeeLegs(t *testing.T) {
+	t.Parallel()
+
+	h, _, rpc := newHistoryFixture(t)
+	rpc.listTxResp = &waverpc.ListTransactionsResponse{
+		Transactions: []*waverpc.TransactionHistoryEntry{
+			// The exit row itself is also typed sweep, so it must
+			// survive the filter.
+			{
+				Source:             "ledger",
+				Type:               "sweep",
+				Subtype:            ledger.EventVTXOSent,
+				ConfirmationStatus: "confirmed",
+				AmountSat:          50_000,
+				FeeSat:             469,
+				Txid:               "exit-txid",
+			},
+			{
+				Source:             "ledger",
+				Type:               "sweep",
+				Subtype:            ledger.EventOnchainFeePaid,
+				ConfirmationStatus: "pending",
+				AmountSat:          469,
+				Txid:               "exit-txid",
+			},
+			{
+				Source:             "ledger",
+				Type:               "sweep",
+				Subtype:            ledger.EventBoardingSweepFeePaid,
+				ConfirmationStatus: "pending",
+				AmountSat:          139,
+			},
+			// A tracked boarding sweep row carries its status as
+			// the subtype and stays visible.
+			{
+				Source:             "boarding_sweep",
+				Type:               "sweep",
+				Subtype:            "confirmed",
+				ConfirmationStatus: "confirmed",
+				AmountSat:          15_000,
+				FeeSat:             139,
+				Txid:               "sweep-txid",
+			},
+		},
+	}
+
+	resp, err := h.List(t.Context(), &wavewalletrpc.ListRequest{
+		View:  wavewalletrpc.ListView_LIST_VIEW_ONCHAIN,
+		Limit: 50,
+	})
+	require.NoError(t, err)
+
+	hist := resp.GetOnchain()
+	require.NotNil(t, hist)
+	require.Len(t, hist.GetTxs(), 2)
+	require.Equal(t, uint32(2), hist.GetTotal())
+
+	exit := hist.GetTxs()[0]
+	require.Equal(t, "exit-txid", exit.GetTxid())
+	require.Equal(t, int64(469), exit.GetFeeSat())
+
+	sweep := hist.GetTxs()[1]
+	require.Equal(t, "sweep-txid", sweep.GetTxid())
+	require.Equal(t, int64(139), sweep.GetFeeSat())
 }
 
 // TestListViewActivityForwardsLegacyFlags confirms the activity dispatch
