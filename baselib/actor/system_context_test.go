@@ -3,7 +3,9 @@ package actor
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/btcsuite/btclog/v2"
 	"github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -120,4 +122,49 @@ func TestSystemContextEnablesDecoupling(t *testing.T) {
 	mockSys := newMockSystemContext(t)
 	mockConsumer := newActorConsumer(mockSys)
 	require.NotNil(t, mockConsumer.sys.Receptionist())
+}
+
+// TestRegisteredActorUsesSystemLogger verifies that an actor registered with a
+// system writes its framework diagnostics through SystemConfig.Log even when
+// the context passed to Tell carries no logger.
+func TestRegisteredActorUsesSystemLogger(t *testing.T) {
+	t.Parallel()
+
+	var logBuf syncBuffer
+	handler := btclog.NewDefaultHandler(&logBuf)
+	log := btclog.NewSLogger(handler.SubSystem(Subsystem))
+	log.SetLevel(btclog.LevelTrace)
+
+	cfg := DefaultConfig()
+	cfg.Log = fn.Some[btclog.Logger](log)
+	system := NewActorSystemWithConfig(cfg)
+	defer func() {
+		_ = system.Shutdown(context.Background())
+	}()
+
+	received := make(chan struct{}, 1)
+	behavior := NewFunctionBehavior(
+		func(context.Context, *testMsg) fn.Result[string] {
+			received <- struct{}{}
+
+			return fn.Ok("")
+		},
+	)
+	key := NewServiceKey[*testMsg, string]("system-logger")
+	ref := RegisterWithSystem(system, "system-logger-actor", key, behavior)
+
+	// A bare context has no logger attached, so any output must come
+	// from the logger the system handed to the actor.
+	require.NoError(t, ref.Tell(context.Background(), newTestMsg("ping")))
+
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("actor did not process the message")
+	}
+
+	// The turn trace is written before Receive runs, on the same
+	// goroutine, so it is visible once the behavior has signalled.
+	require.Contains(t, logBuf.String(), "Actor processing message")
+	require.Contains(t, logBuf.String(), "system-logger-actor")
 }

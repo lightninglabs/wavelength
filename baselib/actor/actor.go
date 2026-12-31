@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/btcsuite/btclog/v2"
+	"github.com/lightninglabs/wavelength/build"
 	"github.com/lightningnetwork/lnd/fn/v2"
 )
 
@@ -96,6 +98,12 @@ type ActorConfig[M Message, R any] struct {
 	// CleanupTimeout specifies the maximum duration for OnStop cleanup.
 	// If None, a default of 5 seconds is used.
 	CleanupTimeout fn.Option[time.Duration]
+
+	// Log is the logger attached to the actor's lifetime context. It
+	// backs the framework's own diagnostics and every Tell turn. Actors
+	// created through an ActorSystem inherit SystemConfig.Log. When None,
+	// those diagnostics are disabled.
+	Log fn.Option[btclog.Logger]
 }
 
 // envelope wraps a message with its associated promise and caller context. This
@@ -178,7 +186,13 @@ type Actor[M Message, R any] struct {
 // message processing goroutine. The Start() method must be called to begin
 // processing messages.
 func NewActor[M Message, R any](cfg ActorConfig[M, R]) *Actor[M, R] {
-	ctx, cancel := context.WithCancel(context.Background())
+	// The lifetime context is not derived from the system context, so
+	// attach the configured logger explicitly. Without it every
+	// logger(a.ctx) call would resolve to btclog.Disabled.
+	baseCtx := build.ContextWithLogger(
+		context.Background(), cfg.Log.UnwrapOr(btclog.Disabled),
+	)
+	ctx, cancel := context.WithCancel(baseCtx)
 
 	// Ensure MailboxSize has a sane default if not specified or zero.
 	mailboxCapacity := cfg.MailboxSize
